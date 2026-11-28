@@ -246,7 +246,9 @@ describe("held-question corpus: address labels (Track 83, round 2)", () => {
   it("types the street line into a bare Mailing Address box when the form asks city and ZIP", () => {
     const decision = planWith([text("address", "Mailing Address"), text("city", "City"), text("zip", "ZIP Code")], {}, ADDRESS);
     expect(decision("Mailing Address")).toMatchObject({ action: "fill", value: "100 Fixture Way", basis: { kind: "profile", field: "addressLine1" } });
-    expect(planWith([text("address", "Mailing Address")], {}, ADDRESS)("Mailing Address")).toMatchObject({ action: "pause" });
+    // (Track 88) A form that asks no city or ZIP gets the whole address on one line.
+    expect(planWith([text("address", "Mailing Address")], {}, ADDRESS)("Mailing Address"))
+      .toMatchObject({ action: "fill", value: "100 Fixture Way, Fixture City, CA 90000", basis: { kind: "profile", field: "address" } });
   });
 
   it("types the whole address on one line where it is asked whole, only with every part on the profile", () => {
@@ -261,6 +263,50 @@ describe("held-question corpus: address labels (Track 83, round 2)", () => {
       .toMatchObject({ action: "fill", value: "100 Fixture Way", reason: "Contact details from your profile." });
     const typeAhead = planWith([{ tag: "input", type: "text", widget: "autocomplete", id: "address", label: "Address", required: true }], {}, ADDRESS);
     expect(typeAhead("Address")).not.toMatchObject({ reason: "The address on your profile, on one line." });
+  });
+});
+
+const WHOLE_LINE = { action: "fill", value: "100 Fixture Way, Fixture City, CA 90000", basis: { kind: "profile", field: "address" } };
+
+describe("held-question corpus: address, state, country, and ZIP wordings (Track 88)", () => {
+  it("types the whole address or the street line for an address asked in words", () => {
+    expect(planWith([text("address", "What is your address?")], {}, ADDRESS)("What is your address?")).toMatchObject(WHOLE_LINE);
+    expect(planWith([text("address", "What is your address?"), text("city", "City")], {}, ADDRESS)("What is your address?"))
+      .toMatchObject({ action: "fill", value: "100 Fixture Way", basis: { kind: "profile", field: "addressLine1" } });
+    for (const label of ["What is your full permanent address?", "What is your current full address?"]) {
+      expect(planWith([text("address", label), text("city", "City")], {}, ADDRESS)(label), label).toMatchObject(WHOLE_LINE);
+    }
+    for (const label of ["Primary Mailing Address", "Physical Address"]) {
+      expect(planWith([text("address", label)], {}, ADDRESS)(label), label).toMatchObject(WHOLE_LINE);
+    }
+    expect(planWith([text("csz", "What is your current city, state, and ZIP code?")], {}, ADDRESS)("What is your current city, state, and ZIP code?"))
+      .toMatchObject({ action: "fill", value: "Fixture City, CA 90000", basis: { kind: "profile", field: "address" } });
+  });
+
+  it("chooses the state and country of residence from the profile, and pauses a list without the state", () => {
+    expect(planWith([list("state", "Which U.S. State or Canadian Province do you reside in?", ["Alabama", "California", "Ontario"])], {}, ADDRESS)("Which U.S. State or Canadian Province do you reside in?"))
+      .toMatchObject({ action: "choose", value: "California" });
+    expect(planWith([list("state", "State/Territory", ["Select...", "AK", "CA"])], {}, ADDRESS)("State/Territory")).toMatchObject({ action: "choose", value: "CA" });
+    expect(planWith([list("state", "Residing State", ["Alabama", "Alaska"])], {}, ADDRESS)("Residing State")).toMatchObject({ action: "pause" });
+    for (const label of ["Country of residence", "Please select the country where you currently reside."]) {
+      expect(planWith([list("country", label, ["Canada", "United States", "Mexico"])], {}, ADDRESS)(label), label).toMatchObject({ action: "choose", value: "United States" });
+    }
+  });
+
+  it("types the ZIP of the primary residence, only a U.S. one where the question asks the United States", () => {
+    expect(planWith([text("zip", "What is the zip code of your primary residence?")], {}, ADDRESS)("What is the zip code of your primary residence?"))
+      .toMatchObject({ action: "fill", value: "90000" });
+    const us = "Please enter the ZIP code of your primary residence in the United States.";
+    expect(planWith([text("zip", us)], {}, ADDRESS)(us)).toMatchObject({ action: "fill", value: "90000" });
+    expect(planWith([text("zip", us)], {}, { ...ADDRESS, addressCountry: "Canada" })(us)).not.toMatchObject({ action: "fill" });
+  });
+
+  it("chooses the one ZIP or City row of a place list, and pauses two", () => {
+    expect(planWith([list("zip", "ZIP Code", ["90000, Fixture City, Fixture County, CA", "90000, Other Town, Fixture County, CA", "90001, Fixture City, Fixture County, CA"])], {}, ADDRESS)("ZIP Code"))
+      .toMatchObject({ action: "choose", value: "90000, Fixture City, Fixture County, CA" });
+    expect(planWith([list("city", "City", ["Fixture City, Fixture County, CA", "Fixture City, Other County, WY", "Fixture Town, Fixture County, CA"])], {}, ADDRESS)("City"))
+      .toMatchObject({ action: "choose", value: "Fixture City, Fixture County, CA" });
+    expect(planWith([list("city", "City", ["Fixture City, Fixture County, CA", "Fixture City, Other County, CA"])], {}, ADDRESS)("City")).toMatchObject({ action: "pause" });
   });
 });
 

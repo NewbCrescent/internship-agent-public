@@ -151,6 +151,46 @@ describe("company-, country-, and protected-scoped answers", () => {
     database.close();
   });
 
+  it("(Track 88) answers current employment at this employer only from its saved No; another organization stays paused", async () => {
+    const database = workspace();
+    save(database, "previously_worked_here", { kind: "global" }, false);
+    save(database, "previously_worked_here", { kind: "company", name: "Fixture Alpha" }, true);
+    const current = "Are you currently an active FXB employee?";
+    expect(await resolveCandidateQuestion(current, { companyName: "FXB" }, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    // Current employment is narrower than the saved Yes.
+    expect(await resolveCandidateQuestion("Are you currently an employee of this company?", { companyName: "Fixture Alpha" }, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    // Another organization is never settled by the saved global No: it was given for "have you worked here before".
+    for (const question of [
+      "Are you currently a UC employee?",
+      "Have you ever worked for Fixturesoft Corporation or any of its subsidiaries?",
+      "Have you previously been employed by Fixture Alpha?"
+    ]) {
+      expect(await resolveCandidateQuestion(question, { companyName: "Example Corp" }, { database }), question).toMatchObject({ status: "UNMAPPED" });
+    }
+
+    const before = factCount(database);
+    expect(await answerCandidateQuestion({ question: current, answer: "no", remember: true, context: { companyName: "FXB" } }, { database }))
+      .toMatchObject({ status: "ANSWERED_ONCE" });
+    expect(factCount(database)).toBe(before);
+    const pause: PauseRecord = {
+      fieldId: "current-employee",
+      label: current,
+      question: `How should "${current}" be answered?`,
+      suggestedKey: null,
+      suggestedScope: null,
+      safeguard: false,
+      sensitive: false,
+      upload: false,
+      status: "open",
+      answer: null,
+      draft: null,
+      fieldKind: "select",
+      options: ["Yes", "No"]
+    };
+    expect(await planPauseMemory(pause, { companyName: "FXB", context: { companyName: "FXB" } })).toEqual({ path: "once", reason: "fact_rule" });
+    database.close();
+  });
+
   it("answers relocation per country and never from the legacy global answer", async () => {
     const database = workspace();
     save(database, "willing_to_relocate", { kind: "global" }, true);

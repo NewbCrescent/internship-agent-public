@@ -132,7 +132,31 @@ const EMPLOYER_REFERENCE = /\b(?:here|for us|with us|join us|our\s+(?:company|te
 const COMPANY_SPECIFIC = /\b(?:salary|compensation|pay\s+(?:expectations?|range|requirements?)|desired\s+pay|expected\s+pay|referr\w*|referred)\b/i;
 const CONSENT = /\b(?:agree\w*|acknowledg\w*|consent\w*|terms(?:\s+(?:and|&)\s+conditions)?|privacy\s+(?:policy|notice|statement)|certif\w*|attest\w*|signature|e-?sign\w*|i\s+understand)\b/i;
 const SENSITIVE = /\b(?:social\s+security|ssn|national\s+(?:insurance|id(?:entity)?)|passport|driver'?s?\s+licen[cs]e|date\s+of\s+birth|birth\s*date|birthday|criminal|convict\w*|felon\w*|misdemeanou?rs?|arrest\w*|background\s+check|medical|health|accommodat\w*|religio\w*|marital|pregnan\w*|citizen\w*|immigration|visa\s+status|password|bank|credit\s+card|gender|sex|sexual|race|racial|ethnic\w*|hispanic|latin[oaxe]|lgbt\w*|veterans?|disabilit\w*|disabled|orientation|transgender|pronouns?)\b/i;
-const CONTACT = /\b(?:e-?mail|phone|mobile|telephone|cell)\b/i;
+const CONTACT_WORD = /\b(?:e-?mail|phone|mobile|telephone|cell)\b/gi;
+const CHANNEL_BEFORE = /\b(?:via|by|through|over|per)\s+(?:an?\s+|the\s+)?$/i;
+const MOBILE_NOT_CONTACT_AFTER = /^\s+(?:engineer\w*|develop\w*|apps?|applications?|platforms?|games?|gaming|teams?|roles?|software|media|wireless)\b/i;
+const CONTACT_DETAIL_AFTER = /^\s*(?:phone|number|no\b|#|device)/i;
+const CONTACT_ADJECTIVE_BEFORE = /\b(?:primary|personal|home|work|business|your|preferred|alternate|alternative|contact|daytime|evening|best|other|secondary|main)\s+$/i;
+
+/**
+ * (Track 88) True when a contact word in the label asks for a contact detail; never a word inside a name ("T-Mobile",
+ * "Mint Mobile", "Associate Mobile Engineer") or a channel ("sent via email", "contacted by phone").
+ */
+function asksContact(label: string): boolean {
+  for (const match of label.matchAll(CONTACT_WORD)) {
+    const before = label.slice(0, match.index);
+    const after = label.slice(match.index + match[0].length);
+    const mobile = /^mobile$/i.test(match[0]);
+    if (mobile && before.endsWith("-")) continue;
+    if (CHANNEL_BEFORE.test(before)) continue;
+    if (mobile && !CONTACT_DETAIL_AFTER.test(after)) {
+      if (MOBILE_NOT_CONTACT_AFTER.test(after)) continue;
+      if (match[0] === "Mobile" && /[A-Z][\w.&'’-]*\s+$/.test(before) && !CONTACT_ADJECTIVE_BEFORE.test(before)) continue;
+    }
+    return true;
+  }
+  return false;
+}
 const COURSEWORK_TOPIC = /\bcourse\s*work\b|\bcourses?\b|\bclasses\b/i;
 
 export type QuestionRuleInput = {
@@ -163,7 +187,7 @@ export function questionSaveBlocker(input: QuestionRuleInput): QuestionAnswerNot
   if (input.upload || input.fieldKind === "file") return "upload";
   if (input.sensitive || SENSITIVE.test(label)) return "sensitive";
   if (COURSEWORK_TOPIC.test(label)) return "coursework";
-  if (input.fieldKind === "email" || input.fieldKind === "tel" || CONTACT.test(label)) return "contact";
+  if (input.fieldKind === "email" || input.fieldKind === "tel" || asksContact(label)) return "contact";
   if (input.companyName && mentionsCompany(label, input.companyName)) return "company_named";
   // (Track 89) A term question ("Which term are you interested in?") is not a why-interest question; its answer may be remembered for the same wording.
   if (WHY_INTEREST.test(label) && !isInternshipTermQuestion(label)) return "why_interest";

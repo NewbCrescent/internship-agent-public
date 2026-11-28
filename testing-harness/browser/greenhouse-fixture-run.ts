@@ -24,6 +24,8 @@
  * modelled from Ashby's public bundle, Track 67) is no question either: the
  * resume goes only into Resume, the form is never redrawn, and the Location box
  * keeps its data-ia-control tag and is picked.
+ * Ashby's how-heard type-ahead (fixtures/ashby-hear-about.html, modelled, Track 88) takes the candidate's rule over what
+ * job-board, LinkedIn, N/A, and Other searches show when the saved answer is not offered, never a referral, and pauses when nothing fits.
  * Dover (fixtures/dover-application.html, reduced from the 2026-11-20
  * read-only jobs.dover.com captures, served at jobs.dover.com where
  * app.dover.io links redirect) takes each label from the sibling
@@ -199,6 +201,8 @@ const ASHBY_VALUE_SELECT = "https://jobs.ashbyhq.com/fixturerobotics/00000000-00
 const ASHBY_SURVEY = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a4/application";
 /** Ashby's Education History entry (fixtures/ashby-education-history.html, modelled, Track 83). */
 const ASHBY_EDUCATION = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a5/application";
+/** Ashby's "How did you hear about us?" type-ahead (fixtures/ashby-hear-about.html, modelled, Track 88). */
+const ASHBY_HEAR_ABOUT = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a6/application";
 /** The Visa Support question's field path in fixtures/ashby-value-select.html (its field id; its entry id is "<render id>_<path>"). */
 const ASHBY_VISA_PATH = "9a0b1c2d-0000-4000-8000-0000000000d1";
 const LEVER = "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000b1/apply";
@@ -273,6 +277,7 @@ async function main(): Promise<void> {
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a3/application": fixture("ashby-value-select.html"),
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a4/application": fixture("ashby-survey-autofill.html"),
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a5/application": fixture("ashby-education-history.html"),
+      "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a6/application": fixture("ashby-hear-about.html"),
       // The cross-site reCAPTCHA frame of fixtures/ashby-value-select.html?network=frame-token (Track 27).
       "www.recaptcha.net/recaptcha/enterprise/anchor": RECAPTCHA_ANCHOR_FRAME,
       // Post-submit confirmation pages.
@@ -736,6 +741,41 @@ async function main(): Promise<void> {
       check(surveyState.uploads._systemfield_resume === "resume.pdf" && Object.keys(surveyState.uploads).length === 1, `Ashby survey-form uploads: ${JSON.stringify(surveyState.uploads)}`);
       check(surveyState.location === "Berkeley, California, United States", `Ashby survey-form location picked: ${surveyState.location}`);
       await surveyTab.close();
+    }
+
+    // (Track 88) Ashby's how-heard type-ahead (fixtures/ashby-hear-about.html, modelled): the saved answer is not offered, so the
+    // candidate's rule picks among what the job-board, LinkedIn, N/A, and Other searches show; never a referral; nothing fits: a pause.
+    {
+      const HEARD = "How did you hear about Fixture?";
+      const heardWith = async (query: string, saved: string) => {
+        const tab = await open(`${ASHBY_HEAR_ABOUT}${query}`);
+        const page = createPlaywrightPage(tab);
+        const form = await recognizeCurrentForm(page);
+        const field = form.fields.find((entry) => entry.label === HEARD);
+        const resolutions = new Map<string, FieldResolution>(field ? [[field.id, { status: "RESOLVED", key: "how_heard", scope: "global", display: saved, value: saved }]] : []);
+        const plan = planAutofill(form, { profile: PROFILE, resolutions, packageAnswers: [], variantId: VARIANT_ID });
+        const decision = plan.decisions.find((entry) => entry.fieldId === field?.id);
+        const result = await applyDecisions(page, form, decision ? [decision] : []);
+        const heard = await tab.evaluate(() => (window as unknown as { fixture: { heard: string | null } }).fixture.heard);
+        const box = await tab.inputValue(".ashby-application-form-input-autocomplete");
+        await tab.close();
+        return { labels: form.fields.map((entry) => entry.label), field, decision, unfilled: result.unfilled, heard, box };
+      };
+      const SAVED = "Job search website";
+      // The scenarios run in parallel tabs: each unmatched search waits for suggestions, so one after another would add minutes.
+      const [board, prefix, other, referral, engine] = await Promise.all([
+        heardWith("", SAVED), heardWith("?filter=prefix", SAVED), heardWith("?options=no-board", SAVED), heardWith("?options=referral-only", SAVED), heardWith("", "Search Engine")
+      ]);
+      check(board.labels.join("|") === `Name|${HEARD}`, `Ashby how-heard labels: ${board.labels.join("|")}`);
+      check(board.field?.widget === "autocomplete", `Ashby how-heard widget: ${JSON.stringify(board.field)}`);
+      check(board.decision?.action === "choose" && board.decision.value === SAVED && board.decision.basis?.kind === "fact" && board.decision.basis.key === "how_heard",
+        `Ashby how-heard decision: ${JSON.stringify(board.decision)}`);
+      check(board.unfilled.length === 0 && board.heard === "LinkedIn Jobs", `Ashby how-heard job board: ${JSON.stringify({ unfilled: board.unfilled, heard: board.heard })}`);
+      check(prefix.unfilled.length === 0 && prefix.heard === "LinkedIn Jobs", `Ashby how-heard prefix search: ${JSON.stringify({ unfilled: prefix.unfilled, heard: prefix.heard })}`);
+      check(other.unfilled.length === 0 && other.heard === "Other", `Ashby how-heard Other: ${JSON.stringify({ unfilled: other.unfilled, heard: other.heard })}`);
+      check(referral.unfilled.length === 1 && referral.unfilled[0]!.reason === `no suggestion matched "${SAVED}"` && referral.box === "" && referral.heard === null,
+        `Ashby how-heard referral-only: ${JSON.stringify({ unfilled: referral.unfilled, heard: referral.heard, box: referral.box })}`);
+      check(engine.unfilled.length === 0 && engine.heard === "Search Engine", `Ashby how-heard saved answer offered: ${JSON.stringify({ unfilled: engine.unfilled, heard: engine.heard })}`);
     }
 
     // Ashby's text-message consent (fixtures/ashby-texting-consent.html): the radios inside the phone field's entry take the

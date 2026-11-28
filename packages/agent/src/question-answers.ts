@@ -52,6 +52,8 @@ export async function planPauseMemory(
   const mapping = await mapper.map(pause.question, input.context);
   if (mapping.status === "MAPPED" && mapping.key === COURSEWORK_FACT_KEY) return { path: "once", reason: "coursework" };
   if (mapping.status === "MAPPED" && mapping.broader) return { path: "once", reason: "fact_rule" };
+  // (Track 88) A current-employment previous-employment answer is used once, never saved.
+  if (mapping.status === "MAPPED" && mapping.narrower && mapping.key === "previously_worked_here") return { path: "once", reason: "fact_rule" };
   if (mapping.status === "MAPPED") return { path: "fact", key: mapping.key };
   if (mapping.status === "BLOCKED") {
     return { path: "once", reason: mapping.policy === "attestation" ? "blocked_attestation" : "blocked_protected" };

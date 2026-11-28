@@ -11,7 +11,19 @@ export interface SemanticQuestionMapper {
 const protectedPattern = /\b(race|ethnicity|ethnic|gender|sex|sexual orientation|transgender|disability|disabled|veteran|religion|marital status)\b/i;
 const attestationPattern = /\b(certify|attest|under penalty|declare that|signature confirms|information (?:is|provided is) true)\b/i;
 const END_DATE = /\blatest\s+(?:possible\s+)?(?:end|finish|available)\b|\bavailable\s+until\b|\bavailability\s+end\b|\blast\s+day\s+of\s+(?:availability|the internship)\b|\b(?:end|finish)\s+date\b.{0,40}\b(?:internship|availability|available)\b|\b(?:internship|availability|available)\b.{0,40}\b(?:end|finish)\s+date\b|\bwhen\s+(?:can|could|would)\s+you\s+(?:end|finish)\b|\bwhen do you (?:plan|intend|expect) (?:on|to) (?:end|finish)(?:ing)?\b/i;
-const PREVIOUS_EMPLOYMENT = /\b(?:(?:have|had)\s+you\s+(?:ever\s+)?(?:previously\s+|formerly\s+)?(?:been\s+)?(?:work(?:ed)?|employed|intern(?:ed)?)|(?:previously|formerly|ever|before)\s+(?:been\s+)?(?:work(?:ed)?|employed|intern(?:ed)?)|(?:current\s+or\s+)?former\s+(?:employee|intern|worker|contractor)|previous(?:ly)?\s+(?:employee|worker|intern)|did\s+you\s+(?:ever\s+|previously\s+)?(?:work(?:ed)?|intern(?:ed)?))\b/i;
+const PREVIOUS_EMPLOYMENT = /\b(?:(?:have|had)\s+you\s+(?:ever\s+)?(?:previously\s+|formerly\s+)?(?:been\s+)?(?:directly\s+)?(?:work(?:ed)?|employed|intern(?:ed)?)|(?:previously|formerly|ever|before)\s+(?:been\s+)?(?:directly\s+)?(?:work(?:ed)?|employed|intern(?:ed)?)|(?:current\s+or\s+)?former\s+(?:employee|intern|worker|contractor)|previous(?:ly)?\s+(?:employee|worker|intern)|did\s+you\s+(?:ever\s+|previously\s+)?(?:work(?:ed)?|intern(?:ed)?))\b/i;
+// (Track 88) "Are you a returning team member?", "Are you a former associate?", "Are you a rehire?".
+const RETURNING = /\bare you an? (?:returning|former|past) (?:team member|employee|associate|intern|worker)\b|\bare you an? (?:rehire|re-hire|boomerang)\b/;
+// (Track 88) Current employment: "Are you currently an active Fixture employee?", "Are you currently an employee of this company?".
+const CURRENT_EMPLOYEE = /\bare you (?:a |an )?(?:currently|presently|now) (?:a |an )?(?:active |current )?(?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b|\bare you (?:currently|presently|now) (?:employed|working) (?:by|with|at|for)\b|\bare you an? (?:active|current) (?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b/;
+// (Track 88) Employment by the company's clients, partners, or competitors is not the candidate's own previous employment.
+const NOT_OWN_EMPLOYMENT = /\b(?:clients?|customers?|partners?|competitors?|vendors?|suppliers?)\b/;
+// (Track 88) A returning wording that also names an organization (original case: "employed by FXBank Fixtureville",
+// "a FIXTUREGROUP employee") may mean another company; it stays with the candidate.
+const OTHER_ORGANIZATION = [
+  /\b(?:(?:employed|employee)\s+(?:directly\s+)?(?:by|with|at|of)|(?:work(?:ed)?|intern(?:ed)?)\s+(?:directly\s+)?(?:for|at))\s+(?:any\s+(?:of\s+)?)?(?:the\s+)?(?!(?:U\.?S\.?A?\.?|US|USA|United States|State|States|Federal|Government|Department|DoD|Military|Armed|Agency)(?![A-Za-z]))[A-Z0-9][\w.&'’-]*/,
+  /\b(?:an?|any)\s+(?:active\s+|current\s+|former\s+)?(?!(?:U\.?S\.?A?\.?|US|Federal|State|Government)(?![A-Za-z]))[A-Z][A-Za-z0-9.&'’-]*\s+(?:employee|team member|associate)s?\b/
+];
 const COURSEWORK = /\b(?:relevant|related|completed|applicable)\s+(?:course\s*work|courses|classes)\b|\bcourse\s*work\b|\b(?:courses|classes)\s+(?:that\s+)?(?:you(?:'ve|\s+have)?\s+)?(?:taken|completed)\b|\b(?:which|what|list(?:\s+any)?)\s+(?:relevant\s+)?(?:courses|classes)\b/i;
 // Grades, GPA, transcripts, credit counts, and non-academic courses are never answered with the course list.
 const NOT_COURSEWORK = /\b(?:gpa|grade|grades|graded|grading|grade\s+point|marks?|scores?|transcripts?|credits?|units|honou?rs|online|certifications?|certificates?|bootcamps?|training)\b/i;
@@ -364,20 +376,30 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     // posting's company by name or by its leading word(s) ("Constellation" for
     // Example Brands), or the employer that runs the Workday site (its
     // tenant, e.g. Highmark Health for an enGen posting on highmarkhealth.wd1).
-    // Another company's name stays unmapped.
-    if (PREVIOUS_EMPLOYMENT.test(normalized) &&
-      (EMPLOYER_REFERENCE.test(normalized) ||
-        (context.companyName && mentionsCompany(trimmed, context.companyName)) ||
-        (context.companyName && mentionsCompanyLead(trimmed, context.companyName)) ||
-        (context.employerSite && mentionsSiteTenant(trimmed, context.employerSite)))) {
-      return {
-        status: "MAPPED",
-        key: "previously_worked_here",
-        scope: companyScope(context),
-        confidence: 0.95,
-        method: "deterministic",
-        explanation: "Previous employment or internship at this company."
-      };
+    // (Track 88) "directly employed", returning, and current-employment wordings about this employer map to its scope
+    // (current employment narrower: only a saved No answers it); a question naming another organization (a parent
+    // group, an abbreviation, another company) stays unmapped and with the candidate (Track 32's rule; the manager,
+    // 2026-11-28: the saved answer was given for "have you worked here before").
+    const pastEmployment = PREVIOUS_EMPLOYMENT.test(normalized) || RETURNING.test(normalized);
+    const currentEmployment = !pastEmployment && CURRENT_EMPLOYEE.test(normalized);
+    if ((pastEmployment || currentEmployment) && !NOT_OWN_EMPLOYMENT.test(normalized)) {
+      const namesOrganization = OTHER_ORGANIZATION.some((pattern) => pattern.test(trimmed));
+      const thisEmployer = EMPLOYER_REFERENCE.test(normalized) ||
+        Boolean(context.companyName && mentionsCompany(trimmed, context.companyName)) ||
+        Boolean(context.companyName && mentionsCompanyLead(trimmed, context.companyName)) ||
+        Boolean(context.employerSite && mentionsSiteTenant(trimmed, context.employerSite)) ||
+        (RETURNING.test(normalized) && !namesOrganization);
+      if (thisEmployer) {
+        return {
+          status: "MAPPED",
+          key: "previously_worked_here",
+          scope: companyScope(context),
+          confidence: 0.95,
+          method: "deterministic",
+          explanation: currentEmployment ? "(Track 88) Current employment at this company; only a saved No answers it." : "Previous employment or internship at this company.",
+          ...(currentEmployment ? { narrower: true } : {})
+        };
+      }
     }
 
     if (/\b(?:relatives?|family\s+members?|immediate\s+family|related\s+to)\b/i.test(normalized) &&

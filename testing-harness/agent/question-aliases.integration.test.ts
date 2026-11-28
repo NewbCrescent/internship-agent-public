@@ -346,6 +346,73 @@ describe("re-checking held stops after a saved answer", () => {
   });
 });
 
+describe("(Track 88) the stop re-check answers previous-employment and address stops", () => {
+  const CURRENT = "Are you currently an employee of this company?";
+  const PARENT = "Have you ever worked for Fixturesoft Corporation or any of its subsidiaries?";
+  const UC = "Are you currently a UC employee?";
+  const MAILING = "Primary Mailing Address";
+  const employmentPauses = () => [
+    questionPause(CURRENT, "current-employee", { options: ["Select One", "Yes", "No"] }),
+    questionPause(PARENT, "parent-company", { fieldKind: "radio" }),
+    questionPause(UC, "uc-employee", { options: ["Select One", "Yes", "No"] })
+  ];
+  const mailingPause = () => {
+    const { options: _options, ...pause } = questionPause(MAILING, "mailing", { fieldKind: "text" });
+    return pause;
+  };
+  const withAddress = (ws: Workspace) => saveCandidate(ws.database, LOCAL_CANDIDATE_ID, {
+    fullName: "Jordan Rivera", preferredName: "Jordan", email: "jordan@example.test", school: "Example State University",
+    degree: "B.S. Computer Science", graduationDate: "2030-05-15", githubUrl: "https://github.com/example-candidate",
+    addressLine1: "100 Fixture Way", addressCity: "Fixture City", addressRegion: "CA", addressPostalCode: "90000", addressCountry: "United States"
+  });
+
+  it("answers a current-employment stop about this employer from the saved global No on a dry run, leaves it with a company Yes, and never answers another organization's stop", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, employmentPauses());
+    saveFact(ws.database, { key: "previously_worked_here", scope: { kind: "global" }, value: false });
+    const before = ws.database.prepare("SELECT id, updated_at, pauses_json FROM browser_runs ORDER BY id").all();
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.kind])).toEqual([["current-employee", "saved_fact"]]);
+    expect(dry.left.map((entry) => entry.label)).toEqual([PARENT, UC]);
+    expect(ws.database.prepare("SELECT id, updated_at, pauses_json FROM browser_runs ORDER BY id").all()).toEqual(before);
+    expect(aliasRows(ws.database)).toEqual([]);
+
+    saveFact(ws.database, { key: "previously_worked_here", scope: { kind: "company", name: ws.company }, value: true });
+    const withYes = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(withYes.matches).toEqual([]);
+    expect(withYes.left.map((entry) => entry.label)).toEqual([CURRENT, PARENT, UC]);
+    ws.database.close();
+  });
+
+  it("answers a bare mailing-address stop with the one-line address, and with the street line where the run asked the city", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    withAddress(ws);
+    const held = heldRun(ws, like, [mailingPause()]);
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches.map((match) => [match.fieldId, match.kind])).toEqual([["mailing", "profile_field"]]);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "100 Fixture Way, Fixture City, CA 90000" });
+
+    const now = new Date().toISOString();
+    const split = saveBrowserRun(ws.database, {
+      ...held,
+      id: randomUUID(),
+      decisions: [
+        { fieldId: "city", action: "fill", value: "Fixture City", basis: { kind: "profile", field: "addressCity" }, reason: "Contact details from your profile.", pause: null },
+        ...held.decisions
+      ],
+      pauses: [mailingPause()],
+      createdAt: now,
+      updatedAt: now
+    });
+    const street = await recheckRunPauses(ws.database, split.id, { apply: true });
+    expect(street.matches.map((match) => [match.fieldId, match.kind])).toEqual([["mailing", "profile_field"]]);
+    expect(getBrowserRun(ws.database, split.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "100 Fixture Way" });
+    ws.database.close();
+  });
+});
+
 describe("U.S. citizenship and U.S.-wide relocation answer held stops (Track 62)", () => {
   // Fictional wordings and options shaped like the held runs' (2026-11-26).
   const FIVE_DAYS = "This position requires you to work 5 days per week for the duration of the internship. Are you currently located in, or willing to relocate to Fixture Bay?";

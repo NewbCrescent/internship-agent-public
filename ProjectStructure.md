@@ -62,6 +62,8 @@ Posting ingestion and normalization: text normalization that defines the span co
 
 Workable application forms (`apply.workable.com`, Track 77) are the `workable` kind in `packages/browser/src/ats/classifier.ts` and `ats/adapters.ts`, read by the generic filler, whose `collectControlsIn` in `handshake-executor.ts` reads Workable's Yes/No options (native radios inside `role="radio"` elements) and skips newsletter and subscribe boxes by their container; `siteWallReason` in `site-navigation.ts` names Paycom's "Getting You Started" step as a wall; their fixtures are `testing-harness/browser/fixtures/workable-application.html`, `newsletter-footer-posting.html`, and `subscription-application.html`.
 
+`testing-harness/browser/fixtures/ashby-hear-about.html` (Track 88, modelled) is Ashby's "How did you hear about us?" type-ahead, driven by `greenhouse-fixture-run.ts`.
+
 Employer publication metadata is typed in `packages/domain/src/posting-publication.ts`, stored by `packages/db/src/job-posting-repository.ts` (migration 0022), and carried through discovery and ingestion. `packages/jobs/src/job-list.ts` combines rolling publication-age, category, sort, and pagination with expiry-aware caching. The Jobs toolbar exposes the age control; `packages/agent/scripts/backfill-posting-dates.ts` performs bounded public metadata refreshes without advancing applications.
 
 The candidate-owned graduate-internship exclusion is typed in `packages/domain`, stored per workspace by `packages/db`, edited through the profile action and form, and evaluated in `packages/matching` as an explainable hard preference; `packages/agent/src/match-reevaluation.ts` re-runs stored matches (`pnpm matches:reevaluate`).

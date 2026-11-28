@@ -5,6 +5,7 @@ import { promptSearchTerms, type AtsKind, type BrowserField, type FillDecision, 
 import { dismissAnnouncementDialog, readCoveringDialogsIn, visibleModalDialogIn, type CoveringDialog } from "./announcement-dialog";
 import { chooseApplyEntry, clickApplyEntry, dismissCookieBanner, embedSourcesOf, greenhouseEmbedTarget, icimsPostingPage, type ApplyEntryCandidate } from "./apply-entry";
 import { isDoverOrAshby } from "./ats/adapters";
+import { HEAR_ABOUT_SEARCHES, isHearAboutQuestion, pickListedHearAboutOption } from "./ats/hear-about";
 import {
   ASHBY_ACCEPTED_CONFIRMATION,
   ASHBY_BLOCKED_MESSAGE,
@@ -1528,14 +1529,17 @@ function streetLabelOf(label: string): string {
  * whole value. No match: the typed text is cleared, its list closed, and the
  * field left without focus so the list never covers the next field; the field
  * is reported unfillable, never guessed. A street-address box that showed no
- * suggestion at all keeps the typed address.
+ * suggestion at all keeps the typed address. (Track 88) A "How did you hear
+ * about us?" type-ahead whose saved answer matched nothing searches the
+ * HEAR_ABOUT_SEARCHES terms and picks by the candidate's rule among what they
+ * show (pickListedHearAboutOption), never a referral and never a seeded pick.
  */
 async function chooseSuggestion(page: Page, input: Locator, field: BrowserField, value: string): Promise<void> {
   await settleOpenMenus(page);
   const shown = value.length > 60 ? `${value.slice(0, 59)}…` : value;
   if (field.kind === "select") await input.click({ timeout: 10_000 });
   let sawSuggestion = false;
-  const search = async (typed: string): Promise<{ source: Locator; index: number } | null> => {
+  const search = async (typed: string, wanted: string = value): Promise<{ source: Locator; index: number } | null> => {
     await input.fill("", { timeout: 10_000 });
     await input.pressSequentially(typed, { delay: 40, timeout: 10_000 });
     const sources = await suggestionsFor(page, input);
@@ -1546,7 +1550,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
         const texts = (await source.allInnerTexts().catch(() => [] as string[])).map((text) => text.replace(/\s+/g, " ").trim());
         if (!texts.some(Boolean)) continue;
         sawSuggestion = true;
-        const match = matchSuggestion(value, texts);
+        const match = matchSuggestion(wanted, texts);
         if (match !== null) {
           found = { source, index: texts.indexOf(match) };
           break;
@@ -1555,6 +1559,21 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
       if (!found) await page.waitForTimeout(250);
     }
     return found;
+  };
+  // (Track 88) The suggestions a typed term shows (up to 2 s), for the how-heard rule; [] when none.
+  const listShown = async (typed: string): Promise<string[]> => {
+    await input.fill("", { timeout: 10_000 });
+    await input.pressSequentially(typed, { delay: 40, timeout: 10_000 });
+    const sources = await suggestionsFor(page, input);
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      for (const source of sources) {
+        const texts = (await source.allInnerTexts().catch(() => [] as string[])).map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean);
+        if (texts.length > 0) return texts;
+      }
+      await page.waitForTimeout(250);
+    }
+    return [];
   };
   const candidates: string[] = [value];
   const hyphenated = value.replace(/,\s*/g, " - ");
@@ -1568,6 +1587,15 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
   for (const term of candidates) {
     picked = await search(term);
     if (picked) break;
+  }
+  if (!picked && isHearAboutQuestion(field.label)) {
+    // (Track 88) The saved how-heard answer is not offered: the candidate's rule picks among what the searches show.
+    const pooled: string[] = [];
+    for (const term of HEAR_ABOUT_SEARCHES) {
+      for (const text of await listShown(term)) if (!pooled.includes(text)) pooled.push(text);
+    }
+    const choice = pickListedHearAboutOption(pooled);
+    if (choice) picked = await search(choice, choice);
   }
   if (!picked && !sawSuggestion && STREET_ADDRESS_LABEL.test(streetLabelOf(field.label))) {
     // A street-address box whose type-ahead offered nothing keeps the typed saved address (Oracle's Address Line 1,

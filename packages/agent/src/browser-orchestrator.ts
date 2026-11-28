@@ -61,6 +61,7 @@ import {
   hasTranscriptField,
   hispanicCheckboxChoice,
   invalidFieldPauses,
+  isCityOrPostalLabel,
   isHandshakeHost,
   isSensitiveRole,
   matchSelfIdentificationOption,
@@ -1468,19 +1469,25 @@ export async function recheckRunPauses(
   const standing = standingConsentSettings(process.env);
   type Match = { index: number; pause: PauseRecord; kind: SavedMatchKind; answer: string | null; basis: NonNullable<FillDecision["basis"]>; hit?: AliasHit; settlement?: SensitiveSettlement; savedQuestion: { id: string; question: string; questionKey: string } | null };
   const found: Match[] = [];
+  // (Track 88) A prefixed address stop on a form that also asked the city or ZIP gets the street line, never the whole address.
+  const addressSplit = run.decisions.some((entry) => entry.basis?.kind === "profile" && (entry.basis.field === "addressCity" || entry.basis.field === "addressPostalCode")) ||
+    run.pauses.some((entry) => isCityOrPostalLabel(entry.label));
   const planField = async (field: BrowserField, pause: PauseRecord) => {
     const form: RecognizedForm = { url: run.applicationUrl, title: "", fields: [field] };
     const hits: AliasHit[] = [];
     const resolutions = await resolveFields(form, database, { ...base, ...(pauseContext(pause.suggestedScope) ?? {}) }, hits);
-    const plan = planAutofill(form, plannerInputsFor(database, candidateId, candidate, {
-      resolutions,
-      packageAnswers: [],
-      variantId: run.variantId,
-      transcriptDocumentId: null,
-      profile: channel ? "transcript" : "default",
-      standing,
-      postingLocations: postingLocationNames(posting)
-    }));
+    const plan = planAutofill(form, {
+      ...plannerInputsFor(database, candidateId, candidate, {
+        resolutions,
+        packageAnswers: [],
+        variantId: run.variantId,
+        transcriptDocumentId: null,
+        profile: channel ? "transcript" : "default",
+        standing,
+        postingLocations: postingLocationNames(posting)
+      }),
+      ...(addressSplit ? { addressSplit: true } : {})
+    });
     return { resolution: resolutions.get(field.id), decision: plan.decisions.find((entry) => entry.fieldId === field.id), hit: hits.find((entry) => entry.fieldId === field.id) };
   };
   for (const [index, pause] of run.pauses.entries()) {

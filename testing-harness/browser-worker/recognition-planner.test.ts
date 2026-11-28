@@ -64,6 +64,7 @@ import {
   type AnnouncementCandidate,
   matchSuggestion,
   pickHearAboutOption,
+  pickListedHearAboutOption,
   stripRequiredMarker,
   unfilledPause,
   CONSENT_QUESTION,
@@ -665,6 +666,14 @@ describe("how did you hear about us", () => {
     expect(["Career Fair", "Magazine"]).toContain(fallback);
     expect(pickHearAboutOption(["Employee Referral", "Career Fair", "Magazine", "Recruiter contacted me"], "job-1")).toBe(fallback);
     expect(pickHearAboutOption(["Employee Referral", "A friend referred me", "Select One"], "s")).toBeNull();
+  });
+
+  it("(Track 88) reads \"LinkedIn Jobs\" as a job board and picks among a type-ahead's shown suggestions without a seeded pick", () => {
+    expect(pickHearAboutOption(["Fixture's LinkedIn", "LinkedIn Jobs", "Other"], "s")).toBe("LinkedIn Jobs");
+    expect(pickListedHearAboutOption(["Fixture's LinkedIn", "LinkedIn Jobs"])).toBe("LinkedIn Jobs");
+    expect(pickListedHearAboutOption(["Fixture's LinkedIn", "Friend or Referral"])).toBe("Fixture's LinkedIn");
+    expect(pickListedHearAboutOption(["Career Fair", "Other"])).toBe("Other");
+    expect(pickListedHearAboutOption(["Friend or Referral", "Employee Referral"])).toBeNull();
   });
 
   it("answers a plain dropdown with the rule, and fills phone type and field of study from the profile", () => {

@@ -237,41 +237,64 @@ function withEducationFormFlags(form: RecognizedForm, inputs: PlannerInputs): Pl
   return { ...inputs, education: { ...education, stillStudentAsked, endYearMissing } };
 }
 
+/** (Track 88) True when the label asks a city or ZIP/postal code, as withAddressFormFlag reads it. */
+export function isCityOrPostalLabel(label: string): boolean {
+  const normalized = normalizedLabel(label).replace(/[\s:?*]+$/, "");
+  return CONTACT_LABELS.some((entry) => (entry.key === "addressCity" || entry.key === "addressPostalCode") && entry.pattern.test(normalized));
+}
+
 /** (Track 83) The inputs with `addressSplit`: whether another field on the form is labelled as a city or ZIP/postal code. */
 function withAddressFormFlag(form: RecognizedForm, inputs: PlannerInputs): PlannerInputs {
-  const patterns = CONTACT_LABELS.filter((entry) => entry.key === "addressCity" || entry.key === "addressPostalCode").map((entry) => entry.pattern);
-  const addressSplit = form.fields.some((field) => {
-    const label = normalizedLabel(field.label).replace(/[\s:?*]+$/, "");
-    return patterns.some((pattern) => pattern.test(label));
-  });
+  if (inputs.addressSplit) return inputs;
+  const addressSplit = form.fields.some((field) => isCityOrPostalLabel(field.label));
   return addressSplit ? { ...inputs, addressSplit } : inputs;
 }
 
-const PREFIXED_ADDRESS = /^(?:permanent|mailing|home|current|residential)(?: street)? address$/;
+const PREFIXED_ADDRESS = /^(?:permanent|mailing|home|current|residential)(?: street)? address$|^(?:(?:primary|present|permanent|mailing|home|current|residential|physical) ){1,2}address$/;
 const WHOLE_ADDRESS = /^(?:full|complete) (?:(?:permanent|mailing|home|current|residential) )?address$|^(?:(?:permanent|mailing|home|current|residential) )?address \((?:street,? )?(?:including )?city,? state,? (?:and )?zip(?: code)?\)$/;
+// (Track 88) "What is your address?", "What is your full permanent address?", "Please provide your current mailing address".
+const ASKED_ADDRESS = /^(?:what is|please (?:provide|enter)) your (?:(?:full|complete|current|permanent|mailing|home|residential|physical|primary) ){0,3}address$/;
+// (Track 88) "What is your current city, state, and ZIP code?".
+const CITY_STATE_ZIP = /^(?:what is your )?(?:current )?city, state,? (?:and )?zip(?: code)?$/;
 
 /**
- * (Track 83) An address asked whole ("Full address", "Address (City, State, Zip)", or a text area labelled "Address" or
- * "Home Address") gets the profile address on one line, only when street, city, state and ZIP are all on the profile.
- * A bare "Mailing / Home / Permanent / Current Address" text box gets the street line when the form asks the city or
- * ZIP separately. "(Home|Mailing|Permanent) Street Address" keeps the existing contact rule. Null otherwise.
+ * (Track 83) An address asked whole ("Full address", "Address (City, State, Zip)", "What is your full permanent address?",
+ * or a text area labelled "Address" or "Home Address") gets the profile address on one line, only when street, city,
+ * state and ZIP are all on the profile. A bare "Mailing / Home / Permanent / Primary Mailing / Physical Address" or
+ * "What is your address?" text box gets the street line when the form asks the city or ZIP separately, and (Track 88)
+ * the whole one-line address when it does not. "What is your current city, state, and ZIP code?" gets "City, ST ZIP"
+ * (Track 88). "(Home|Mailing|Permanent) Street Address" keeps the existing contact rule. Null otherwise.
  */
 function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecision | null {
   if (field.widget === "autocomplete") return null;
-  const label = normalizedLabel(field.label).replace(/[\s:*]+$/, "");
+  const label = normalizedLabel(field.label).replace(/[\s:*?]+$/, "");
   const street = / street address$/.test(label);
   const profile = inputs.profile;
   const textBox = TEXT_KINDS.has(field.kind);
-  if (WHOLE_ADDRESS.test(label) ? textBox || field.kind === "textarea" : field.kind === "textarea" && !street && (label === "address" || PREFIXED_ADDRESS.test(label))) {
-    const [line1, line2, city, region, postal, country] = [profile.addressLine1, profile.addressLine2, profile.addressCity, profile.addressRegion, profile.addressPostalCode, profile.addressCountry]
-      .map((part) => part?.trim() ?? "");
+  const [line1, line2, city, region, postal, country] = [profile.addressLine1, profile.addressLine2, profile.addressCity, profile.addressRegion, profile.addressPostalCode, profile.addressCountry]
+    .map((part) => part?.trim() ?? "");
+  const oneLine = () => {
     if (!line1 || !city || !region || !postal) return null;
     const abroad = country && matchCountryOption(country, ["United States"]) === null ? `, ${country}` : "";
     return fill(field, `${line1}${line2 ? `, ${line2}` : ""}, ${city}, ${region} ${postal}${abroad}`, { kind: "profile", field: "address" }, "The address on your profile, on one line.");
+  };
+  const asked = ASKED_ADDRESS.test(label);
+  const whole = WHOLE_ADDRESS.test(label) || (asked && /\b(?:full|complete)\b/.test(label));
+  const prefixed = !street && (PREFIXED_ADDRESS.test(label) || (asked && !whole));
+  if (whole ? textBox || field.kind === "textarea" : field.kind === "textarea" && !street && (label === "address" || prefixed)) {
+    return oneLine();
   }
-  if (textBox && !street && PREFIXED_ADDRESS.test(label) && inputs.addressSplit) {
-    const line1 = profile.addressLine1?.trim();
-    return line1 ? fill(field, line1, { kind: "profile", field: "addressLine1" }, "The street line of the address on your profile (the form asks city and ZIP separately).") : null;
+  if (textBox && prefixed) {
+    if (inputs.addressSplit) {
+      return line1 ? fill(field, line1, { kind: "profile", field: "addressLine1" }, "The street line of the address on your profile (the form asks city and ZIP separately).") : null;
+    }
+    // (Track 88) No City or ZIP field on the form: the whole address on one line.
+    return oneLine();
+  }
+  if (textBox && CITY_STATE_ZIP.test(label)) {
+    return city && region && postal
+      ? fill(field, `${city}, ${region} ${postal}`, { kind: "profile", field: "address" }, "The city, state, and ZIP code on your profile, on one line.")
+      : null;
   }
   return null;
 }
@@ -337,7 +360,9 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       ?? dialCodeOption(contact.value, field.options ?? [])
       ?? (contact.key === "addressCountry" ? matchCountryOption(contact.value, field.options ?? []) ?? undefined : undefined)
       ?? (contact.key === "addressRegion" ? stateOption(contact.value, field.options ?? []) : undefined)
-      ?? (contact.key === "phoneType" ? phoneTypeOption(contact.value, field.options ?? []) : undefined);
+      ?? (contact.key === "phoneType" ? phoneTypeOption(contact.value, field.options ?? []) : undefined)
+      ?? (contact.key === "addressPostalCode" ? zipPlaceOption(contact.value, inputs.profile.addressCity, field.options ?? []) : undefined)
+      ?? (contact.key === "addressCity" ? cityPlaceOption(contact.value, inputs.profile.addressRegion, field.options ?? []) : undefined);
     if (match) {
       return { fieldId: field.id, action: "choose", value: match, basis: { kind: "profile", field: contact.key }, reason: "Contact details from your profile.", pause: null };
     }
@@ -1073,6 +1098,37 @@ function stateOption(value: string, options: string[]): string | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/**
+ * (Track 88) The one "<ZIP>, <place>, <county>, <ST>" option for the profile ZIP: the only row starting with the ZIP,
+ * else the only such row that also names the profile city as a whole piece; undefined otherwise.
+ */
+function zipPlaceOption(zip: string, city: string | undefined, options: string[]): string | undefined {
+  const code = zip.trim();
+  if (!/^\d{5}$/.test(code)) return undefined;
+  const rows = options.filter((option) => option.split(",")[0]!.trim() === code);
+  if (rows.length === 1) return rows[0];
+  const town = city?.trim().toLocaleLowerCase("en-US");
+  if (!town || rows.length === 0) return undefined;
+  const named = rows.filter((option) => option.split(",").slice(1).some((piece) => piece.trim().toLocaleLowerCase("en-US") === town));
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/**
+ * (Track 88) The one "<City>, <County>, <ST>" option for the profile city: first piece the city and last piece the
+ * profile state (either U.S. form); exactly one, else undefined.
+ */
+function cityPlaceOption(city: string, region: string | undefined, options: string[]): string | undefined {
+  const town = city.trim().toLocaleLowerCase("en-US");
+  const state = region?.trim().toLocaleLowerCase("en-US");
+  if (!town || !state) return undefined;
+  const states = new Set([state, (usStateAlternate(state) ?? state).toLocaleLowerCase("en-US")]);
+  const matches = options.filter((option) => {
+    const pieces = option.split(",").map((piece) => piece.trim().toLocaleLowerCase("en-US"));
+    return pieces.length >= 2 && pieces[0] === town && states.has(pieces[pieces.length - 1]!);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /** The ways a country list or a profile spells the United States. */
 const US_COUNTRY_KEYS: ReadonlySet<string> = new Set([
   "united states", "united states of america", "us", "usa", "u.s", "u.s.", "u.s.a", "u.s.a."
@@ -1791,9 +1847,9 @@ const CONTACT_LABELS: Array<{ key: ContactKey; pattern: RegExp }> = [
   { key: "addressLine1", pattern: /^(street )?address( line)? ?1$|^street address$|^address$|^home address(?: line)? ?1$|^(?:home|mailing|permanent) street address$/ },
   { key: "addressLine2", pattern: /^address( line)? ?2$|^(apartment|apt|suite|unit)(,? (suite|unit|etc\.?))*$/ },
   { key: "addressCity", pattern: /^city$|^town\/city$|^city\/town$|^(?:what|which) city do you (?:currently )?(?:reside|live) in\??$|^(?:current )?city of residence$/ },
-  { key: "addressRegion", pattern: /^(state|province|region)$|^state\/province$|^state or province$|^(?:what|which) state do you (?:currently )?(?:reside|live) in\??$|^(?:current )?state of residence$|^state abbreviation$/ },
-  { key: "addressPostalCode", pattern: /^(postal|zip)( code)?$|^zip\/postal code$|^postal\/zip code$/ },
-  { key: "addressCountry", pattern: /^country$|^country \/ territory$|^country\/territory$|^(?:phone )?country(?: phone| dialing)? code(?: picker)?$/ },
+  { key: "addressRegion", pattern: /^(state|province|region)$|^state\/province$|^state or province$|^(?:what|which) (?:u\.?s\.? )?state(?: or (?:canadian )?province)? do you (?:currently )?(?:reside|live) in\??$|^(?:current )?state of residence$|^state abbreviation$|^state\/territory$|^state or territory$|^residing state$|^state\/province of residence$/ },
+  { key: "addressPostalCode", pattern: /^(postal|zip)( code)?$|^zip\/postal code$|^postal\/zip code$|^(?:(?:what is|please (?:enter|provide)) )?(?:the |your )?(?:zip|postal)(?: code)? (?:of|for) your (?:(?:primary|current|permanent|home) )?(?:residence|home|address)(?: in the united states)?\.?$/ },
+  { key: "addressCountry", pattern: /^country$|^country \/ territory$|^country\/territory$|^(?:phone )?country(?: phone| dialing)? code(?: picker)?$|^(?:current )?country of residence$|^residing country$|^(?:please )?select the country (?:where|in which) you (?:currently )?(?:reside|live)\.?$|^(?:what|which) country do you (?:currently )?(?:reside|live) in\??$/ },
   { key: "phoneType", pattern: /^phone (device )?type$|^type of phone$|^phone number type$/ },
   { key: "fieldOfStudy", pattern: /^(field|area) of study$|^major$|^major\(s\)$|^discipline$|^major or field of study$|^field of study or major$|^major ?\/ ?field of study$|^field of study ?\/ ?major$|^what is your major\??$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your (?:field|area) of study:?$|^what is your (?:field|area) of study\??$|^what is your (?:field|area) of study ?\/ ?(?:degree program|program|major)\??$|^start typing your discipline'?s name(?:…|\.\.\.)?$/ }
 ];
@@ -1871,6 +1927,8 @@ function contactValue(label: string, profile: PlannerInputs["profile"]): { key: 
       if (!pattern.test(normalized)) continue;
       const value = contactField(key, profile)?.trim();
       if (!value) return null;
+      // (Track 88) "… ZIP code of your primary residence in the United States." takes the ZIP only of a U.S. address.
+      if (/in the united states\.?$/.test(normalized) && !US_COUNTRY_KEYS.has(countryKey(profile.addressCountry ?? ""))) return null;
       // "State Abbreviation" takes the two-letter USPS code; a region that is no US state is not this field's answer.
       if (normalized === "state abbreviation") {
         const code = /^[a-z]{2}$/i.test(value) ? value : usStateAlternate(value);

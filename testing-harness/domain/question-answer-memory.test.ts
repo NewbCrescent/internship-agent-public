@@ -126,6 +126,16 @@ describe("never-save rules", () => {
     expect(reason("Mobile number")).toBe("contact");
   });
 
+  it("(Track 88) reads a contact word inside a company name, a role, or a channel as no contact question", () => {
+    expect(reason("Have you previously been employed with Fixture-Mobile USA or Mint Fixture Mobile?")).not.toBe("contact");
+    expect(reason("Please rank the following roles in order of preference: Associate Software Engineer, Associate Mobile Engineer", { fieldKind: "textarea" })).toBe("essay");
+    expect(reason("Fixture OnDemand: Do you have access to an internet connected device with a camera and microphone? You may be invited to complete a recorded video via email.")).not.toBe("contact");
+    expect(reason("I understand that next steps will be sent via email and I have marked the sender address above as safe.")).toBe("consent");
+    for (const label of ["Mobile", "Mobile Phone", "Cell Phone", "Email", "Confirm Email", "Please provide your university email address.", "Primary Mobile", "Home-Phone"]) {
+      expect(reason(label), label).toBe("contact");
+    }
+  });
+
   it("never saves coursework or course questions", () => {
     expect(questionSaveBlocker({ label: "Which online courses have you completed?", fieldId: "q" })).toBe("coursework");
     expect(questionSaveBlocker({ label: "Relevant coursework", fieldId: "q" })).toBe("coursework");

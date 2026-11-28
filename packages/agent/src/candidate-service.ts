@@ -150,6 +150,14 @@ export async function resolveCandidateQuestion(
   if (mapping.key === "previously_worked_here" && fact.value === false && formerEmployerNamed(database, LOCAL_CANDIDATE_ID, question)) {
     return { status: "NEEDS_INPUT", question, mapping, reason: "The question names a company you worked for; answer it yourself." };
   }
+  // (Track 88) A previous-employment question mapped to the global scope while the posting names a company: a saved Yes
+  // for that company always wins over the global No.
+  if (mapping.key === "previously_worked_here" && mapping.scope.kind === "global" && fact.value === false && context.companyName) {
+    const own = getCurrentFact(database, LOCAL_CANDIDATE_ID, "previously_worked_here", { kind: "company", name: context.companyName });
+    if (own && own.value === true) {
+      return { status: "NEEDS_INPUT", question, mapping, reason: "You have a saved Yes for this posting's company; answer it yourself." };
+    }
+  }
   if (fact.reusePolicy === "never" || fact.reusePolicy === "confirm") {
     return {
       status: "REQUIRES_CONFIRMATION",
@@ -295,6 +303,16 @@ export async function answerCandidateQuestion(
       mapping,
       displayAnswer: formatFactValue(value),
       reason: "The question asks more than the saved fact; this answer was used once."
+    };
+  }
+  // (Track 88) A current-employment answer is used once; it never becomes the saved previous-employment answer.
+  if (mapping.key === "previously_worked_here" && mapping.narrower) {
+    return {
+      status: "ANSWERED_ONCE",
+      question: parsed.question,
+      mapping,
+      displayAnswer: formatFactValue(value),
+      reason: "A current-employment answer is used once; it never becomes your saved previous-employment answer."
     };
   }
   if (!parsed.remember) {

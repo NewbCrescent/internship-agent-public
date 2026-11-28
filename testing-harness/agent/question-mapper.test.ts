@@ -191,6 +191,50 @@ describe("saved answer mappings", () => {
     )).toMatchObject({ status: "UNMAPPED" });
   });
 
+  it("(Track 88) maps directly-employed, current-employment, and returning wordings about this employer; another organization stays unmapped", async () => {
+    expect(await mapper.map(
+      "Have you previously been DIRECTLY employed with Fixture-Mobile USA, Fixture Wireless, or Mint Fixture Mobile? (i.e. have you received a paycheck or W-2 directly from one of…",
+      { companyName: "Fixture-Mobile" }
+    )).toMatchObject({ status: "MAPPED", key: "previously_worked_here", scope: { kind: "company", name: "fixture mobile" } });
+    expect((await mapper.map(
+      "Have you previously been DIRECTLY employed with Fixture-Mobile USA, Fixture Wireless, or Mint Fixture Mobile? (i.e. have you received a paycheck or W-2 directly from one of…",
+      { companyName: "Fixture-Mobile" }
+    )).narrower).toBeUndefined();
+    expect(await mapper.map("Are you currently an active FXB employee?", { companyName: "FXB" }))
+      .toMatchObject({ status: "MAPPED", key: "previously_worked_here", scope: { kind: "company", name: "fxb" }, narrower: true });
+    expect(await mapper.map(
+      "Are you currently an employee of this company? If NO, continue with your application. If you are currently working as an agency employee, contract worker, intern, or are working in any other temporary capacity, select NO and continue with your application.",
+      { companyName: "The Fixture Company" }
+    )).toMatchObject({ status: "MAPPED", key: "previously_worked_here", scope: { kind: "company" }, narrower: true });
+    expect(await mapper.map("Are you currently a FIXTUREGROUP employee?", { companyName: "Fixture Local" })).toMatchObject({ status: "UNMAPPED" });
+    expect(await mapper.map(
+      "Are you a returning team member? Let us know if you have ever been employed by any Fixture Jewelry brand(s) which includes Kay Fixture, Fixture Zales, …",
+      { companyName: "Fixture Jewelers" }
+    )).toMatchObject({ status: "UNMAPPED" });
+    expect(await mapper.map("Have you previously been employed by FXBank Fixtureville?", { companyName: "Federal Fixture Bank of Fixtureville" })).toMatchObject({ status: "UNMAPPED" });
+    expect(await mapper.map("Have you ever worked for Fixturesoft Corporation or any of its subsidiaries?", { companyName: "Fixture Games", employerSite: "fixturegaming" }))
+      .toMatchObject({ status: "UNMAPPED" });
+    expect(await mapper.map("Are you currently a UC employee?", { companyName: "Fixture Co" })).toMatchObject({ status: "UNMAPPED" });
+    expect(await mapper.map("Have you ever worked for Fixturesoft Corporation?", { companyName: "Fixture Co" })).toMatchObject({ status: "UNMAPPED" });
+    const returning = await mapper.map("Are you a returning employee?", { companyName: "Fixture Co" });
+    expect(returning).toMatchObject({ status: "MAPPED", key: "previously_worked_here", scope: { kind: "company", name: "fixture" } });
+    expect(returning.status === "MAPPED" && returning.narrower).toBeFalsy();
+    for (const question of [
+      "Have you worked with Python before?",
+      "Have you ever been employed by a non-U.S. entity?",
+      "Including your current position, have you ever been employed by the U.S. Federal Government, a contractor (including subsidiaries, parents, and affiliates) that performed work for the U.S. Federal Government, served in the Military, and/or were a Political Appointee?",
+      "Have you worked for the U.S. Department of Defense (DoD) within the past two (2) years in a role that may be subject to post-government employment restrictions?",
+      "Have you previously applied to work at Fixture72?",
+      "Are you returning to school in Fall 2027?",
+      "Will you be returning to school at the end of the internship to continue academic studies for at least one quarter/semester",
+      "Have you ever worked for a startup?",
+      "Are you currently employed?"
+    ]) {
+      expect(await key(question), question).not.toBe("previously_worked_here");
+    }
+    expect(await key("Are you currently employed by a client, partner, or competitor of Fixture Co?", { companyName: "Fixture Co" })).not.toBe("previously_worked_here");
+  });
+
   it("maps 16-or-older questions to their own key and leaves named-school student questions to the planner (Track 57)", async () => {
     for (const question of ["Are you 16 years or older?", "Are you at least 16 years of age?", "Are you 16 years of age or older?", "16+?"]) {
       expect(await mapper.map(question), question).toMatchObject({ status: "MAPPED", key: "age_16_or_older", scope: { kind: "global" } });

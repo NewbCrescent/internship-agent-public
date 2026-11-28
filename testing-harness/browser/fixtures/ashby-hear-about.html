@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Robotics Software Intern @ Fixture Robotics</title>
+<style>
+  ._inputContainer { position: relative; display: flex; width: 320px; }
+  ._toggleButton { width: 24px; }
+  .ashby-application-form-input-autocomplete-popup { border: 1px solid #888; width: 320px; }
+  .ashby-application-form-input-autocomplete-popup:empty { display: none; }
+</style>
+</head>
+<body>
+  <!--
+    MODELLED for Track 88 (2026-11-28), a fictional Ashby application page ("Fixture Robotics") with Ashby's
+    "How did you hear about us?" type-ahead. Structure from a real run's stop capture of 2026-11-28: a label
+    whose for= is a uuid naming no element, and an `ashby-application-form-input-autocomplete` combobox with
+    "Start typing..." and a toggle button (the capture wrapped it in a fieldset; this fixture keeps the
+    field-entry wrapper of fixtures/ashby-survey-autofill.html so the same form reader path reads it). Option
+    labels from Ashby's public job-posting API for a real posting on 2026-11-28, with the company name
+    replaced by "Fixture". Filtering is MODELLED (not observed): rows
+    `ashby-application-form-input-autocomplete-popup-result` in the sibling
+    `ashby-application-form-input-autocomplete-popup`, drawn about 150 ms after input, a case-insensitive
+    substring match, or a starts-with match with ?filter=prefix. ?options=no-board and ?options=referral-only
+    offer other lists. A click sets the box and `window.fixture.heard`.
+  -->
+  <div id="root">
+    <h1 class="ashby-job-posting-heading">Robotics Software Intern</h1>
+    <div tabindex="0" role="tabpanel" aria-labelledby="job-application-form" id="form">
+      <div class="_jobPostingForm ashby-application-form-container" id="container">
+        <div class="_section">
+          <div class="_fieldEntry ashby-application-form-field-entry" data-field-path="_systemfield_name">
+            <label class="_heading _required _label ashby-application-form-question-title" for="_systemfield_name">Name</label>
+            <div><input placeholder="Type here..." name="_systemfield_name" required id="_systemfield_name" type="text" class="_input ashby-application-form-input-text"></div>
+          </div>
+          <div class="_fieldEntry ashby-application-form-field-entry" data-field-path="0f6c2a1e-0000-4000-8000-0000000000e1">
+            <label class="_heading _required _label ashby-application-form-question-title" for="0f6c2a1e-0000-4000-8000-0000000000e1">How did you hear about Fixture?</label>
+            <div><div class="_inputContainer"><input class="_input ashby-application-form-input-autocomplete" placeholder="Start typing..." aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" role="combobox" autocomplete="off" type="text"><button type="button" class="_toggleButton"></button></div>
+              <div class="ashby-application-form-input-autocomplete-popup"></div></div>
+          </div>
+        </div>
+      </div>
+      <button class="_button _primary _submitButton ashby-application-form-submit-button"><span>Submit Application</span></button>
+    </div>
+  </div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const LISTS = {
+      default: ["Fixture's Recruiting Team", "Fixture's LinkedIn", "Fixture's Instagram", "Career Fair or On-campus Engagement", "Friend or Referral", "Handshake", "LinkedIn Jobs", "Search Engine", "Other"],
+      "no-board": ["Fixture's Recruiting Team", "Friend or Referral", "Career Fair or On-campus Engagement", "Other"],
+      "referral-only": ["Friend or Referral", "Employee Referral"]
+    };
+    const OPTIONS = LISTS[params.get("options") ?? "default"] ?? LISTS.default;
+    const prefix = params.get("filter") === "prefix";
+    const state = { heard: null };
+    window.fixture = state;
+    let timer = null;
+    document.addEventListener("input", (event) => {
+      const input = event.target.closest(".ashby-application-form-input-autocomplete");
+      if (!input) return;
+      const entry = input.closest(".ashby-application-form-field-entry");
+      const listbox = entry.querySelector(".ashby-application-form-input-autocomplete-popup");
+      state.heard = null;
+      clearTimeout(timer);
+      listbox.innerHTML = "";
+      const typed = input.value.trim().toLowerCase();
+      if (!typed) return;
+      timer = setTimeout(() => {
+        listbox.innerHTML = OPTIONS.filter((option) => (prefix ? option.toLowerCase().startsWith(typed) : option.toLowerCase().includes(typed)))
+          .map((option) => `<div class="ashby-application-form-input-autocomplete-popup-result">${option}</div>`).join("");
+        input.setAttribute("aria-expanded", listbox.children.length ? "true" : "false");
+      }, 150);
+    });
+    document.addEventListener("click", (event) => {
+      const option = event.target.closest(".ashby-application-form-input-autocomplete-popup-result");
+      if (!option) return;
+      const entry = option.closest(".ashby-application-form-field-entry");
+      const input = entry.querySelector(".ashby-application-form-input-autocomplete");
+      input.value = option.textContent;
+      state.heard = option.textContent;
+      option.parentElement.innerHTML = "";
+      input.setAttribute("aria-expanded", "false");
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      for (const listbox of document.querySelectorAll(".ashby-application-form-input-autocomplete-popup")) listbox.innerHTML = "";
+    });
+  </script>
+</body>
+</html>
