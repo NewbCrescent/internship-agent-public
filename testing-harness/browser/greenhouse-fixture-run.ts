@@ -46,7 +46,9 @@
  * the automatic flow; the contact fields and the resume fill from the
  * profile, YES and NO are chosen by clicking the options and read back from
  * aria-checked, and the submit's "Your application has been submitted
- * successfully." is confirmed.
+ * successfully." is confirmed. Its resume input, drawn with a new random id
+ * on every load, keeps one field id (workable-file-resume) across loads, so a
+ * planned upload is never read as no longer on the form (Track 94).
  * Lever (fixtures/lever-application.html, derived) labels carry no "✱" or
  * widget status text; Full name and Phone map; a radio question is one field
  * and the right radio is checked; the data-retention consent checkbox pauses
@@ -161,6 +163,7 @@ import { basename, join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 
 import {
+  absentDecisionFields,
   applyDecisions,
   atsFlowFor,
   choicesNotTaken,
@@ -1183,6 +1186,38 @@ async function main(): Promise<void> {
       const workableConfirmation = await submitAndConfirm(workable, { timeoutMs: 5_000, pollMs: 100 }).catch((error: unknown) => `ERROR ${String(error)}`);
       check(workableConfirmation.includes("submitted successfully"), `Workable confirmation: ${workableConfirmation.slice(0, 200)}`);
       await workableTab.close();
+    }
+
+    // Workable's resume input is drawn as input_files_input_<random>, a new id on every load (Track 94: Digital Control's
+    // auto-approved submit stopped three times with "1 answer(s) the approval covered are no longer on the application
+    // form"). The upload decision planned on one load names the same field on the next (its data-ui tag), so the
+    // submit-time check finds every approved answer, and the upload goes to the new load's input.
+    {
+      const firstTab = await open(WORKABLE);
+      const firstForm = await recognizeCurrentForm(createPlaywrightPage(firstTab));
+      const firstInputId = await firstTab.getAttribute('input[type="file"]', "id");
+      const planned = planAutofill(firstForm, { profile: { ...PROFILE, legalFirstName: "Jordan", legalLastName: "Rivera" }, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID }).decisions;
+      await firstTab.close();
+      const secondTab = await open(WORKABLE);
+      const second = createPlaywrightPage(secondTab);
+      const secondForm = await recognizeCurrentForm(second);
+      const secondInputId = await secondTab.getAttribute('input[type="file"]', "id");
+      check(firstInputId !== secondInputId, `Workable reload: the fixture drew the same file-input id twice (${firstInputId})`);
+      const firstFile = firstForm.fields.find((field) => field.kind === "file");
+      const secondFile = secondForm.fields.find((field) => field.kind === "file");
+      check(firstFile !== undefined && firstFile.id === secondFile?.id && firstFile.id === "workable-file-resume",
+        `Workable reload: the resume field id changed between loads: ${firstFile?.id} then ${secondFile?.id}`);
+      check(planned.some((decision) => decision.action === "upload" && decision.fieldId === firstFile?.id), `Workable reload: no upload planned: ${JSON.stringify(planned.map((decision) => [decision.fieldId, decision.action]))}`);
+      const absent = absentDecisionFields(secondForm, planned);
+      check(absent.length === 0, `Workable reload: approved answers read as no longer on the form: ${JSON.stringify(absent)}`);
+      const reloaded = await applyDecisions(second, secondForm, planned.filter((decision) => decision.action === "upload"), () => resumePdf);
+      check(reloaded.unfilled.length === 0, `Workable reload unfilled: ${JSON.stringify(reloaded.unfilled)}`);
+      const reloadedUploads = await secondTab.evaluate(() => (window as unknown as { fixture: { uploads: Record<string, string | null> } }).fixture.uploads);
+      check(JSON.stringify(reloadedUploads) === JSON.stringify({ resume: "resume.pdf" }), `Workable reload uploads: ${JSON.stringify(reloadedUploads)}`);
+      // A decision whose field is really gone still counts as absent: the check is not weakened.
+      check(JSON.stringify(absentDecisionFields(secondForm, [...planned, { fieldId: "input_files_input_gone", action: "upload", value: null, basis: null, reason: "fixture", pause: null }])) === JSON.stringify(["input_files_input_gone"]),
+        "Workable reload: a decision for a field not on the form was not read as absent");
+      await secondTab.close();
     }
 
     // Dover's Turnstile (2026-11-24 real runs): its frame sits in a closed shadow root the page's own DOM read never

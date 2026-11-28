@@ -2090,7 +2090,10 @@ export function attachedNamesFromText(text: string): string[] {
  * with neither id nor name is tagged `data-ia-control="ia-control-<n>"` and
  * carries that tag as its ref; the tag stays the same across repeated
  * collections, so a field id from an earlier recognition still names the
- * same element. Controls inside a cookie-consent manager (OneTrust's banner
+ * same element. Workable's file input (`input_files_input_<random>`, a new
+ * id on every load) is tagged and identified `workable-file-<data-ui>`
+ * instead, so its upload decision names it on every load (Track 94).
+ * Controls inside a cookie-consent manager (OneTrust's banner
  * and preference-center toggles, its vendor search), a share or copy-link
  * box (an id or name saying copy-link or share-link, or a read-only text box
  * holding a URL), a honeypot text box ("Leave this field blank", "for
@@ -2457,6 +2460,24 @@ export function collectControlsIn(root: Element): RawControl[] {
     element.setAttribute("data-ia-control", ref);
     return ref;
   };
+  /**
+   * Workable draws each file input as `input_files_input_<random>`, a new id on every page load (Digital Control's runs
+   * <run id>, <run id>, and <run id> each stored another; Track 94), so the approved upload was "no longer on the form"
+   * when the agent came back to submit. Its `data-ui` ("resume") stays the same: the input is tagged
+   * `workable-file-<data-ui>` and read by that tag. Only when that data-ui names one file input and no other element
+   * holds the tag; otherwise the input keeps its own id.
+   */
+  const workableFileTag = (element: Element): string | null => {
+    if (!(element instanceof HTMLInputElement) || element.type !== "file" || !/^input_files_input_[A-Za-z0-9_-]+$/.test(element.id)) return null;
+    const ui = element.getAttribute("data-ui") ?? "";
+    if (!/^[A-Za-z0-9_-]{1,60}$/.test(ui)) return null;
+    const tag = `workable-file-${ui}`;
+    const sameUi = Array.from(root.querySelectorAll('input[type="file"]')).filter((other) => other.getAttribute("data-ui") === ui);
+    const holders = Array.from(document.querySelectorAll(`[data-ia-control="${tag}"]`)).filter((other) => other !== element);
+    if (sameUi.length !== 1 || holders.length > 0) return null;
+    element.setAttribute("data-ia-control", tag);
+    return tag;
+  };
   const optionLabel = (box: HTMLInputElement): string => {
     const owner = box.id ? document.querySelector(`label[for="${CSS.escape(box.id)}"]`) : null;
     return unstar(textOf(owner) || textOf(box.closest("label")) || collapse(box.getAttribute("aria-label")) || nameLabel(box.value) || "");
@@ -2664,11 +2685,13 @@ export function collectControlsIn(root: Element): RawControl[] {
       && !/^start typing/i.test(input.getAttribute("placeholder") ?? "")
       ? (input.readOnly ? "readonly" as const : "editable" as const)
       : undefined;
+    // Workable's file input: its stable tag is its id (found again by `[data-ia-control]`), never its per-load id.
+    const stableTag = workableFileTag(input);
     controls.push({
       tag: input.tagName.toLowerCase() as RawControl["tag"],
       type,
       name: input.name || undefined,
-      id: input.id || undefined,
+      id: stableTag ?? (input.id || undefined),
       label,
       placeholder: collapse(input.getAttribute("placeholder")) || undefined,
       required,

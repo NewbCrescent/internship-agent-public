@@ -22,7 +22,11 @@
   Assumed, not captured: the radio and file inputs' CSS (visually hidden
   here), the success container markup, the cf-turnstile-response input
   (Turnstile's page machinery), and the script's own validation in place of
-  the browser's (the form is set to noValidate). The script below stands in for Workable's: a
+  the browser's (the form is set to noValidate). Modelled, not captured (Track 94): the resume
+  input's id is drawn as input_files_input_<random> with a new suffix on every load, and its
+  "Choose file" label's id and both labels' for attributes with it; Digital Control's real runs
+  <run id>, <run id>, and <run id> each stored another suffix for the same Resume input, and the
+  capture kept data-ui="resume". The script below stands in for Workable's: a
   click on a role=radio option checks its radio and sets aria-checked on the
   pair; Decline all hides the cookie dialog; the submit, with every required
   field filled and both questions answered, draws the thank-you text in place
@@ -178,6 +182,12 @@
     <div data-ui="footer-powered-by"><span><button data-ui="update-cookie-preferences">Cookie settings</button></span><span>Powered by<a href="#workable">Workable</a></span></div>
   </footer>
   <script>
+    // Workable's per-load file-input id (Track 94): a new random suffix on every load, as on the real page.
+    const suffix = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    for (const element of document.querySelectorAll('[id$="_input_fixture01"]')) element.id = element.id.replace("fixture01", suffix);
+    for (const label of document.querySelectorAll('label[for="input_files_input_fixture01"]')) label.htmlFor = `input_files_input_${suffix}`;
+    const resumeInput = document.querySelector('input[type="file"][data-ui="resume"]');
+    resumeInput.setAttribute("aria-labelledby", resumeInput.getAttribute("aria-labelledby").replace("fixture01", suffix));
     const state = { uploads: {}, choices: {}, cookies: null, submitted: false };
     window.fixture = state;
     document.addEventListener("change", (event) => {
