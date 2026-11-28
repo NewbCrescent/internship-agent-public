@@ -246,6 +246,12 @@ export function savedAnswerEventDetail(label: string, kind: SavedMatchKind, targ
   return `Answer to "${clip(label, 150)}" found in your saved answers (${KIND_TEXT[kind]}): ${targetText}; it no longer waits for you.`.slice(0, 1000);
 }
 
+/** (Track 98) The timeline prefixes of a stop the re-check answered or settled from the saved answers (savedAnswerEventDetail, selfIdentificationEventDetail). */
+export function savedAnswerEventPrefixes(label: string): string[] {
+  const shown = clip(label, 150);
+  return [`Answer to "${shown}" found in your saved answers (`, `Answer to "${shown}" settled by `];
+}
+
 /** How a sensitive stop is settled from the saved answers alone (Track 91). */
 export type SensitiveSettlement = "self_identification" | "pronouns";
 

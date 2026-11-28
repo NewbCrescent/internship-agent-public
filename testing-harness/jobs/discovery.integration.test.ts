@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,7 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   addCompanySource,
   applyBoardLocationBackfill,
+  automaticRetryBlocker,
   boardLocationBackfillLines,
+  BOARD_LOCATION_REQUEUE_REASON,
   evaluateAndPersistMatch,
   fetchCompanySource,
   fetchPublicBoard,
@@ -19,8 +22,10 @@ import {
   getDiscoveryRuns,
   getReviewQueue,
   planBoardLocationBackfill,
+  planHeldRequeues,
   processManualBatch,
   PROTECTED_POSTING_STATUSES,
+  requeueHeldPostings,
   restoreDiscoveredJob,
   skipDiscoveredJobs,
   acquirePipelineLock,
@@ -35,6 +40,9 @@ import {
   createDatabase,
   getJobPosting,
   holdRequirementLabels,
+  listBrowserRuns,
+  logApplicationEvent,
+  saveBrowserRun,
   listDiscoverySkips,
   listPostingsAwaitingAnalysis,
   listApplicationEvents,
@@ -47,8 +55,10 @@ import {
   saveCandidateFact,
   seedDevelopmentData
 } from "@internship-agent/db";
-import { judgeLocation } from "@internship-agent/domain";
+import { judgeLocation, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import { extractDeterministically } from "@internship-agent/jobs";
+
+import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
 
 const temporaryDirectories: string[] = [];
 
@@ -887,6 +897,118 @@ describe("bulk discovery run", () => {
     const replanned = planBoardLocationBackfill(database);
     expect(replanned.boards.map((entry) => [entry.reread.length, entry.kept.length])).toEqual([[0, 1]]);
     expect(boardLocationBackfillLines(replanned)[0]).toBe("Board Juniper Lane Robotics (greenhouse:juniperlane): nothing to re-read.");
+    database.close();
+  });
+
+  it("requeues held automatic runs past the approval gate under one lock so the board-location backfill reads their stated country, and keeps runs a retry may not cancel (Track 98)", async () => {
+    const database = qualifiedDatabase();
+    addCompanySource("Juniper Lane Robotics", "https://boards.greenhouse.io/juniperlane", 6, database);
+    const autoStart = "Browser run started automatically from the verified package; your approval is required before submission.";
+    const pause = (label: string): PauseRecord => ({
+      fieldId: "q1", label, question: label, suggestedKey: null, suggestedScope: null, safeguard: false,
+      sensitive: false, upload: false, status: "answered", answer: "Yes", draft: null
+    });
+    const run = (jobId: string, packageId: string, status: BrowserRun["status"], pauses: PauseRecord[]): BrowserRun => {
+      const now = new Date().toISOString();
+      return saveBrowserRun(database, {
+        id: randomUUID(), jobId, applicationUrl: `https://boards.greenhouse.io/juniperlane/apply/${jobId}`, status, packageId, variantId: null,
+        baseResumeId: null, applicationProfile: "default", atsKind: "greenhouse", atsConfidence: 1, suggestedAtsKind: null, atsConfirmed: true,
+        decisions: [], pauses, submittedAnswers: null, confirmationText: null, submissionApprovedAt: null, createdAt: now, updatedAt: now
+      });
+    };
+    const held = async (id: number, title: string, pauses: PauseRecord[] = []) => {
+      const jobId = (await ingestPosting({
+        title, companyName: "Juniper Lane Robotics", content: PLACELESS_POSTING, sourceUrl: `https://boards.greenhouse.io/juniperlane/jobs/${id}`
+      }, { database })).jobId;
+      database.prepare("UPDATE jobs SET status = 'APPLYING' WHERE id = ?").run(jobId);
+      const packageId = randomUUID();
+      database.prepare("INSERT INTO application_packages (id, job_id, created_at, package_json) VALUES (?, ?, ?, ?)")
+        .run(packageId, jobId, new Date().toISOString(), "{}");
+      logApplicationEvent(database, { jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "APPLYING", detail: autoStart });
+      run(jobId, packageId, "cancelled", []);
+      logApplicationEvent(database, { jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "APPLYING", detail: autoStart });
+      return { jobId, run: run(jobId, packageId, "awaiting-approval", pauses) };
+    };
+    const graduation = "When are you graduating? Please list the full month and year.";
+    const eligible = await held(7, "Software Engineering Intern");
+    const savedAnswer = await held(8, "Data Intern", [pause(graduation)]);
+    logApplicationEvent(database, {
+      jobId: savedAnswer.jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+      detail: savedAnswerEventDetail(graduation, "saved_fact", "your saved graduation date (global)")
+    });
+    const candidateAnswer = await held(9, "Platform Intern", [pause("Favorite color?")]);
+    logApplicationEvent(database, {
+      jobId: candidateAnswer.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: 'Answer to "Favorite color?" used for this run only.'
+    });
+    const approvedLater = await held(10, "Firmware Intern");
+    const jobIds = [eligible, savedAnswer, candidateAnswer, approvedLater].map((entry) => entry.jobId);
+    const runStatuses = () => jobIds.map((jobId) => listBrowserRuns(database, jobId).map((entry) => entry.status).sort());
+    const jobStatuses = () => jobIds.map((jobId) => getJobPosting(database, jobId)!.status);
+    const snapshot = (jobId: string) => (database.prepare("SELECT normalized_text FROM job_snapshots WHERE job_id = ? AND superseded_at IS NULL")
+      .get(jobId) as { normalized_text: string }).normalized_text;
+    const snapshotsBefore = jobIds.map(snapshot);
+    const runsBefore = runStatuses();
+
+    const plan = planBoardLocationBackfill(database);
+    // Plan order is by company and title: Data, Firmware, Platform, Software Engineering.
+    expect(plan.boards.map((entry) => entry.kept.map((posting) => posting.jobId)))
+      .toEqual([[savedAnswer.jobId, approvedLater.jobId, candidateAnswer.jobId, eligible.jobId]]);
+    expect(plan.boards[0]!.reread).toEqual([]);
+    const requeues = planHeldRequeues(database, plan);
+    expect(requeues.map((entry) => entry.runId)).toEqual([savedAnswer.run.id, approvedLater.run.id, null, eligible.run.id]);
+    expect(requeues.map((entry) => entry.blocker)).toEqual([
+      null, null, "you already answered one of its questions; continue it with pnpm run:answer instead.", null
+    ]);
+    const posted = (jobId: string, title: string) => `Juniper Lane Robotics — ${title} (APPLYING, job ${jobId.slice(0, 8)})`;
+    const lines = boardLocationBackfillLines(plan, requeues);
+    expect(lines[0]).toBe("Board Juniper Lane Robotics (greenhouse:juniperlane): re-read after requeueing 3 posting(s).");
+    expect(lines).toContain(`  requeue ${posted(eligible.jobId, "Software Engineering Intern")}: its held automatic run ` +
+      `${eligible.run.id.slice(0, 8)} is cancelled and the posting goes back to ready for review, so its board is re-read for its stated location.`);
+    expect(lines).toContain(`  kept ${posted(candidateAnswer.jobId, "Platform Intern")}: past the approval gate and not requeued ` +
+      "(you already answered one of its questions; continue it with pnpm run:answer instead.)");
+    expect(lines.at(-2)).toBe("0 board(s) to re-read for 0 posting(s); 4 kept past the approval gate; 0 with no board source.");
+    expect(lines.at(-1)).toBe("3 posting(s) past the approval gate to requeue before the re-read; 1 kept.");
+    // Planning wrote nothing.
+    expect(jobStatuses()).toEqual(["APPLYING", "APPLYING", "APPLYING", "APPLYING"]);
+    expect(runStatuses()).toEqual(runsBefore);
+    // pipeline:retry's default is unchanged: a saved-answer pause still refuses it there.
+    expect(automaticRetryBlocker(database, listBrowserRuns(database, savedAnswer.jobId).find((entry) => entry.id === savedAnswer.run.id)!))
+      .toBe("you already answered one of its questions; continue it with pnpm run:answer instead.");
+
+    database.prepare("UPDATE browser_runs SET submission_approved_at = ? WHERE id = ?").run(new Date().toISOString(), approvedLater.run.id);
+    const log: string[] = [];
+    const requeued = requeueHeldPostings(database, requeues, { reason: BOARD_LOCATION_REQUEUE_REASON, log: (line) => log.push(line) });
+    expect(requeued).toEqual([savedAnswer.jobId, eligible.jobId]);
+    for (const entry of [eligible, savedAnswer]) {
+      expect(listBrowserRuns(database, entry.jobId).map((other) => other.status)).toEqual(["cancelled", "cancelled"]);
+      expect(getJobPosting(database, entry.jobId)!.status).toBe("READY_FOR_REVIEW");
+      expect(listApplicationEvents(database, entry.jobId).at(-1)!.detail).toContain("Track 98");
+    }
+    expect(log.filter((line) => line.startsWith("requeued "))).toHaveLength(2);
+    expect(log.filter((line) => line.startsWith("skipped "))).toEqual([
+      `skipped ${posted(approvedLater.jobId, "Firmware Intern")} (its submission was approved, so it may have reached the site.)`
+    ]);
+    expect(getJobPosting(database, approvedLater.jobId)!.status).toBe("APPLYING");
+
+    const titles: Record<number, string> = { 7: "Software Engineering Intern", 8: "Data Intern", 9: "Platform Intern", 10: "Firmware Intern" };
+    await applyBoardLocationBackfill(database, planBoardLocationBackfill(database), {
+      log: () => {}, budget: startDiscoveryTimeBudget(900_000),
+      fetcher: async () => new Response(JSON.stringify({ jobs: [7, 8, 9, 10].map((id) => ({
+        title: titles[id], absolute_url: `https://boards.greenhouse.io/juniperlane/jobs/${id}`, content: PLACELESS_POSTING,
+        location: { name: "Austin, Texas, United States" }
+      })) }))
+    });
+    for (const entry of [eligible, savedAnswer]) {
+      const healed = getJobPosting(database, entry.jobId)!;
+      expect(healed.locations.map((location) => location.countryCode)).toContain("US");
+      expect(healed.snapshot.normalizedText.startsWith("Location: Austin, Texas, United States\n")).toBe(true);
+    }
+    for (const [index, entry] of [candidateAnswer, approvedLater].entries()) {
+      const kept = getJobPosting(database, entry.jobId)!;
+      expect(kept.status).toBe("APPLYING");
+      expect(snapshot(entry.jobId)).toBe(snapshotsBefore[index + 2]);
+      expect(kept.locations.some((location) => location.countryCode)).toBe(false);
+    }
     database.close();
   });
 });

@@ -7,7 +7,8 @@ import { booleanOption } from "./standard-answers";
  * to a summer-internship availability confirmation the window covers, and the window typed as start and end dates. A
  * stated span or date outside the window, another season, another year, or an unread date pauses (like Track 83's
  * availabilityWindowHold). withoutCoveredTerm removes the summer term and spans the window covers, so relocation and
- * on-site rules do not hold on them.
+ * on-site rules do not hold on them. (Track 98) A Yes/No "are you available to start on <date> (or <date>)?" gets Yes
+ * when one stated date lies inside the window; a No is never chosen.
  */
 
 export type AvailabilityWindow = { start: string | null; end: string | null };
@@ -142,10 +143,15 @@ const CONFIRM = /\b(?:i )?confirm (?:my )?availability for (?:a |an |the )?summe
 const ASKS_MORE = /\b(?:relocat\w*|on[- ]?site|in[- ]office|in[- ]person|office|commut\w*|remote|hybrid|full[- ]?time|part[- ]?time|hours?|weekends?|graduat\w*|return\w*|offer\w*|weeks?|months?)\b/;
 const DATES_TEXT = /\b(?:list|provide|enter|state|give|share)\b[^?]{0,40}\bdates? of (?:your )?(?:internship )?availability\b|\binternship availability dates?\b/;
 const NOT_DATES_TEXT = /\binterview\w*|\bweekly\b|\bhours?\b/;
+const WEEKDAY = "monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun";
+// (Track 98) "Are you available to start on either Tuesday, June 8th, 2027 or …?"
+const START_ON_DATE = /^(?:are you|will you be|would you be) (?:available|able) to (?:start|begin) (?:(?:the|your|this) internship )?on (?:either )?(.+?)\s*\??\s*\*?$/;
+const STATED_DAY = new RegExp(String.raw`(?:\b(?:${WEEKDAY})\b\.?,?\s+)?\b(${MONTH_ALT})\b\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d\d)\b`, "g");
 
 const TERM_REASON = "Your saved availability falls in this summer term.";
 const CONFIRM_REASON = "Your saved availability window covers the summer internship this asks about.";
 const DATES_REASON = "Your saved availability window, start and end dates.";
+const START_ON_REASON = "Your saved availability window includes a start date this question offers.";
 
 const usDate = (date: string) => `${date.slice(5, 7)}/${date.slice(8, 10)}/${date.slice(0, 4)}`;
 
@@ -176,6 +182,17 @@ export function internshipTermAnswer(
       return yes ? { action: "choose", value: yes, reason: CONFIRM_REASON } : null;
     }
     if (field.kind === "checkbox" && options.length === 0) return { action: "check", value: "true", reason: CONFIRM_REASON };
+    return null;
+  }
+  const startOn = START_ON_DATE.exec(label);
+  if (startOn && (field.kind === "select" || field.kind === "radio") && options.length && !ASKS_MORE.test(label) && !GRAD_EXCLUDE.test(label)) {
+    const body = startOn[1]!;
+    const dates = [...body.matchAll(STATED_DAY)].map((m) => iso(Number(m[3]), monthOf(m[1]!), Number(m[2])));
+    const rest = body.replace(STATED_DAY, " ").replace(/\b(?:or|either)\b|[,;]/g, " ").trim();
+    if (dates.length >= 1 && dates.every((d) => d !== null) && rest === "" && dates.some((d) => w.start <= d! && d! <= w.end)) {
+      const yes = booleanOption(true, options);
+      return yes ? { action: "choose", value: yes, reason: START_ON_REASON } : null;
+    }
     return null;
   }
   if ((field.kind === "text" || field.kind === "textarea") && DATES_TEXT.test(label) && !NOT_DATES_TEXT.test(label)) {

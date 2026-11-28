@@ -455,7 +455,7 @@ export const suiteManifest = [
     mutation: "local-profile-database",
     timeoutMs: 600_000,
     reportPrefixes: ["BOARD_LOCATION_BACKFILL_REPORT"],
-    description: "Explicit operational command, never selected by a gate (Track 73): lists board-hosted postings with no Location line and no country, grouped by their board (re-read, kept past the approval gate, no board source) from a read-only handle with no network; --apply takes the pipeline lock and re-reads those boards now through the normal board check (no 6-hour interval, back-off kept), so the stated location comes only from the board's own fields, postings past the approval gate are never revised, and analysis past the discovery time budget waits for later passes."
+    description: "Explicit operational command, never selected by a gate (Track 73): lists board-hosted postings with no Location line and no country, grouped by their board (re-read, kept past the approval gate, no board source) from a read-only handle with no network; --apply takes the pipeline lock and re-reads those boards now through the normal board check (no 6-hour interval, back-off kept), so the stated location comes only from the board's own fields, postings past the approval gate are never revised, and analysis past the discovery time budget waits for later passes. --requeue-held (Track 98) also requeues held automatic runs past the approval gate that a retry may cancel (questions the stop re-check answered from saved answers allowed) and re-reads their boards under the same lock; its dry run lists them read-only."
   },
   {
     id: "profile-answers-cli",

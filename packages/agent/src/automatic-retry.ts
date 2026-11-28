@@ -48,6 +48,7 @@ import { mayHaveSubmitted, observeApplicationHolds, refreshApplicationHolds } fr
 import { cancelBrowserRun } from "./browser-orchestrator";
 import { greenhouseMailSender } from "./greenhouse-security-code";
 import type { MailSessionFactory } from "./mail-watch";
+import { savedAnswerEventPrefixes } from "./pause-recheck";
 import { acquirePipelineLock } from "./pipeline-lock";
 import {
   AUTOMATIC_RETRY_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX, pipelineSettings, REOPENED_UNSUBMITTED_PREFIX
@@ -114,11 +115,26 @@ export class AutomaticRetryRefused extends Error {
   }
 }
 
-/** Why a run may not be retried, or null when it may. */
-export function automaticRetryBlocker(database: DatabaseSync, run: BrowserRun): string | null {
+/** (Track 98) Whether every answered question of the run was answered by the stop re-check from the saved answers (its timeline line on or after the run's start), never by the candidate. */
+export function answeredFromSavedAnswers(database: DatabaseSync, run: BrowserRun): boolean {
+  const started = Date.parse(run.createdAt);
+  const details = listApplicationEvents(database, run.jobId)
+    .filter((event) => event.detail && Date.parse(event.createdAt) >= started).map((event) => event.detail!);
+  return run.pauses.filter((pause) => pause.status === "answered")
+    .every((pause) => savedAnswerEventPrefixes(pause.label).some((prefix) => details.some((detail) => detail.startsWith(prefix))));
+}
+
+/**
+ * Why a run may not be retried, or null when it may. With `savedAnswerPauses`
+ * (Track 98), questions the stop re-check answered from the saved answers do
+ * not count as answered by the candidate.
+ */
+export function automaticRetryBlocker(
+  database: DatabaseSync, run: BrowserRun, options: { savedAnswerPauses?: boolean } = {}
+): string | null {
   if (!RETRYABLE.has(run.status)) return `it is ${run.status}; only held (paused or awaiting approval) or failed runs are retried.`;
   if (run.submissionApprovedAt) return "its submission was approved, so it may have reached the site.";
-  if (run.pauses.some((pause) => pause.status === "answered")) {
+  if (run.pauses.some((pause) => pause.status === "answered") && !(options.savedAnswerPauses && answeredFromSavedAnswers(database, run))) {
     return "you already answered one of its questions; continue it with pnpm run:answer instead.";
   }
   const posting = getJobPosting(database, run.jobId);
@@ -140,12 +156,14 @@ export function automaticRetryBlocker(database: DatabaseSync, run: BrowserRun): 
  * READY_FOR_REVIEW, and logs "Automatic run retried after a fix: <reason>".
  * Throws AutomaticRetryRefused (with the reason) for any other run.
  */
-export function retryAutomaticRun(database: DatabaseSync, runId: string, options: { reason: string }): BrowserRun {
+export function retryAutomaticRun(
+  database: DatabaseSync, runId: string, options: { reason: string; savedAnswerPauses?: boolean }
+): BrowserRun {
   const reason = options.reason.replace(/\s+/g, " ").trim();
   if (!reason) throw new Error("A retry needs a reason.");
   const run = getBrowserRun(database, runId);
   if (!run) throw new Error("The browser run is unknown.");
-  const blocker = automaticRetryBlocker(database, run);
+  const blocker = automaticRetryBlocker(database, run, { savedAnswerPauses: options.savedAnswerPauses });
   if (blocker) throw new AutomaticRetryRefused(blocker);
   const cancelled = cancelBrowserRun(run.id, database);
   setJobStatus(database, run.jobId, "APPLYING", "READY_FOR_REVIEW", (AUTOMATIC_RETRY_PREFIX + reason).slice(0, 1_000));
