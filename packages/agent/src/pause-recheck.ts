@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import { findQuestionAliases, getCurrentFact, getCurrentQuestionAnswer, getJobPosting, logApplicationEvent } from "@internship-agent/db";
-import { classifyFieldRole, isSensitiveRole, type FieldResolution } from "@internship-agent/browser";
+import { classifyFieldRole, isOwnPronounsQuestion, isSensitiveRole, type FieldResolution } from "@internship-agent/browser";
 import {
   aiReviewMatchReason,
   aliasScopeAllowed,
@@ -257,13 +257,14 @@ export type SensitiveSettlement = "self_identification" | "pronouns";
  * itself was read, `allowSkip`, a classification it leaves empty). On a stop
  * recorded as sensitive whose field is no longer sensitive, only the saved
  * pronouns answer counts (Track 82 made pronoun questions the pronouns
- * answer's), never through a recorded wording.
+ * answer's), never through a recorded wording, and only on the candidate's
+ * own pronoun question (isOwnPronounsQuestion, Track 92b).
  */
 export function sensitiveStopSettlement(
   sensitiveRole: boolean,
   resolution: FieldResolution | undefined,
   decision: FillDecision | undefined,
-  options: { allowSkip: boolean; aliasHit: boolean }
+  options: { allowSkip: boolean; aliasHit: boolean; label: string }
 ): SensitiveSettlement | null {
   if (!decision) return null;
   if (sensitiveRole) {
@@ -272,7 +273,7 @@ export function sensitiveStopSettlement(
     return (decision.action === "choose" || decision.action === "check") && decision.basis?.kind === "fact" && decision.basis.key === resolution.key
       ? "self_identification" : null;
   }
-  if (options.aliasHit || resolution?.status !== "RESOLVED" || resolution.key !== "pronouns") return null;
+  if (options.aliasHit || !isOwnPronounsQuestion(options.label) || resolution?.status !== "RESOLVED" || resolution.key !== "pronouns") return null;
   return (decision.action === "fill" || decision.action === "choose" || decision.action === "check")
     && decision.basis?.kind === "fact" && decision.basis.key === "pronouns" ? "pronouns" : null;
 }

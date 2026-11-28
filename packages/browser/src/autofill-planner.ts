@@ -10,7 +10,7 @@ import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type Educat
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 
-import { classifyFieldRole, classifyUploadRole, isSensitiveRole } from "./ats/field-roles";
+import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
 import { isHearAboutQuestion, pickHearAboutOption } from "./ats/hear-about";
 import { US_STATE_NAMES_BY_CODE, usStateAlternate } from "./ats/us-states";
@@ -300,7 +300,7 @@ function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecisi
 }
 
 function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
-  const resolution = inputs.resolutions.get(field.id);
+  const resolution = ownPronounsOnly(field, inputs.resolutions.get(field.id));
 
   // A question that names high school or asks for every school comes first, so the contact and college rules never answer it; it returns null for every other label, so field-of-study and current-location lists still reach profileListDecision below.
   const school = schoolQuestionDecision(field, inputs.schools, resolution);
@@ -1715,6 +1715,18 @@ function namedSchoolDecision(field: BrowserField, inputs: PlannerInputs, resolut
   return yes
     ? { fieldId: field.id, action: "choose", value: yes, basis, reason: "The school this question names is the school on your profile, and your graduation date is still ahead.", pause: null }
     : null;
+}
+
+/**
+ * (Track 92b) Saved pronouns answer only the candidate's own pronoun question (isOwnPronounsQuestion, ats/field-roles.ts).
+ * On any other label a `pronouns` resolution is dropped and the field is held like a recognized question nothing saved
+ * settles (required: it pauses; optional: it stays empty). The question mapper already refuses such a label; this keeps
+ * the planner safe on its own.
+ */
+function ownPronounsOnly(field: BrowserField, resolution: FieldResolution | undefined): FieldResolution | undefined {
+  return (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") && resolution.key === "pronouns" && !isOwnPronounsQuestion(field.label)
+    ? { status: "UNAVAILABLE", held: true }
+    : resolution;
 }
 
 /**

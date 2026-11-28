@@ -1,4 +1,4 @@
-import { isHearAboutQuestion } from "@internship-agent/browser";
+import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
 import { isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
@@ -122,6 +122,15 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
   async map(question: string, context: QuestionContext = {}): Promise<QuestionMapping> {
     const trimmed = question.trim();
     const normalized = trimmed.toLocaleLowerCase("en-US").replace(/\s+/g, " ");
+
+    // (Track 92b) A label naming pronouns takes the saved pronouns only when it is the candidate's own pronoun question
+    // (isOwnPronounsQuestion's anchored allow-list, "gender pronouns" wordings included); any other (another person's,
+    // "Gender identity and pronouns") is refused as protected: it waits for the candidate, and its answer is used once.
+    if (mentionsPronouns(trimmed)) {
+      return isOwnPronounsQuestion(trimmed)
+        ? { status: "MAPPED", key: "pronouns", scope: { kind: "global" }, confidence: 0.97, method: "deterministic", explanation: "The candidate's own pronouns question." }
+        : { status: "BLOCKED", policy: "protected", reason: "A pronoun question that is not the candidate's own pronouns question is never answered from saved answers; it is answered for this run only." };
+    }
 
     if (protectedPattern.test(normalized)) {
       return {
@@ -490,17 +499,6 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         method: "deterministic",
         explanation: "(Track 87) Outstanding offers or offer deadlines.",
         ...(NAME_THE_OFFERS.test(normalized) ? { narrower: true } : {})
-      };
-    }
-
-    if (/\bpronouns?\b/i.test(normalized)) {
-      return {
-        status: "MAPPED",
-        key: "pronouns",
-        scope: { kind: "global" },
-        confidence: 0.97,
-        method: "deterministic",
-        explanation: "Pronouns question."
       };
     }
 

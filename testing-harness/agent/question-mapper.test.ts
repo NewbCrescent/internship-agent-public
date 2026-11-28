@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { DeterministicQuestionMapper } from "@internship-agent/agent";
 import { postingQuestionContext } from "../../packages/agent/src/saved-answers";
+import { OWN_PRONOUN_WORDINGS, THIRD_PARTY_PRONOUN_WORDINGS, UNLISTED_PRONOUN_WORDINGS } from "../browser-worker/pronoun-wordings";
 
 const mapper = new DeterministicQuestionMapper();
 
@@ -262,6 +263,17 @@ describe("saved answer mappings", () => {
     });
     expect(await key("Do you have any relatives currently employed by this company?")).toBe("relatives_at_company");
     expect(await key("Do any of your family members work for a competitor?")).not.toBe("relatives_at_company");
+  });
+
+  it("maps only the candidate's own pronoun question to the saved pronouns (Track 92b)", async () => {
+    for (const label of OWN_PRONOUN_WORDINGS) {
+      expect(await mapper.map(label), label).toMatchObject({ status: "MAPPED", key: "pronouns", scope: { kind: "global" } });
+    }
+    for (const label of [...THIRD_PARTY_PRONOUN_WORDINGS, ...UNLISTED_PRONOUN_WORDINGS]) {
+      expect(await mapper.map(label), label).toMatchObject({ status: "BLOCKED", policy: "protected" });
+    }
+    expect(await mapper.map("What is your referrer's gender?")).toMatchObject({ status: "BLOCKED", policy: "protected" });
+    expect(await mapper.map("Name pronounciation")).not.toMatchObject({ key: "pronouns" });
   });
 
   it("maps the latest end date but not a date component or a combined start and end", async () => {

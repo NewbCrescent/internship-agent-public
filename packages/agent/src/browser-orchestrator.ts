@@ -1351,7 +1351,8 @@ export async function answerRunPause(
   let aliasTarget: QuestionAliasTarget | null = null;
   if (plan.path === "fact") {
     try {
-      const resolution: QuestionResolution = await answerCandidateQuestion({ question: pause.question, answer, remember, context }, { database });
+      // (Track 92b) An own pronoun question is saved by its label; the wrapped question ("How should … be answered?") is not on the allow-list.
+      const resolution: QuestionResolution = await answerCandidateQuestion({ question: plan.key === "pronouns" ? pause.label : pause.question, answer, remember, context }, { database });
       aliasTarget = factAliasTarget(plan.key, resolution);
       if (resolution.status === "RESOLVED") outcome = remember ? { saved: true, store: "fact", factKey: plan.key } : usedOnce("not_requested");
       else if (resolution.status === "ANSWERED_ONCE") outcome = remember ? usedOnce("fact_rule", resolution.reason) : usedOnce("not_requested");
@@ -1515,7 +1516,7 @@ export async function recheckRunPauses(
         continue;
       }
       const planned = await planField(field, pause);
-      const settlement = sensitiveStopSettlement(sensitiveRole, planned.resolution, planned.decision, { allowSkip: false, aliasHit: planned.hit !== undefined });
+      const settlement = sensitiveStopSettlement(sensitiveRole, planned.resolution, planned.decision, { allowSkip: false, aliasHit: planned.hit !== undefined, label: pause.label });
       if (!settlement || !planned.decision?.basis) {
         result.left.push({ index, label: pause.label, aiEligible: false });
         continue;
@@ -1771,7 +1772,7 @@ export async function continueBrowserRun(
         // self-identification or pronouns answer, and when they no longer settle it (or the field is gone), the stop opens again.
         const planned = field ? fresh.get(field.id) : undefined;
         const aliasHit = aliasHits.some((hit) => hit.fieldId === pause.fieldId);
-        if (field && planned && sensitiveStopSettlement(isSensitiveRole(classifyFieldRole(field)), resolution, planned, { allowSkip: true, aliasHit })) {
+        if (field && planned && sensitiveStopSettlement(isSensitiveRole(classifyFieldRole(field)), resolution, planned, { allowSkip: true, aliasHit, label: field.label })) {
           decisions.push(planned);
           continue;
         }

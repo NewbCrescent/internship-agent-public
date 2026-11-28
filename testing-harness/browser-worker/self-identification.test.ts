@@ -5,7 +5,9 @@ import {
   HISPANIC_CHECKBOX_REASON,
   hispanicCheckboxChoice,
   isIdentityQuestion,
+  isOwnPronounsQuestion,
   matchSelfIdentificationOption,
+  mentionsPronouns,
   planAutofill,
   RACE_ONLY_DECLINE_REASON,
   selfIdentificationCategory,
@@ -16,6 +18,7 @@ import {
 import { SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON, type BrowserField, type PauseRecord, type SelfIdentificationAnswers } from "@internship-agent/domain";
 
 import { pauseReviewEligible } from "../../packages/agent/src/pause-recheck";
+import { OWN_PRONOUN_WORDINGS, THIRD_PARTY_PRONOUN_WORDINGS, UNLISTED_PRONOUN_WORDINGS } from "./pronoun-wordings";
 
 // Each case saves one answer at a time: these are option-table checks, not a candidate.
 function field(label: string, options: string[] | undefined, kind: BrowserField["kind"] = "select"): BrowserField {
@@ -837,5 +840,70 @@ describe("self-identification questions still held after Track 82 (Track 90, fic
     notCountry(optional("What is your location?", "text"), { addressCountry: "US" });
     notCountry(optional("What is your location preference?", "select", countries), { addressCountry: "US" });
     notCountry(optional("What is your preferred office location?", "select", countries), { addressCountry: "US" });
+  });
+});
+
+describe("the saved pronouns answer only the candidate's own pronoun question (Track 92b, fictional values)", () => {
+  // Fictional saved pronouns; no real answer is used here.
+  const pronouns: FieldResolution = { status: "RESOLVED", key: "pronouns", scope: "global", display: "xe/xem", value: "xe/xem" };
+  const options = ["He/Him/His", "She/Her/Hers", "Xe/Xem/Xyr", "Prefer not to answer"];
+  const notOwn = [...THIRD_PARTY_PRONOUN_WORDINGS, ...UNLISTED_PRONOUN_WORDINGS];
+
+  it("recognizes the candidate's own pronoun question by an anchored allow-list", () => {
+    for (const label of OWN_PRONOUN_WORDINGS) expect(isOwnPronounsQuestion(label), label).toBe(true);
+    for (const label of notOwn) {
+      expect(isOwnPronounsQuestion(label), label).toBe(false);
+      expect(mentionsPronouns(label), label).toBe(true);
+    }
+    expect(mentionsPronouns("Name pronounciation")).toBe(false);
+  });
+
+  it("reads only the candidate's own \"gender pronouns\" question as a pronoun question, not self-identification", () => {
+    for (const label of ["What are your personal gender pronouns?", "Gender pronouns", "Preferred gender pronouns"]) {
+      expect(classifyFieldRole(field(label, options)), label).toBe("custom");
+    }
+    for (const label of ["Your referrer's gender pronouns", "Gender identity and pronouns"]) {
+      expect(classifyFieldRole(field(label, options)), label).toBe("eeo");
+    }
+  });
+
+  it("never fills another person's pronoun question, or an unlisted one, from the saved pronouns", () => {
+    notOwn.forEach((label, i) => {
+      const fields: BrowserField[] = [
+        { ...field(label, options), id: `select-${i}` },
+        { ...field(label, undefined, "text"), id: `text-${i}` },
+        { ...field(label, options, "checkbox"), id: `boxes-${i}` },
+        { ...field(label, options), id: `autocomplete-${i}`, widget: "autocomplete" }
+      ];
+      const result = plan(fields, fields.map((entry) => [entry.id, pronouns]));
+      for (const decision of result.decisions) {
+        expect(decision.action, `${label} ${decision.fieldId}`).toBe("pause");
+        expect(decision.basis, `${label} ${decision.fieldId}`).toBeNull();
+      }
+      expect(result.pauses, label).toHaveLength(fields.length);
+      for (const pause of result.pauses) {
+        expect(pause.answer, `${label} ${pause.fieldId}`).toBeNull();
+        expect(pause.draft, `${label} ${pause.fieldId}`).toBeNull();
+        expect(pause.suggestedKey, `${label} ${pause.fieldId}`).not.toBe("pronouns");
+      }
+      // The saved value never appears; a pause's `options` are the page's own offered options ("Xe/Xem/Xyr" among them).
+      expect(JSON.stringify(result, (key, value: unknown) => (key === "options" ? undefined : value)), label).not.toMatch(/xe\/xem/i);
+      // An optional one stays empty; one whose label still names gender ("Your referrer's gender pronouns") is a
+      // demographic question, which pauses even when optional. Neither takes the saved pronouns.
+      const optional = { ...field(label, undefined, "text"), id: `optional-${i}`, required: false };
+      const optionalDecision = plan([optional], [[optional.id, pronouns]]).decisions[0];
+      expect(optionalDecision, label).toMatchObject({ action: classifyFieldRole(optional) === "eeo" ? "pause" : "skip", value: null, basis: null });
+    });
+  });
+
+  it("fills every allow-listed own pronoun question from the saved pronouns", () => {
+    OWN_PRONOUN_WORDINGS.forEach((label, i) => {
+      const select = { ...field(label, options), id: `own-select-${i}` };
+      const text = { ...field(label, undefined, "text"), id: `own-text-${i}` };
+      const result = plan([select, text], [[select.id, pronouns], [text.id, pronouns]]);
+      expect(result.pauses, label).toEqual([]);
+      expect(result.decisions[0], label).toMatchObject({ action: "choose", value: "Xe/Xem/Xyr", basis: { kind: "fact", key: "pronouns" } });
+      expect(result.decisions[1], label).toMatchObject({ action: "fill", value: "xe/xem", basis: { kind: "fact", key: "pronouns" } });
+    });
   });
 });

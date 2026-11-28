@@ -453,6 +453,41 @@ describe("company-, country-, and protected-scoped answers", () => {
     });
     database.close();
   });
+
+  it("saves an answer as the candidate's pronouns only from the candidate's own pronoun question (Track 92b)", async () => {
+    // "she/her" is a fictional value.
+    const database = workspace();
+    const pronounFacts = () =>
+      (database.prepare("SELECT COUNT(*) AS count FROM candidate_facts WHERE key = 'pronouns'").get() as { count: number }).count;
+    const before = pronounFacts();
+    expect(await answerCandidateQuestion({ question: "What are your referrer's pronouns?", answer: "she/her", remember: true, context: {} }, { database }))
+      .toMatchObject({ status: "REQUIRES_CONFIRMATION", policy: "protected" });
+    expect(pronounFacts()).toBe(before);
+    expect(await resolveCandidateQuestion("Pronouns", {}, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    expect(await answerCandidateQuestion({ question: "Pronouns", answer: "she/her", remember: true, context: {} }, { database }))
+      .toMatchObject({ status: "RESOLVED" });
+    expect(pronounFacts()).toBe(before + 1);
+
+    const pause = (label: string): PauseRecord => ({
+      fieldId: "pronouns",
+      label,
+      question: `How should "${label}" be answered?`,
+      suggestedKey: null,
+      suggestedScope: null,
+      safeguard: false,
+      sensitive: false,
+      upload: false,
+      status: "open",
+      answer: null,
+      draft: null,
+      fieldKind: "text"
+    });
+    expect(await planPauseMemory(pause("Pronouns"), { companyName: null, context: {} })).toEqual({ path: "fact", key: "pronouns" });
+    for (const label of ["What are your referrer's pronouns?", "Pronouns (mentee)"]) {
+      expect(await planPauseMemory(pause(label), { companyName: null, context: {} }), label).toEqual({ path: "once", reason: "blocked_protected" });
+    }
+    database.close();
+  });
 });
 
 describe("standard legal and background answers (fictional answers)", () => {

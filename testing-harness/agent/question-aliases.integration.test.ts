@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   getBrowserRun,
+  getCurrentFact,
   getJobPosting,
   listApplicationEvents,
   LOCAL_CANDIDATE_ID,
@@ -15,8 +16,8 @@ import {
   saveQuestionAnswer,
   type SaveCandidateFactInput
 } from "@internship-agent/db";
-import type { RawControl } from "@internship-agent/browser";
-import { matchOfferedOption, type BrowserField, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import type { FieldResolution, RawControl } from "@internship-agent/browser";
+import { matchOfferedOption, type BrowserField, type BrowserRun, type FillDecision, type PauseRecord } from "@internship-agent/domain";
 import {
   answerRunPause,
   continueBrowserRun,
@@ -26,9 +27,10 @@ import {
   startBrowserRun
 } from "@internship-agent/agent";
 
-import { aliasResolutionFor } from "../../packages/agent/src/pause-recheck";
+import { aliasResolutionFor, sensitiveStopSettlement } from "../../packages/agent/src/pause-recheck";
 import { acquirePipelineLock } from "../../packages/agent/src/pipeline-lock";
 import { runProfileAnswersCommand, runQuestionsRecheckCommand } from "../../packages/agent/src/run-answer";
+import { THIRD_PARTY_PRONOUN_WORDINGS, UNLISTED_PRONOUN_WORDINGS } from "../browser-worker/pronoun-wordings";
 import { approvedJobId, cleanupTemporaryDirectories, disposableWorkspace, fakePage } from "./application-record-fixture";
 
 /**
@@ -679,6 +681,67 @@ describe("sensitive stops and the saved self-identification answers (Track 91, f
     const continued = await continueBrowserRun(held.id, { database: ws.database, dataDir: ws.dataDir, openPage: async () => page, pauseReviewer: null });
     expect(page.filled.get("pronouns")).toBe("She/her");
     expect(continued.run.status).toBe("awaiting-approval");
+    ws.database.close();
+  });
+
+  it("never settles another person's pronoun stop from the saved pronouns (Track 92b)", async () => {
+    // Fictional saved pronouns; no real answer is used here.
+    const resolution: FieldResolution = { status: "RESOLVED", key: "pronouns", scope: "global", display: "she/her", value: "she/her" };
+    const decision: FillDecision = { fieldId: "p", action: "fill", value: "she/her", basis: { kind: "fact", key: "pronouns", scope: "global" }, reason: "x", pause: null };
+    for (const label of [...THIRD_PARTY_PRONOUN_WORDINGS, ...UNLISTED_PRONOUN_WORDINGS]) {
+      expect(sensitiveStopSettlement(false, resolution, decision, { allowSkip: false, aliasHit: false, label }), label).toBeNull();
+    }
+    for (const label of ["What are your pronouns?", "What are your personal gender pronouns?"]) {
+      expect(sensitiveStopSettlement(false, resolution, decision, { allowSkip: false, aliasHit: false, label }), label).toBe("pronouns");
+    }
+
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    saveFact(ws.database, { key: "pronouns", scope: { kind: "global" }, value: "she/her" });
+    const options = ["He/him", "She/her", "They/them", "Prefer not to say"];
+    const held = heldRun(ws, like, [
+      sensitivePause("What are your referrer's pronouns?", "referrer", { fieldKind: "radio", options }),
+      sensitivePause("Your referrer's gender pronouns", "referrer-gender", { fieldKind: "select", options }),
+      sensitivePause("Pronouns (mentee)", "mentee", { fieldKind: "text", options: undefined }),
+      questionPause("Mentee's name and pronouns", "mentee-name", { fieldKind: "text", options: undefined })
+    ]);
+    const before = rowsText(ws);
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches).toEqual([]);
+    expect(result.left.map((entry) => entry.label).sort()).toEqual(
+      ["Mentee's name and pronouns", "Pronouns (mentee)", "What are your referrer's pronouns?", "Your referrer's gender pronouns"]
+    );
+    expect(rowsText(ws)).toBe(before);
+    expect(getBrowserRun(ws.database, held.id)!.pauses.every((pause) => pause.status === "open")).toBe(true);
+
+    const page = fakePage({ controls: [
+      { tag: "input", type: "radio", id: "referrer", label: "What are your referrer's pronouns?", required: true, options },
+      { tag: "select", id: "referrer-gender", label: "Your referrer's gender pronouns", required: true, options },
+      { tag: "input", type: "text", id: "mentee", label: "Pronouns (mentee)", required: true },
+      { tag: "input", type: "text", id: "mentee-name", label: "Mentee's name and pronouns", required: true },
+      submitButton
+    ] });
+    const continued = await continueBrowserRun(held.id, { database: ws.database, dataDir: ws.dataDir, openPage: async () => page, pauseReviewer: null });
+    for (const id of ["referrer", "referrer-gender", "mentee", "mentee-name"]) expect(page.filled.has(id), id).toBe(false);
+    expect(continued.run.status).toBe("paused-needs-input");
+    expect(JSON.stringify({ events: eventDetails(ws), runs: pausesText(ws) })).not.toMatch(/she\/her/i);
+    ws.database.close();
+  });
+
+  it("saves an answer to the candidate's own pronoun question as the pronouns fact and another person's for this run only (Track 92b)", async () => {
+    // "she/her" is a fictional value.
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, [
+      questionPause("What are your referrer's pronouns?", "referrer-pronouns", { fieldKind: "text", options: undefined }),
+      questionPause("Pronouns", "own-pronouns", { fieldKind: "text", options: undefined })
+    ]);
+    const other = await answerRunPause(held.id, "referrer-pronouns", "she/her", true, { database: ws.database });
+    expect(other.outcome).toMatchObject({ saved: false, reason: "blocked_protected" });
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "pronouns", { kind: "global" })).toBeNull();
+    const own = await answerRunPause(held.id, "own-pronouns", "she/her", true, { database: ws.database });
+    expect(own.outcome).toMatchObject({ saved: true, store: "fact", factKey: "pronouns" });
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "pronouns", { kind: "global" })?.value).toBeTruthy();
     ws.database.close();
   });
 });

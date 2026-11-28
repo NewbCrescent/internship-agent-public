@@ -274,10 +274,11 @@ describe("saved voluntary self-identification answers in browser runs", () => {
     ];
     const { run, page } = await runWith(database, jobId, controls);
 
-    // A pronoun question is the saved pronouns answer's, and none is saved: an ordinary optional question, left
-    // untouched and never answered from the gender answer.
-    expect(decision(run, "pronouns")).toMatchObject({ action: "skip", value: null });
-    expect(run.pauses.find((pause) => pause.fieldId === "pronouns")).toBeUndefined();
+    // "Gender pronouns" is the candidate's own pronoun question (Track 92b's allow-list), and no pronouns are saved:
+    // the question mapper now reads it as the pronouns question, so it waits for the pronouns answer like any
+    // "Pronouns" question (not as a demographic question), and it is never answered from the gender answer.
+    expect(decision(run, "pronouns")).toMatchObject({ action: "pause", value: null });
+    expect(run.pauses.find((pause) => pause.fieldId === "pronouns")).toMatchObject({ sensitive: false, suggestedKey: "pronouns" });
     expect(page.filled.has("pronouns")).toBe(false);
     expect(decision(run, "identity")).toMatchObject({ action: "pause" });
     expect(run.pauses.find((pause) => pause.fieldId === "identity")).toMatchObject({ sensitive: true });
@@ -285,6 +286,59 @@ describe("saved voluntary self-identification answers in browser runs", () => {
     // The fixture's saved gender is "female".
     expect(page.filled.get("plain")).toBe("Female");
     expect(decision(run, "plain")).toMatchObject({ action: "choose", basis: { kind: "fact", key: "eeo_gender" } });
+    database.close();
+  });
+
+  it("fills the candidate's own pronoun questions from the saved pronouns and never another person's (Track 92b)", async () => {
+    // Fictional saved values ("xe/xem" and the fixture's self-identification answers); no real answer is used here.
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database, (db) => {
+      saveFixtureSelfIdentification(db);
+      saveFact(db, "pronouns", { kind: "global" }, "xe/xem");
+    });
+    const options = ["They/Them/Theirs", "She/Her/Hers", "He/Him/His", "Xe/Xem/Xyr", "I don't wish to answer"];
+    const strava = "We are dedicated to fostering the same safe and inclusive environment for our candidates as our employees. What are your personal gender pronouns?";
+    const controls: RawControl[] = [
+      { tag: "input", type: "radio", id: "own-radio", label: "What are your personal gender pronouns?", required: true, options },
+      { tag: "input", type: "text", id: "own-text", label: "Gender pronouns", required: true },
+      { tag: "input", type: "text", id: "own-hint", label: "Preferred pronouns (e.g. she/her)", required: true },
+      { tag: "input", type: "text", id: "own-strava", label: strava, required: true },
+      { tag: "select", id: "referrer", label: "What are your referrer's pronouns?", required: true, options },
+      { tag: "input", type: "text", id: "mentee", label: "Pronouns (mentee)", required: true },
+      { tag: "input", type: "text", id: "mentee-name", label: "Mentee's name and pronouns", required: true },
+      { tag: "input", type: "radio", id: "alex", label: "What pronouns should we use for Alex?", required: true, options },
+      { tag: "input", type: "checkbox", id: "nominee", label: "Pronouns (nominee)", required: true, options },
+      { tag: "select", id: "mentee-he", label: "Does your mentee use he/him pronouns?", required: false, options: ["Yes", "No"] },
+      { tag: "select", id: "referrer-gender", label: "What is your referrer's gender?", required: true, options: ["Male", "Female", "I don't wish to answer"] },
+      START,
+      SUBMIT
+    ];
+    const { run, page } = await runWith(database, jobId, controls);
+
+    expect(page.filled.get("own-radio")).toBe("Xe/Xem/Xyr");
+    expect(page.filled.get("own-text")).toBe("xe/xem");
+    expect(page.filled.get("own-hint")).toBe("xe/xem");
+    expect(page.filled.get("own-strava")).toBe("xe/xem");
+    for (const id of ["own-radio", "own-text", "own-hint", "own-strava"]) {
+      expect(decision(run, id), id).toMatchObject({ basis: { kind: "fact", key: "pronouns" } });
+    }
+    const others = ["referrer", "mentee", "mentee-name", "alex", "nominee", "mentee-he", "referrer-gender"];
+    for (const id of others) {
+      expect(page.filled.has(id), id).toBe(false);
+      expect(decision(run, id)?.basis ?? null, id).toBeNull();
+      expect(decision(run, id)?.value ?? null, id).toBeNull();
+    }
+    expect(decision(run, "mentee-he")).toMatchObject({ action: "skip", value: null });
+    expect(run.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId).sort())
+      .toEqual(["alex", "mentee", "mentee-name", "nominee", "referrer", "referrer-gender"]);
+    expect(run.pauses.find((pause) => pause.fieldId === "referrer-gender")).toMatchObject({ sensitive: true });
+    // Neither the saved pronouns nor the saved gender reach a pause about another person.
+    for (const pause of run.pauses) {
+      expect(pause.question, pause.fieldId).not.toMatch(/xe\/xem|female/i);
+      expect(pause.answer, pause.fieldId).toBeNull();
+      expect(pause.draft, pause.fieldId).toBeNull();
+      expect(pause.suggestedKey, pause.fieldId).not.toBe("pronouns");
+    }
     database.close();
   });
 

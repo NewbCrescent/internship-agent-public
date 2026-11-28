@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
+import { isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
 import { getCurrentQuestionAnswer } from "@internship-agent/db";
 import {
   COURSEWORK_FACT_KEY,
@@ -48,6 +49,11 @@ export async function planPauseMemory(
   if (pause.safeguard) return { path: "once", reason: "safeguard" };
   if (pause.upload) return { path: "once", reason: "upload" };
   if (pause.sensitive) return { path: "once", reason: "sensitive" };
+  // (Track 92b) A pronoun question is judged by its label: the candidate's own pronoun question saves the answer as the
+  // pronouns fact; any other (another person's pronouns) is answered for this run only, never as the candidate's pronouns.
+  if (mentionsPronouns(pause.label)) {
+    return isOwnPronounsQuestion(pause.label) ? { path: "fact", key: "pronouns" } : { path: "once", reason: "blocked_protected" };
+  }
   const mapper = input.mapper ?? new DeterministicQuestionMapper();
   const mapping = await mapper.map(pause.question, input.context);
   if (mapping.status === "MAPPED" && mapping.key === COURSEWORK_FACT_KEY) return { path: "once", reason: "coursework" };
