@@ -55,6 +55,7 @@ import {
 import type { RawControl } from "@internship-agent/browser";
 import {
   advancePipeline,
+  ANSWERED_CONTINUE_FAILURE,
   AutomaticRunStopped,
   PostingClosed,
   getReviewQueue,
@@ -3033,6 +3034,131 @@ describe("retrying a browser run", () => {
         expect(site.signIns).toBe(1);
         expect(site.creates).toBe(0);
         database.close();
+      });
+
+      describe("answered held runs the pass continues (Track 93)", () => {
+        const target = { season: "summer", year: 2027 } as const;
+        const policyWith = (file: string): PipelineSettings => ({ ...settingsFor(file), target, autoSubmit: { minFit: 80, dailyCap: 5 } });
+        const strongFit = (database: DatabaseSync, jobId: string) => saveSemanticFit(database, jobId, getFitInputVersion(database, jobId), {
+          score: 86, rating: "STRONG", confidence: "MEDIUM", summary: "Fixture judgment.", strengths: [], gaps: [], unknowns: ["Applicant pool."],
+          decisions: [], unknownCount: 1, model: "fixture", evaluatedAt: new Date().toISOString(), version: 2
+        });
+        const saved = "Saved-Pass-1234!";
+        /** A pipeline-started Workday run paused on "Have you previously worked here?" whose answer was saved without a continue (the stop re-check's state). */
+        async function answeredHeldWorkdayRun(database: DatabaseSync, dataDir: string, file: string, site: FakeSite) {
+          const jobId = accountJob(database, "connected");
+          strongFit(database, jobId);
+          const now = new Date().toISOString();
+          putWorkdayAccount(file, { host, email, password: saved, account: "created", hold: null, createdAt: now, updatedAt: now });
+          const first = await advancePipeline({ database, dataDir, settings: policyWith(file), voiceDrafter: null, openPage: async () => fakeWorkday({ account: { site, signedIn: true } }) });
+          expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+          const started = getBrowserRuns(jobId, database)[0]!;
+          expect(started.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId)).toEqual(["My Information::formField-prev"]);
+          await answerRunPause(started.id, "My Information::formField-prev", "No", false, { database });
+          const run = getBrowserRuns(jobId, database)[0]!;
+          expect(run.status).toBe("paused-needs-input");
+          expect(run.pauses.some((pause) => pause.status === "open")).toBe(false);
+          return { jobId, run };
+        }
+        const continueFailures = (database: DatabaseSync, jobId: string) => eventDetails(database, jobId).filter((detail) => detail.startsWith(ANSWERED_CONTINUE_FAILURE));
+
+        it("continues an answered pipeline-started Workday run with the saved account and submits it on the same pass", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const site = fakeSite("create", { accounts: new Map([[email, saved]]) });
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, site);
+          // Signed out since the start: the continue must sign in with the saved password.
+          saveBrowserSession(database, { site: siteKey, status: "signed_out", detail: "Seeded.", checkedAt: new Date().toISOString() });
+          const clicks = { count: 0 };
+          const second = await advancePipeline({ database, dataDir, settings: policyWith(file), voiceDrafter: null, openPage: async () => fakeWorkday({ account: { site }, submitted: clicks }) });
+          expect(second.errors).toEqual([]);
+          expect(second.waiting).toEqual([]);
+          expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+          expect(second.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("Application Submitted") }]);
+          expect(clicks.count).toBe(1);
+          expect(site.creates).toBe(0);
+          // The continue and the submit each signed in with the saved password.
+          expect(site.signIns).toBe(2);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("submitted");
+          expect(eventDetails(database, jobId).filter((detail) => detail.startsWith(AUTO_SUBMIT_EVENT))).toHaveLength(1);
+          expect(continueFailures(database, jobId)).toEqual([]);
+          expect(everyRow(database)).not.toContain(saved);
+          database.close();
+        });
+
+        it("keeps an answered Workday run held when the account step holds its host, as a wait and never a failed continue", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, fakeSite("create", { accounts: new Map([[email, saved]]) }));
+          saveBrowserSession(database, { site: siteKey, status: "signed_out", detail: "Seeded.", checkedAt: new Date().toISOString() });
+          const second = await advancePipeline({ database, dataDir, settings: policyWith(file), voiceDrafter: null, openPage: async () => fakeWorkday({ account: { site: fakeSite("captcha") } }) });
+          expect(second.continued).toEqual([]);
+          expect(second.stopped).toEqual([]);
+          expect(second.errors).toEqual([]);
+          expect(second.waiting).toEqual([{ jobId, siteKey, reason: "workday-account", detail: expect.stringContaining("CAPTCHA") }]);
+          expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Automatic browser run waiting: ") && detail.includes("CAPTCHA"))).toBe(true);
+          expect(continueFailures(database, jobId)).toEqual([]);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("paused-needs-input");
+          expect(getWorkdayAccount(file, host)).toMatchObject({ password: saved, hold: { kind: "captcha" } });
+
+          const third = await advancePipeline({ database, dataDir, settings: policyWith(file), voiceDrafter: null, openPage: noBrowser });
+          expect(third.waiting).toEqual([{ jobId, siteKey, reason: "workday-account", detail: expect.stringContaining("CAPTCHA") }]);
+          expect(third.continued).toEqual([]);
+          expect(third.errors).toEqual([]);
+          expect(third.submitted).toEqual([]);
+          database.close();
+        });
+
+        it("leaves an answered Workday run the candidate started for the candidate", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const jobId = accountJob(database, "connected");
+          strongFit(database, jobId);
+          approveApplication(jobId, { database });
+          const { run } = await startBrowserRun(jobId, siteUrl, {
+            database, dataDir, voiceDrafter: null, openPage: async () => fakeWorkday({ account: { site: fakeSite("create"), signedIn: true } })
+          });
+          expect(run.status).toBe("paused-needs-input");
+          await answerRunPause(run.id, "My Information::formField-prev", "No", false, { database });
+          const report = await advancePipeline({ database, dataDir, settings: policyWith(accountsFile()), voiceDrafter: null, openPage: noBrowser });
+          expect(report.continued).toEqual([]);
+          expect(report.errors).toEqual([]);
+          expect(report.submitted).toEqual([]);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("paused-needs-input");
+          database.close();
+        });
+
+        it("logs a failed Workday continue once and does not retry it until the run changes", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const site = fakeSite("create", { accounts: new Map([[email, saved]]) });
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, site);
+          const second = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => ({ ...fakeWorkday({ account: { site, signedIn: true } }), enterApplication: async () => "missing" as const })
+          });
+          expect(second.continued).toEqual([]);
+          expect(second.waiting).toEqual([]);
+          expect(second.stopped).toHaveLength(1);
+          expect(second.stopped[0]!.jobId).toBe(jobId);
+          expect(second.stopped[0]!.reason.startsWith("The answered run could not be continued: ")).toBe(true);
+          expect(second.stopped[0]!.reason).toContain("No Workday application opened");
+          expect(continueFailures(database, jobId)).toHaveLength(1);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("paused-needs-input");
+
+          let opened = 0;
+          const third = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => { opened += 1; return fakeWorkday({ account: { site, signedIn: true } }); }
+          });
+          expect(opened).toBe(0);
+          expect(third.continued).toEqual([]);
+          expect(continueFailures(database, jobId)).toHaveLength(1);
+          database.close();
+        });
       });
     });
     describe("stop evidence (Track 42)", () => {

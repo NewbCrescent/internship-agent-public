@@ -18,7 +18,6 @@ import {
   AUTOMATIC_START_MARK,
   autoSubmitBlockers,
   manualOnly,
-  parseWorkdayUrl,
   profileOfRun,
   runStartedByPipeline,
   type BrowserRun
@@ -38,7 +37,8 @@ import { readSubmitEvidence } from "./submit-evidence";
  * should still auto apply"). Deterministic: no model, no network.
  * `answeredHeldRuns` lists the held runs the pipeline started whose every
  * question was answered without a continue, which each pass continues before
- * this sweep (Track 78).
+ * this sweep (Track 78). Workday runs among them are continued with the pass's
+ * Workday account runtime, behind the same account gate as a start (Track 93).
  */
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
@@ -118,8 +118,6 @@ export function answeredContinueBlocker(
   if (run.status !== "paused-needs-input") return `the run is ${run.status}, not paused.`;
   if (run.pauses.length === 0 || run.pauses.some((pause) => pause.status === "open")) return "it still has open questions.";
   if (run.pauses.some((pause) => pause.safeguard)) return "the site showed a safeguard challenge.";
-  // continueBrowserRun's Workday path takes no account runtime, so Workday runs are left to the candidate.
-  if (parseWorkdayUrl(run.applicationUrl)) return "Workday runs are continued with pnpm run:answer --continue.";
   if (!startedByPipelineStrictly(database, run)) return "you started this run yourself; continue it with pnpm run:answer --continue.";
   if (run.submissionApprovedAt !== null) return "its submission was approved.";
   if (mayHaveSubmitted(run, readSubmitEvidence(dataDir, run)) || applicationReceiptConfirmed(database, run.id)

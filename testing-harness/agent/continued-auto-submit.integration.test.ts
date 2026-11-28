@@ -570,7 +570,7 @@ describe("answered held runs (Track 78)", () => {
     database.close();
   });
 
-  it("does not continue a Workday run automatically", async () => {
+  it("lists an answered pipeline-started Workday run for the pass to continue (Track 93)", async () => {
     stubPolicyEnv();
     const database = disposableDatabase();
     const dataDir = disposableDirectory("internship-agent-continued-data-");
@@ -578,9 +578,8 @@ describe("answered held runs (Track 78)", () => {
     const { run } = await answeredWithoutContinue(database, dataDir, flag);
     database.prepare("UPDATE browser_runs SET application_url = ? WHERE id = ?")
       .run("https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply", run.id);
-    expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!))
-      .toBe("Workday runs are continued with pnpm run:answer --continue.");
-    expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+    expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toBeNull();
+    expect(answeredHeldRuns(database, dataDir).map((entry) => entry.id)).toEqual([run.id]);
     database.close();
   });
 

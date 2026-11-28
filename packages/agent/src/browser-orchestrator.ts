@@ -1681,6 +1681,10 @@ export async function continueBrowserRun(
     standingConsent?: StandingConsentSettings;
     /** Oracle Cloud HCM's email and one-time-code step: the mailbox it reads and its address. Default from INTERNSHIP_AGENT_GMAIL_*; null never takes the step (the email-step stop stays). */
     oracleEmailStep?: OracleEmailStepSettings | null;
+    /** Workday account automation for the pipeline's continue of an answered held run (Track 93): signs in with the saved password, or creates the account as an automatic start does; undefined or null keeps the candidate's own sign-in (pnpm run:answer, the dashboard). */
+    workdayAccounts?: WorkdayAccountRuntime | null;
+    /** The company's pinned profile on the pipeline path (Track 93); null on candidate-started continues. */
+    companyProfile?: ApplicationProfile | null;
   } = {}
 ): Promise<RunReport> {
   const database = options.database ?? getDatabase();
@@ -1692,7 +1696,8 @@ export async function continueBrowserRun(
   if (parseWorkdayUrl(run.applicationUrl)) {
     const { walk, url, title } = await continueWorkdayRun(database, run, {
       dataDir, openPage: options.openPage, renderPdf: options.renderPdf ?? renderHtmlToPdf, voiceDrafter: options.voiceDrafter,
-      pauseReviewer: options.pauseReviewer, mode: "fill", account: null, lock: null,
+      pauseReviewer: options.pauseReviewer, mode: "fill",
+      account: options.workdayAccounts ? { runtime: options.workdayAccounts, mode: "create" } : null, lock: options.companyProfile ?? null,
       standing
     });
     const { status, pauses } = workdayOutcome(walk, run.pauses);

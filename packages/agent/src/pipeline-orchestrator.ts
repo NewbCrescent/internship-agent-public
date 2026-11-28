@@ -28,7 +28,7 @@ import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
 import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, continueBrowserRun, IcimsAccountHeld, PostingClosed, startBrowserRun, submitBrowserRun,
-  WorkdayAccountHeld, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
+  WorkdayAccountHeld, WorkdaySignInRequired, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
 import { resolveWorkdayAccounts, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
 import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type IcimsAccountSettings } from "./icims-account-service";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
@@ -168,6 +168,7 @@ export type PipelineReport = {
   /**
    * Workday applications held without opening a browser until the candidate
    * signs in to that site, or held by an account step (`detail` says why);
+   * answered held Workday runs held the same way before or during their continue (Track 93);
    * iCIMS applications held by their account step (siteKey `icims:<host>`).
    */
   waiting: Array<{ jobId: string; siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account"; detail?: string }>;
@@ -195,7 +196,7 @@ export type PipelineReport = {
  * decision is apply), then (with auto-apply on) fill
  * verified applications in a browser and stop at the submit approval.
  * With the auto-submit policy, clean runs are submitted through submitAutomatically: right after the fill, and on later passes for runs the pipeline started that became clean since (answered, or held earlier only by the target, the AI fit, or a cap).
- * Answered held runs the pipeline started (every question answered, nobody continued them) are continued first (Track 78).
+ * Answered held runs the pipeline started (every question answered, nobody continued them) are continued first (Track 78), Workday ones with the Workday account runtime, behind the same account gate as a start (Track 93).
  * Per company: at most the company cap of applications per target term, and one graduation profile.
  */
 export async function advancePipeline(options: {
@@ -328,13 +329,35 @@ export async function advancePipeline(options: {
   // Held runs whose every question is now answered (the stop re-check, or an answer saved without a continue) are filled
   // again and taken to the submit step (Track 78); the sweep below may then submit them under the policy.
   for (const run of answeredHeldRuns(database, resolveDataDir(options.dataDir))) {
+    // Track 93: a Workday run opens a browser only when its site is signed in or the account step may run, as a start does.
+    const workday = parseWorkdayUrl(run.applicationUrl);
+    if (workday && getBrowserSession(database, workdaySiteKey(workday))?.status !== "connected") {
+      if (!accounts) {
+        report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: "workday-sign-in" });
+        continue;
+      }
+      const held = workdayAccountWait(accounts, workday.host, getCandidate(database, candidateId)?.email);
+      if (held) {
+        report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: "workday-account", detail: held });
+        continue;
+      }
+    }
     try {
       const { run: continued } = await continueBrowserRun(run.id, {
-        database, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf, voiceDrafter: null, pauseReviewer: null
+        database, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf, voiceDrafter: null, pauseReviewer: null,
+        workdayAccounts: runtime, companyProfile: companyStanding(database, run.jobId, { term: target })?.profile ?? null
       });
       report.continued!.push({ jobId: run.jobId, runStatus: continued.status });
     } catch (error) {
       const reason = messageOf(error).replace(/\s+/g, " ").trim();
+      // Track 93: an account hold or a sign-in wall is a wait, not a failed continue: the hold lives in the accounts file or the
+      // site's session, the next pass's gate above waits without a browser, and the run is continued once the hold allows.
+      if (workday && error instanceof WorkdaySignInRequired) {
+        const accountHeld = error instanceof WorkdayAccountHeld;
+        report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: accountHeld ? "workday-account" : "workday-sign-in", ...(accountHeld ? { detail: reason } : {}) });
+        logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTOMATIC_WAIT + reason.slice(0, 500) });
+        continue;
+      }
       logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: (ANSWERED_CONTINUE_FAILURE + reason).slice(0, 600) });
       report.stopped.push({ jobId: run.jobId, reason: `The answered run could not be continued: ${reason}` });
     }
