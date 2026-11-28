@@ -127,6 +127,12 @@ describe("graduation, score, sponsorship, and U.S.-person options (Track 89)", (
       .toBe("May - Aug 2032");
   });
 
+  it("leaves a graduation date no listed term holds unanswered, never picking Other or Already graduated (Track 96)", () => {
+    expect(factOption("graduation_date", "2033-05-15", ["Sept - Dec 2031", "Jan - April 2032", "May - Aug 2032", "Sept - Dec 2032", "Other"], { nearPosting: false })).toBeNull();
+    expect(factOption("graduation_date", "2033-05-15", ["2031", "2032", "Already graduated"], { nearPosting: false })).toBeNull();
+    expect(factOption("graduation_date", "2032-05-15", ["2031", "2032", "Already graduated"], { nearPosting: false })?.option).toBe("2032");
+  });
+
   it("reads a SAT list on the saved test's own scale", () => {
     const options = [
       "Did not take/Do not recall", "1300-1349 out of 1600", "1250-1299 out of 1600", "1200-1249 out of 1600", "Below 1200 out of 1600", "------",

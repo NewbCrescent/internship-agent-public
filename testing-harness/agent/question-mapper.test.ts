@@ -706,6 +706,16 @@ describe("known-answer gaps from the 2026-11-26 pass (Track 43)", () => {
     expect(await mapper.map("What is your expected graduation date?")).toMatchObject({ status: "MAPPED", key: "graduation_date" });
   });
 
+  it("does not read an earliest full-time start question that mentions the graduation date as the graduation date (Track 96)", async () => {
+    const fullTimeStart = "Based on your expected graduation date, when is the earliest you are eligible to begin full-time employment (not internship employment) at Fixture Trading?";
+    expect(await mapper.map(fullTimeStart)).not.toMatchObject({ key: "graduation_date" });
+    expect(await mapper.map(fullTimeStart, { applicationChannel: "handshake_internal" })).not.toMatchObject({ key: "graduation_date" });
+    expect(await mapper.map(fullTimeStart)).not.toMatchObject({ key: "available_start_date" });
+    expect(await mapper.map("When is the earliest you could start full-time work after graduation?")).not.toMatchObject({ key: "graduation_date" });
+    expect(await mapper.map("When do you graduate?")).toMatchObject({ status: "MAPPED", key: "graduation_date" });
+    expect(await mapper.map("What is your expected graduation date? (Full-time students only)")).toMatchObject({ status: "MAPPED", key: "graduation_date" });
+  });
+
   it("maps eligibility for employment to work authorization, never federal or work-study eligibility (Track 62)", async () => {
     expect(await mapper.map("3. Are you legally eligible for employment in the United States? (Proof of identity and employment eligibility will be required within 3 days of hire).")).toMatchObject({
       status: "MAPPED", key: "authorized_to_work", scope: { kind: "country", code: "US" }

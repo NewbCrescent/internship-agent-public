@@ -92,6 +92,9 @@ const GRADUATION_WORDING = new RegExp([
 const GRADUATION_WORDING_NOT = /\bhigh school|secondary school|\bged\b|\bhave you graduated\b|\brecently graduated\b|\bgraduated within\b/i;
 const AFTER_GRADUATING = /\b(?:after|upon|once) (?:you )?graduat\w*/i;
 const AFTER_GRADUATING_ASKS = /full[- ]?time|relocat|offer|permanent/i;
+// (Track 96) "Based on your expected graduation date, when is the earliest you are eligible to begin full-time employment
+// (not internship employment)?": a full-time start date, not the graduation date, so it waits for the candidate.
+const FULL_TIME_START = /\b(?:begin|start|commenc)\w*\b[^?]{0,40}\bfull[- ]?time (?:employment|work|role|position|job)\b/i;
 // (Track 79) "Are you currently enrolled in an undergraduate or graduate degree program?": only a saved Yes answers it.
 const UNDERGRADUATE_PROGRAM = /\bare you (?:currently|presently) enrolled in an? undergraduate(?: or graduate)?(?: degree)? program\b/i;
 // (Track 79) "Are you open to working out of our Torrance (LA) Office 5 Days a Week?", "If hired, can you work from our office in Lehi, Utah …?"
@@ -361,8 +364,9 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     }
 
     const highestEducation = /\bhighest\s+(?:level\s+of\s+)?(?:education|degree|diploma)\b/i.test(normalized);
-    const graduationDate = /\b(?:graduate|graduation|degree completion).{0,24}(?:date|when|expected)|\bexpected graduation\b/i.test(normalized) && !highestEducation;
-    const graduationWording = !graduationDate && !highestEducation && GRADUATION_WORDING.test(normalized) &&
+    const notGraduation = highestEducation || FULL_TIME_START.test(normalized);
+    const graduationDate = /\b(?:graduate|graduation|degree completion).{0,24}(?:date|when|expected)|\bexpected graduation\b/i.test(normalized) && !notGraduation;
+    const graduationWording = !graduationDate && !notGraduation && GRADUATION_WORDING.test(normalized) &&
       !GRADUATION_WORDING_NOT.test(normalized) && !(AFTER_GRADUATING.test(normalized) && AFTER_GRADUATING_ASKS.test(normalized));
     if (graduationDate || graduationWording) {
       // A channel-specific application asks for the channel's answer; the
