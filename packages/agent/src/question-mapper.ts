@@ -16,6 +16,9 @@ const PREVIOUS_EMPLOYMENT = /\b(?:(?:have|had)\s+you\s+(?:ever\s+)?(?:previously
 const RETURNING = /\bare you an? (?:returning|former|past) (?:team member|employee|associate|intern|worker)\b|\bare you an? (?:rehire|re-hire|boomerang)\b/;
 // (Track 88) Current employment: "Are you currently an active Fixture employee?", "Are you currently an employee of this company?".
 const CURRENT_EMPLOYEE = /\bare you (?:a |an )?(?:currently|presently|now) (?:a |an )?(?:active |current )?(?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b|\bare you (?:currently|presently|now) (?:employed|working) (?:by|with|at|for)\b|\bare you an? (?:active|current) (?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b/;
+// (Track 95) A relocation question that asks which places ("What locations are you open to relocating to?"), not whether, also
+// inside the planner's pause wrapper (`How should "…" be answered?`), which is what answering the pause maps.
+const WHICH_PLACES = /^(?:how should ")?(?:(?:what|which)\b[^?]{0,40}\b(?:locations?|cit(?:y|ies)|places?|states?|regions?|areas?|offices?|sites?|countr(?:y|ies))\b|where\b)/i;
 // (Track 88) Employment by the company's clients, partners, or competitors is not the candidate's own previous employment.
 const NOT_OWN_EMPLOYMENT = /\b(?:clients?|customers?|partners?|competitors?|vendors?|suppliers?)\b/;
 // (Track 88) A returning wording that also names an organization (original case: "employed by FXBank Fixtureville",
@@ -172,6 +175,12 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     // own-expense question gets the same part check, without the who-pays part
     // its answer settles (Track 83).
     if (/\b(relocat(?:e|ion|ing)|move)\b/i.test(normalized)) {
+      // (Track 95) "What locations are you open to relocating to?" (UMB, Workday) asks which places, not whether: a saved relocation
+      // Yes or No does not answer it (the planner would type "Yes" into the box). Unmapped, so the candidate's own answer is kept in
+      // question memory and reused, and a list offering their saved answer's option can take it.
+      if (WHICH_PLACES.test(normalized)) {
+        return { status: "UNMAPPED", reason: "The question asks which places the candidate would relocate to, not whether; a saved relocation answer does not answer it." };
+      }
       const ownExpense = OWN_EXPENSE.test(normalized);
       const relocationKey: CandidateFactKey = ownExpense ? "willing_to_relocate_at_own_expense" : "willing_to_relocate";
       const suffix = ownExpense ? " (at own expense)" : "";

@@ -655,6 +655,39 @@ describe("sensitive stops and the saved self-identification answers (Track 91, f
     }
   });
 
+  it("settles a held Workday run's later-page gender and service stops from the saved answers, and keeps a not-veteran service stop open (Track 95)", async () => {
+    const genderLabel = "Which most closely describes your gender?";
+    const genderOptions = ["Select One", "I choose not to self-identify", "I identify as female", "I identify as male", "I identify as non-binary"];
+    const serviceLabel = "In addition to our obligations under Section 4212, our company values all forms of military service. Please take the time to self-identify your Veterans status with the following questions. Do you currently or have you ever served in the U.S. Military?";
+    const serviceOptions = [
+      "Select One",
+      "Yes, I am either currently serving or have served, in the Armed Forces of the United States of America (including reserves and national guard)",
+      "No, I have never served in the U.S. Armed Forces, reserves or national guard",
+      "I do not wish to answer"
+    ];
+    for (const veteran of ["veteran_not_protected", "not_veteran"] as const) {
+      const ws = workspace();
+      const like = await start(ws, [pythonSelect(), submitButton]);
+      const held = heldRun(ws, { ...like, atsKind: "workday" }, [
+        sensitivePause(genderLabel, "Voluntary Disclosures::formField-gender", { options: genderOptions }),
+        sensitivePause(serviceLabel, "Voluntary Disclosures::formField-veteranStatus", { options: serviceOptions })
+      ]);
+      saveFact(ws.database, { key: "eeo_gender", scope: { kind: "global" }, value: "female" });
+      saveFact(ws.database, { key: "eeo_veteran_status", scope: { kind: "global" }, value: veteran });
+      const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+      const settledIds = veteran === "not_veteran" ? ["Voluntary Disclosures::formField-gender"] : ["Voluntary Disclosures::formField-gender", "Voluntary Disclosures::formField-veteranStatus"];
+      expect(result.matches.map((match) => [match.fieldId, match.kind]), veteran).toEqual(settledIds.map((id) => [id, "self_identification"]));
+      const after = getBrowserRun(ws.database, held.id)!;
+      for (const pause of after.pauses) {
+        expect(pause, veteran).toMatchObject(settledIds.includes(pause.fieldId) ? { status: "answered", answer: null } : { status: "open", answer: null });
+      }
+      expect(ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_answers").get()).toEqual({ n: 0 });
+      expect(aliasRows(ws.database)).toEqual([]);
+      expect(rowsText(ws)).not.toMatch(/\bfemale\b|not_veteran|veteran_not_protected/i);
+      ws.database.close();
+    }
+  });
+
   it("settles a pronoun question an older run recorded as sensitive from the saved pronouns answer, never through a recorded wording", async () => {
     const ws = workspace();
     const like = await start(ws, [pythonSelect(), submitButton]);

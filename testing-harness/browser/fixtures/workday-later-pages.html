@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture Corp Careers</title></head>
+<body>
+  <!--
+    A fictional Workday-style application (Track 95). Markers mirror Workday's data-automation-id attributes.
+    fixture: modelled. No DOM was captured: the markup is modelled from the 2026-11-28 run trace screencast
+    (danaher.wd1's race/ethnicity list drawn as separate checkboxes inside one question) and a workday-errors
+    screenshot (umb.wd1's "What locations are you open to relocating to?" drawn only after "Are you open to
+    relocation?" is Yes, then reported empty by Save and Continue).
+    Steps: Application Questions, Voluntary Disclosures, Review.
+    - Application Questions: a required Yes/No radio group; choosing Yes draws a required text area about 300 ms
+      later; Save and Continue refuses with Workday-style inline errors while a required field is empty.
+    - Voluntary Disclosures: a required checkbox group (one question, eight boxes, each with label[for]); the first
+      box starts checked, as a saved draft's earlier choice would be.
+    window.fixture: { step, saves (Save and Continue clicks), values (recorded on each Save), checked (the group's
+    checked option texts, recorded on each Save) }.
+  -->
+  <main id="app"></main>
+  <script>
+    const steps = ["Application Questions", "Voluntary Disclosures", "Review"];
+    const races = [
+      "American Indian or Alaska Native (United States of America)",
+      "Asian (United States of America)",
+      "Black or African American (United States of America)",
+      "Hispanic or Latino (United States of America)",
+      "Native Hawaiian or Other Pacific Islander (United States of America)",
+      "Not Specified (United States of America)",
+      "Two or More Races (United States of America)",
+      "White (United States of America)"
+    ];
+    const state = { step: 0, saves: 0, values: {}, checked: [] };
+    window.fixture = state;
+
+    function progressItems() {
+      return steps.map((name, index) => index === state.step
+        ? `<li data-automation-id="progressBarActiveStep">current step ${index + 1} of ${steps.length}${name}</li>`
+        : `<li data-automation-id="progressBarInactiveStep">step ${index + 1} of ${steps.length}${name}</li>`).join("");
+    }
+
+    const locationsField = () => `
+      <div data-automation-id="formField-relocationLocations">
+        <label for="relocation-locations">What locations are you open to relocating to?*</label>
+        <textarea id="relocation-locations"></textarea>
+      </div>`;
+
+    const pages = [
+      () => `
+        <div data-automation-id="formField-openToRelocation">
+          <fieldset>
+            <legend>Are you open to relocation?*</legend>
+            <input type="radio" id="relocation-yes" name="relocation" value="true"><label for="relocation-yes">Yes</label>
+            <input type="radio" id="relocation-no" name="relocation" value="false"><label for="relocation-no">No</label>
+          </fieldset>
+        </div>
+        <div id="dependent"></div>`,
+      () => `
+        <fieldset data-automation-id="formField-ethnicityMulti">
+          <legend>Please select the race/ethnicity which most accurately describes how you identify yourself.*</legend>
+          ${races.map((race, index) => `<div><input type="checkbox" id="ethnicity-${index}"${index === 0 ? " checked" : ""}><label for="ethnicity-${index}">${race}</label></div>`).join("")}
+        </fieldset>`,
+      () => `<p>Review your application</p>`
+    ];
+
+    function render() {
+      document.getElementById("app").innerHTML = `
+        <div data-automation-id="applyFlowPage">
+          <ol data-automation-id="progressBar">${progressItems()}</ol>
+          <div id="errors"></div>
+          <div id="fields">${pages[state.step]()}</div>
+          <div data-automation-id="pageFooter"><button type="button" data-automation-id="pageFooterNextButton">${state.step === steps.length - 1 ? "Submit" : "Save and Continue"}</button></div>
+        </div>`;
+    }
+
+    // Workday draws the follow-up question a moment after Yes is chosen, and removes it for No.
+    document.addEventListener("change", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.name !== "relocation") return;
+      const dependent = document.getElementById("dependent");
+      if (target.value === "true") setTimeout(() => { if (!dependent.querySelector("textarea")) dependent.innerHTML = locationsField(); }, 300);
+      else dependent.innerHTML = "";
+    });
+
+    /** Required containers that hold no answer: no checked radio or box, an empty text area. */
+    function missingRequired() {
+      const missing = [];
+      for (const container of document.querySelectorAll('#fields [data-automation-id^="formField-"]')) {
+        const label = (container.querySelector("legend, label")?.textContent ?? "").trim();
+        if (!label.endsWith("*")) continue;
+        const choices = container.querySelectorAll("input[type=radio], input[type=checkbox]");
+        const answered = choices.length
+          ? [...choices].some((input) => input.checked)
+          : Boolean(container.querySelector("textarea")?.value.trim());
+        if (!answered) missing.push({ label: label.replace(/\*+$/, ""), container });
+      }
+      return missing;
+    }
+
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.matches('[data-automation-id="pageFooterNextButton"]')) return;
+      if (state.step === steps.length - 1) return;
+      state.saves += 1;
+      const relocation = document.querySelector("#fields input[name=relocation]:checked");
+      if (relocation) state.values["formField-openToRelocation"] = document.querySelector(`label[for="${relocation.id}"]`).textContent;
+      const locations = document.querySelector("#relocation-locations");
+      if (locations) state.values["formField-relocationLocations"] = locations.value;
+      const boxes = document.querySelectorAll('#fields [data-automation-id="formField-ethnicityMulti"] input[type=checkbox]');
+      if (boxes.length) state.checked = [...boxes].filter((box) => box.checked).map((box) => document.querySelector(`label[for="${box.id}"]`).textContent);
+      for (const earlier of document.querySelectorAll("[data-fixture-error]")) earlier.remove();
+      const missing = missingRequired();
+      if (missing.length) {
+        const required = (label) => `The field ${label} is required and must have a value.`;
+        for (const entry of missing) {
+          entry.container.insertAdjacentHTML("beforeend", `<div data-automation-id="errorMessage" role="alert" data-fixture-error><p>Error: ${required(entry.label)}</p></div>`);
+        }
+        document.getElementById("errors").innerHTML = `<div data-automation-id="errorBanner" data-fixture-error><button type="button">Errors Found</button><ul>${missing.map((entry) => `<li>${entry.label}: ${required(entry.label)}</li>`).join("")}</ul></div>`;
+        return;
+      }
+      state.step += 1;
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>

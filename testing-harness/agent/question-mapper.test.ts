@@ -313,6 +313,22 @@ describe("saved answer mappings", () => {
     });
   });
 
+  it("leaves which-places relocation questions unmapped, and keeps whether-questions on the relocation answer (Track 95)", async () => {
+    const us = { postingCountryCode: "US" };
+    for (const question of [
+      "What locations are you open to relocating to?",
+      "Which cities would you be willing to relocate to?",
+      "Where would you be willing to relocate?",
+      // The planner's pause wrapper, which is what answering the pause maps.
+      'How should "What locations are you open to relocating to?" be answered?'
+    ]) {
+      expect(await mapper.map(question, us), question).toMatchObject({ status: "UNMAPPED" });
+    }
+    for (const question of ["Are you open to relocation?", "Are you willing to relocate to any of our locations?"]) {
+      expect(await mapper.map(question, us), question).toMatchObject({ status: "MAPPED", key: "willing_to_relocate", scope: { kind: "country", code: "US" } });
+    }
+  });
+
   it("still blocks protected demographic questions", async () => {
     expect(await mapper.map("What is your gender?")).toMatchObject({ status: "BLOCKED", policy: "protected" });
   });

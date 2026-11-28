@@ -11,8 +11,11 @@ import type { BrowserField, SelfIdentificationAnswers, SelfIdentificationKey } f
  *    100 characters needs none (Track 82: Lever's U.S. EEO survey, INL's
  *    "Sex", Workday's "Please indicate if you are Hispanic or Latino"). A
  *    checkbox group counts only when its label says "mark all that apply"
- *    (Greenhouse's lists); free-text EEO fields and other checkbox groups
- *    (Workday's CC-305 checkboxes) are never filled.
+ *    (Greenhouse's lists) or is Workday's "Please select the race/ethnicity
+ *    which most accurately describes how you identify yourself." (Track 95:
+ *    danaher.wd1 and littelfuse.wd1 draw it as one checkbox per option);
+ *    free-text EEO fields and other checkbox groups (Workday's CC-305
+ *    checkboxes) are never filled.
  * 2. The label names exactly one category (gender; Hispanic/Latino yes/no;
  *    race or ethnicity; veteran; disability; sexual orientation; transgender
  *    identity, 2026-11-24; LGBTQ+ membership, Track 82) and is not a pronoun,
@@ -117,6 +120,8 @@ function identityQuestionText(label: string): string {
 const CAT = String.raw`(?:gender(?: identity)?|sex|race|racial (?:background|category|identity)|race(?: or |\/)ethnicity|racial\/ethnic (?:background|identity|category)|ethnicity(?:\(ies\))?|ethnic (?:background|identity|origin)|hispanic(?:\/latino| or latino(?:\/a)?| or latinx)?|latino\/a|(?:protected )?veteran status|veteran self-identification(?: status)?|veteran|disability(?: status)?|sexual orientation|sexuality|transgender(?: identity| status)?|lgbt[a-z]*\+?(?: identity| status)?)`;
 // A member of a category, as "are you …", "do you identify as …", "please indicate if you are …" name it.
 const MEMBER = String.raw`(?:(?:a |an )?(?:protected )?veteran|transgender|lgbt[a-z]*\+?|hispanic(?:\/latino| or latino(?:\/a)?| or latinx)?|latino|latina|latinx|latine|non-?binary|(?:a )?person with a disability|disabled|of hispanic(?:,| or)? (?:latino|latinx|latine)(?:,? or spanish)? origin|of hispanic(?: or latino)? origin)`;
+// Workday's veteran and ethnicity lists: "Please select the race/ethnicity which most accurately describes how you identify yourself."
+const WORKDAY_DESCRIBES_SHAPE = new RegExp(`^(?:please )?(?:select|choose) the ${CAT} (?:which|that) (?:most accurately |best )?describes? (?:your status|you|yourself|how you identify(?: yourself)?)$`);
 const IDENTITY_SHAPES: readonly RegExp[] = [
   new RegExp(`^(?:your )?${CAT}$`), // "Gender", "Veteran Status", "LGBTQIA+ identity"
   new RegExp(`^(?:what is|what's) your ${CAT}$`), // "What is your gender?"
@@ -126,12 +131,17 @@ const IDENTITY_SHAPES: readonly RegExp[] = [
   new RegExp(`^which ${CAT} (?:do you identify (?:as|with)|best describes you)$`), // "Which ethnicity(ies) do you identify with?"
   new RegExp(`^i identify my ${CAT} as$`), // "I identify my ethnicity as" (Lever, Ashby)
   new RegExp(`^(?:are you|do you identify as|do you consider yourself(?: to be)?) ${MEMBER}$`), // "Are you Hispanic/Latino?", "Are you a protected veteran?", "Do you identify as transgender?"
-  new RegExp(`^please indicate (?:if|whether) you are ${MEMBER}$`), // "Please indicate if you are Hispanic or Latino"
+  // "Please indicate if you are Hispanic or Latino"; (Track 95) Workday (Toro): "Please check if you are Hispanic or Latino."
+  new RegExp(`^please (?:indicate|check) (?:if|whether) you are ${MEMBER}$`),
+  // (Track 95) Workday (Toro): "Which most closely describes your gender?"
+  new RegExp(`^which (?:most closely|best|most accurately) describes your ${CAT}$`),
   /^do you have a disability(?: \(or (?:have )?(?:previously )?had one\))?$/, // "Do you have a disability?"
   // (Track 90) Greenhouse's long disability question (EQT, ParetoHealth, SharkNinja, Veeam), word for word
   /^do you have a disability or chronic condition \(physical, visual, auditory, cognitive, mental, emotional, or other\) that substantially limits one or more of your major life activities, including mobility, communication \(seeing, hearing, speaking\), and learning$/,
   // Workday veteran and ethnicity lists
-  new RegExp(`^(?:please )?(?:select|choose) the ${CAT} (?:which|that) (?:most accurately |best )?describes? (?:your status|you|yourself|how you identify(?: yourself)?)$`),
+  WORKDAY_DESCRIBES_SHAPE,
+  // (Track 95) T-Mobile's Workday veteran question, word for word
+  /^in addition to our obligations under section 4212, our company values all forms of military service\. please take the time to self-identify your veterans status with the following questions\. do you currently or have you ever served in the u\.s\. military$/,
   // Toyota Research
   /^do you consider yourself (?:to be )?(?:a member of|part of) the (?:lesbian, gay, bisexual,? (?:and\/or |and |or )?transgender,? queer,? and questioning \(lgbtq\+?\)|lgbt[a-z]*\+?) community$/
 ];
@@ -140,9 +150,10 @@ const IDENTITY_SHAPES: readonly RegExp[] = [
  * (Track 82, round 3) Whether a label is an identity question a protected answer may answer: the question it asks
  * (identityQuestionText) is, in full, one of IDENTITY_SHAPES — a bare category, "what is your …", "please select/identify
  * your …", "how would you describe/identify your …", "what/which … do you identify as/with", "I identify my … as",
- * "are you / do you identify as / do you consider yourself <a member of the category>", "please indicate if you are …",
- * "do you have a disability", Workday's "select the … which most accurately describes …", and the LGBTQ community
- * consider-yourself question. Any other wording — a group, advocate, affiliation, customers, skills, a noun after the
+ * "are you / do you identify as / do you consider yourself <a member of the category>", "please indicate/check if you are …",
+ * "do you have a disability", Workday's "select the … which most accurately describes …", (Track 95) Workday's "which most
+ * closely/best/most accurately describes your …" and T-Mobile's Section 4212 veteran question word for word, and the LGBTQ
+ * community consider-yourself question. Any other wording — a group, advocate, affiliation, customers, skills, a noun after the
  * category, a non-hint parenthetical — is not, so the field pauses. Exported for tests.
  */
 export function isIdentityQuestion(label: string): boolean {
@@ -161,8 +172,13 @@ type Tier = (option: string) => boolean;
 
 /** The one self-identification category a field asks about, or null when it is not a voluntary EEO select, radio, or "mark all that apply" group. */
 export function selfIdentificationCategory(field: BrowserField): SelfIdentificationCategory | null {
-  const allThatApply = field.kind === "checkbox" && (field.options?.length ?? 0) >= 2 && ALL_THAT_APPLY.test(normalize(field.label));
-  if (field.kind !== "select" && field.kind !== "radio" && !allThatApply) return null;
+  // (Track 95) Workday's "Please select the race/ethnicity which most accurately describes how you identify yourself." is drawn
+  // as one checkbox per option (danaher.wd1, littelfuse.wd1) and asks for the one option that describes the candidate.
+  const listGroup =
+    field.kind === "checkbox" &&
+    (field.options?.length ?? 0) >= 2 &&
+    (ALL_THAT_APPLY.test(normalize(field.label)) || WORKDAY_DESCRIBES_SHAPE.test(identityQuestionText(field.label)));
+  if (field.kind !== "select" && field.kind !== "radio" && !listGroup) return null;
   const options = (field.options ?? []).map(normalize).filter(Boolean);
   if (options.length < 2) return null;
   const declines = options.some((option) => DECLINE.test(option));
@@ -192,9 +208,10 @@ export function selfIdentificationCategory(field: BrowserField): SelfIdentificat
 function tiersFor(category: SelfIdentificationCategory, value: string, label: string): Tier[] | null {
   switch (category) {
     case "gender":
-      if (value === "male") return [(o) => ["male", "man", "m"].includes(o)];
-      if (value === "female") return [(o) => ["female", "woman", "f"].includes(o)];
-      if (value === "non_binary") return [(o) => /^non[- ]?binary\b/.test(o) && !/\bnot\b/.test(o)];
+      // (Track 95) Workday (Toro) offers sentences: "I identify as female", "I identify as male", "I identify as non-binary".
+      if (value === "male") return [(o) => ["male", "man", "m"].includes(o) || /^i (?:identify as|am) (?:a )?(?:male|man)$/.test(o)];
+      if (value === "female") return [(o) => ["female", "woman", "f"].includes(o) || /^i (?:identify as|am) (?:a )?(?:female|woman)$/.test(o)];
+      if (value === "non_binary") return [(o) => /^(?:i (?:identify as|am) (?:a )?)?non[- ]?binary\b/.test(o) && !/\bnot\b/.test(o)];
       return null;
     case "hispanic":
       // EEO-1 records Hispanic or Latino ahead of race, so any other saved category answers No.
@@ -221,6 +238,12 @@ function tiersFor(category: SelfIdentificationCategory, value: string, label: st
       }
     case "veteran": {
       const protectedLabel = /\bprotected veteran\b/.test(label);
+      // (Track 95) A question about serving now or ever (T-Mobile's "Do you currently or have you ever served in the U.S.
+      // Military?") is not settled by "not a veteran": service in the reserves or national guard without active duty, or
+      // serving now, is not saved; a saved veteran answer has served, so its Yes tier answers it. veteran_not_protected and
+      // protected_veteran keep their tiers.
+      const serviceLabel = /\bserv(?:e|es|ed|ing)\b|\bactive (?:duty|military|member)\b/.test(label);
+      if (value === "not_veteran" && serviceLabel) return null;
       if (value === "not_veteran") {
         return [
           (o) => /^(?:i am |i'm )?not a veteran$/.test(o),

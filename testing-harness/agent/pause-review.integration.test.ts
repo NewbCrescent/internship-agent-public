@@ -279,6 +279,37 @@ describe("AI review of a pause batch", () => {
     ws.database.close();
   });
 
+  it("never types a saved Yes or No into a text box that asks which places (Track 95)", async () => {
+    const ws = workspace();
+    // UMB's wording in a text area (an essay box, never reused) and a which-cities wording in a one-line text box.
+    const areaLabel = "What locations are you open to relocating to?";
+    const textLabel = "Which cities would you be willing to relocate to?";
+    for (const label of [areaLabel, textLabel]) await unmapped(label, ws);
+    saveFact(ws.database, { key: "willing_to_relocate", scope: { kind: "country", code: "US" }, value: true });
+    const model = fakeModel((input) => [areaLabel, textLabel].flatMap((label) =>
+      reviewFor(input, label, { verdict: "saved_answer", key: "willing_to_relocate", option: null, reason: "Saved.", draft: null })));
+    const controls: RawControl[] = [
+      { tag: "textarea", id: "locations", label: areaLabel, required: true },
+      { tag: "input", type: "text", id: "cities", label: textLabel, required: true },
+      submitButton
+    ];
+    const { run, page } = await start(ws, controls, createPauseReviewer({ provider: model.provider, database: ws.database }));
+    expect(model.requests).toHaveLength(1);
+    const ids = new Map((JSON.parse(model.requests[0]!.input) as { questions: Array<{ id: string; label: string }> }).questions.map((entry) => [entry.label, entry.id]));
+    expect(eventDetails(ws).filter((detail) => detail.startsWith("AI review of "))).toEqual([
+      `AI review of "${areaLabel}" (${ids.get(areaLabel)}): verdict saved_answer, key willing_to_relocate; refused by the "never reused" check.`,
+      `AI review of "${textLabel}" (${ids.get(textLabel)}): verdict saved_answer, key willing_to_relocate; refused by the "field kind" check.`
+    ]);
+    expect(run.status).toBe("paused-needs-input");
+    for (const fieldId of ["locations", "cities"]) {
+      expect(run.pauses.find((pause) => pause.fieldId === fieldId)?.status, fieldId).toBe("open");
+      expect(page.filled.has(fieldId), fieldId).toBe(false);
+    }
+    expect(run.pauses.find((pause) => pause.fieldId === "cities")?.question).toContain("did not pass the checks (field kind)");
+    expect((ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_aliases").get() as { n: number }).n).toBe(0);
+    ws.database.close();
+  });
+
   it("adds the model's reason to a question that waits for the candidate", async () => {
     const ws = workspace();
     const model = fakeModel((input) => reviewFor(input, FULL_TIME_LABEL, { verdict: "needs_candidate", key: null, option: null, reason: "Nothing saved says\nwhether you study full time.", draft: null }));

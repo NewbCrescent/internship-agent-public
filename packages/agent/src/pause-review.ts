@@ -239,6 +239,9 @@ function applicableFact(database: DatabaseSync, candidateId: string, key: Candid
 }
 
 const OPTION_KINDS = new Set(["select", "radio"]);
+// (Track 95) A text box label that asks an open question (what, which, where, when, who, how) or asks to list, name, describe,
+// explain, specify, share, or provide something.
+const OPEN_QUESTION = /^(?:what|which|where|when|who|whom|whose|how|list|name|describe|explain|please (?:list|name|describe|explain|specify|share|provide))\b/i;
 
 /** The answer text this fact gives this field, or the name of the check it fails. */
 function fieldAnswer(field: BrowserField, value: boolean | string, valueType: string, modelOption: string | null): { text: string } | { failed: PauseReviewCheck } {
@@ -252,7 +255,13 @@ function fieldAnswer(field: BrowserField, value: boolean | string, valueType: st
     return { text: option };
   }
   if (field.kind === "checkbox") return typeof value === "boolean" ? { text: shown } : { failed: "field kind" };
-  if (["text", "textarea", "url", "number"].includes(field.kind)) return valueType === "date" ? { failed: "field kind" } : { text: shown };
+  if (["text", "textarea", "url", "number"].includes(field.kind)) {
+    if (valueType === "date") return { failed: "field kind" };
+    // (Track 95) A saved Yes or No never answers a text box whose label asks what, which, where, when, who, or how (or asks to
+    // list, name, describe, explain, specify, share, or provide).
+    if (typeof value === "boolean" && OPEN_QUESTION.test(field.label.trim())) return { failed: "field kind" };
+    return { text: shown };
+  }
   return { failed: "field kind" };
 }
 

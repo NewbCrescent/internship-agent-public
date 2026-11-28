@@ -1,0 +1,149 @@
+/**
+ * Workday's later pages (Track 95), in real Chromium against a fictional
+ * fixture (fixtures/workday-later-pages.html; fixture: modelled from the
+ * 2026-11-28 run trace screencast and workday-errors screenshot, no DOM was
+ * captured) served on a fictional Workday host; every other request is
+ * aborted, so no network is used. Drives the real Workday adapter
+ * (createWorkdayPage) and step walker (walkWorkdayApplication) with a planner
+ * stub built on planAutofill.
+ * Proves:
+ *   (a) a question Workday draws only after an answer ("What locations are you
+ *       open to relocating to?", drawn once "Are you open to relocation?" is
+ *       Yes) is read, planned, and paused on before Save and Continue is
+ *       clicked, never as a Workday-error pause;
+ *   (b) once answered, the walk fills it, saves the step, and reads Workday's
+ *       race/ethnicity checkbox group as one checkbox field with its eight
+ *       options in order; a fictional saved answer checks its one option and
+ *       unchecks the box a saved draft had checked; the walk reaches Review;
+ *   (c) the group's checked box is read as its current value.
+ *
+ * Usage: pnpm test:browser:workday-later-pages
+ */
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+
+import { chromium } from "playwright-core";
+
+import {
+  createWorkdayPage,
+  matchSelfIdentificationOption,
+  planAutofill,
+  walkWorkdayApplication,
+  type FieldResolution
+} from "@internship-agent/browser";
+import type { BrowserField, RecognizedForm, SelfIdentificationAnswers } from "@internship-agent/domain";
+
+const PREFIX = "internship-agent-workday-later-pages-";
+const HOST_PATH = "fixturecorp.wd1.myworkdayjobs.com/External/job/US-Remote/Fixture-Intern_R0001/apply/applyManually";
+const URL_UNDER_TEST = `https://${HOST_PATH}`;
+const RELOCATION_ID = "formField-openToRelocation";
+const LOCATIONS_ID = "formField-relocationLocations";
+const GROUP_ID = "formField-ethnicityMulti";
+const RACES = [
+  "American Indian or Alaska Native (United States of America)",
+  "Asian (United States of America)",
+  "Black or African American (United States of America)",
+  "Hispanic or Latino (United States of America)",
+  "Native Hawaiian or Other Pacific Islander (United States of America)",
+  "Not Specified (United States of America)",
+  "Two or More Races (United States of America)",
+  "White (United States of America)"
+];
+/** Fictional saved answers; option tables only, not a candidate. */
+const ANSWERS: SelfIdentificationAnswers = { eeo_race_ethnicity: "asian" };
+const RELOCATION: FieldResolution = { status: "RESOLVED", key: "willing_to_relocate", scope: "country:US", display: "Yes", value: true };
+const PROFILE = { legalFirstName: "Jordan", legalLastName: "Rivera", email: "jordan@example.test" };
+
+type FixtureState = { step: number; saves: number; values: Record<string, string>; checked: string[] };
+
+async function main(): Promise<void> {
+  const temp = mkdtempSync(join(tmpdir(), PREFIX));
+  const failures: string[] = [];
+  const check = (ok: boolean, message: string) => { if (!ok) failures.push(message); };
+  const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP * ~NOTFOUND"] });
+  try {
+    const html = readFileSync(join(process.cwd(), "testing-harness/browser/fixtures", "workday-later-pages.html"), "utf8");
+    const context = await browser.newContext();
+    await context.route("**/*", async (route) => {
+      const request = route.request();
+      let url: URL | null = null;
+      try { url = new URL(request.url()); } catch { /* not a URL */ }
+      if (url && request.resourceType() === "document" && `${url.hostname}${url.pathname}` === HOST_PATH) {
+        await route.fulfill({ status: 200, contentType: "text/html", body: html });
+      } else {
+        await route.abort();
+      }
+    });
+    const tab = await context.newPage();
+    await tab.goto(URL_UNDER_TEST);
+    const workday = createWorkdayPage(tab);
+    const state = () => tab.evaluate(() => (window as unknown as { fixture: FixtureState }).fixture);
+
+    // The candidate's answers to paused questions, by field id (fictional).
+    const candidateAnswers = new Map<string, string>();
+    const seen = new Map<string, BrowserField>();
+    const planStep = async (_step: unknown, form: RecognizedForm) => {
+      const resolutions = new Map<string, FieldResolution>();
+      for (const field of form.fields) {
+        seen.set(field.id, field);
+        if (field.id === RELOCATION_ID) {
+          resolutions.set(field.id, RELOCATION);
+          continue;
+        }
+        const saved = matchSelfIdentificationOption(field, ANSWERS);
+        if (saved) resolutions.set(field.id, { status: "SELF_IDENTIFIED", key: saved.key, option: saved.option });
+      }
+      const planned = planAutofill(form, { profile: PROFILE, resolutions, packageAnswers: [], variantId: null });
+      const decisions = planned.decisions.map((decision) => {
+        const answer = candidateAnswers.get(decision.fieldId);
+        if (decision.action !== "pause" || !answer) return decision;
+        return { ...decision, action: "fill" as const, value: answer, pause: null };
+      });
+      return { decisions, pauses: planned.pauses.filter((pause) => !candidateAnswers.has(pause.fieldId)), safeguardHalt: planned.safeguardHalt };
+    };
+
+    // (a) The first walk: Yes is chosen, the drawn question is read and paused on before any save.
+    const first = await walkWorkdayApplication(workday, planStep, { mode: "fill" });
+    const open = first.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId);
+    check(first.outcome === "paused", `(a) outcome: ${first.outcome} (${first.errors.join(" | ")})`);
+    check(JSON.stringify(open) === JSON.stringify([`Application Questions::${LOCATIONS_ID}`]), `(a) open pauses: ${open.join(" | ")}`);
+    check(!first.pauses.some((pause) => pause.fieldId.includes("workday-error")), "(a) a Workday-error pause was recorded");
+    check(Boolean(first.fieldLabels[`Application Questions::${LOCATIONS_ID}`]), "(a) the drawn question's label was not recorded");
+    const afterFirst = await state();
+    check(afterFirst.saves === 0, `(a) Save and Continue clicked ${afterFirst.saves} time(s)`);
+    check(await tab.isChecked("#relocation-yes", { timeout: 1_000 }).catch(() => false), "(a) Yes is not checked (or the step was saved past)");
+    check((await tab.inputValue("#relocation-locations", { timeout: 1_000 }).catch(() => "missing")) === "", "(a) the drawn text area is not empty (or missing)");
+
+    // (b) The second walk, with the candidate's fictional answer: it is filled and saved, and the group is chosen.
+    candidateAnswers.set(LOCATIONS_ID, "Fixture City");
+    const second = await walkWorkdayApplication(workday, planStep, { mode: "fill" });
+    check(second.outcome === "review", `(b) outcome: ${second.outcome} (${second.errors.join(" | ")} ${second.pauses.filter((pause) => pause.status === "open").map((pause) => pause.label).join(" | ")})`);
+    const afterSecond = await state();
+    check(afterSecond.values[LOCATIONS_ID] === "Fixture City", "(b) the drawn question was not saved with the answer");
+    check(afterSecond.values[RELOCATION_ID] === "Yes", "(b) the relocation answer was not saved");
+    const group = seen.get(GROUP_ID);
+    check(group?.kind === "checkbox", `(b) the group's kind: ${group?.kind}`);
+    check(JSON.stringify(group?.options) === JSON.stringify(RACES), `(b) the group's options: ${group?.options?.length ?? 0}`);
+    check(JSON.stringify(afterSecond.checked) === JSON.stringify(["Asian (United States of America)"]), `(b) checked boxes: ${afterSecond.checked.length}, first: ${afterSecond.checked[0] === RACES[0]}`);
+    const choice = second.decisions.find((decision) => decision.fieldId === `Voluntary Disclosures::${GROUP_ID}`);
+    check(choice?.action === "choose" && choice.value === "Asian (United States of America)", `(b) the group's decision: ${choice?.action}`);
+
+    // (c) The group's checked box (the saved draft's first box when the step was read) is its current value.
+    check(group?.currentValue === RACES[0], "(c) the group's checked box was not read as its current value");
+    await context.close();
+  } finally {
+    await browser.close();
+    if (basename(temp).startsWith(PREFIX)) rmSync(temp, { recursive: true, force: true });
+  }
+  if (failures.length) {
+    console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
+    process.exit(1);
+  }
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":3}`);
+}
+
+main().catch((error) => {
+  console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify([error instanceof Error ? error.message : String(error)])}}`);
+  process.exit(1);
+});

@@ -902,6 +902,18 @@ export const suiteManifest = [
     description: "Real Chromium against a routed fictional Ashby page (fixtures/ashby-demographics.html; the checkbox-group markup shape captured 2026-11-28 from a held run's stop evidence, Track 82): Ashby names each box of a checkbox group after its own option, so the pronoun, ethnicity, and sexual orientation groups read as checkbox fields with every option and a data-ia-control tag as their id (never an option's text); with fictional saved answers nothing pauses, and the chosen options, none of them a group's first, are checked (the old first-box-name id found only the first box)."
   },
   {
+    id: "workday-later-pages-fixture",
+    features: ["browser"],
+    tier: "browser",
+    script: "test:browser:workday-later-pages",
+    requires: ["node", "pnpm", "playwright-chromium"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 120_000,
+    reportPrefixes: ["WORKDAY_LATER_PAGES_REPORT"],
+    description: "Real Chromium against a routed fictional Workday page (fixtures/workday-later-pages.html; the markup is modelled from the 2026-11-28 run trace screencast and workday-errors screenshot, no DOM was captured, Track 95), driven by the real Workday adapter and step walker: a question Workday draws only after an answer is read, planned, and paused on before Save and Continue, never as a Workday-error pause; once answered it is filled and saved; Workday's race/ethnicity checkbox group reads as one checkbox field with its eight options and its checked box as its current value, and a fictional saved answer checks its one option and unchecks the box a saved draft had checked."
+  },
+  {
     id: "unrecognized-forms-fixture",
     features: ["browser"],
     tier: "browser",

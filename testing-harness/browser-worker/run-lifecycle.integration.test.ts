@@ -2697,6 +2697,129 @@ describe("retrying a browser run", () => {
       database.close();
     });
 
+    it("reads a field Workday draws after an answer and pauses on it before saving, then fills it on continue (Track 95)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      // A fictional saved relocation answer, so the planner chooses Yes and Workday draws the follow-up question.
+      saveCandidateFact(database, {
+        candidateId: LOCAL_CANDIDATE_ID, key: "willing_to_relocate", scope: { kind: "country", code: "US" }, value: true, source: "user",
+        sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-11-28T12:00:00.000Z"
+      });
+      const relocation: RawControl = { tag: "input", type: "radio", id: "formField-openToRelocation", label: "Are you open to relocation?*", required: true, options: ["Yes", "No"] };
+      const locations: RawControl = { tag: "textarea", id: "formField-relocationLocations", label: "What locations are you open to relocating to?*", required: true };
+      const relocationWorkday = () => {
+        const saves = { count: 0 };
+        let page: ReturnType<typeof fakeWorkday> | null = null;
+        const shown = () => page?.filled.get(relocation.id) === "Yes";
+        const steps: Step[] = [
+          { name: "Application Questions", get controls(): RawControl[] { return shown() ? [relocation, locations] : [relocation]; } },
+          { name: "Review", controls: [] }
+        ];
+        const base = fakeWorkday({ steps });
+        page = base;
+        return {
+          ...base,
+          saves,
+          // Workday refuses Save and Continue while the drawn question is empty.
+          nextStep: async () => {
+            saves.count += 1;
+            if (shown() && !base.filled.has(locations.id)) return { moved: false, errors: ["The field What locations are you open to relocating to? is required and must have a value."] };
+            return base.nextStep();
+          }
+        };
+      };
+      const first = relocationWorkday();
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => first });
+      expect(started.run.status).toBe("paused-needs-input");
+      expect(started.run.pauses.filter((pause) => pause.status === "open")).toEqual([expect.objectContaining({ fieldId: "Application Questions::formField-relocationLocations" })]);
+      expect(started.run.pauses.some((pause) => pause.fieldId.includes("workday-error"))).toBe(false);
+      expect(first.saves.count).toBe(0);
+      expect(first.filled.get(relocation.id)).toBe("Yes");
+      expect(first.filled.has(locations.id)).toBe(false);
+
+      await answerRunPause(started.run.id, "Application Questions::formField-relocationLocations", "Fixture City, Fixture State", false, { database });
+      const second = relocationWorkday();
+      const continued = await continueBrowserRun(started.run.id, { database, dataDir, voiceDrafter: null, openPage: async () => second });
+      expect(continued.run.status).toBe("awaiting-approval");
+      expect(second.filled.get(locations.id)).toBe("Fixture City, Fixture State");
+      expect(second.saves.count).toBe(1);
+      expect(continued.run.pauses.filter((pause) => pause.status === "open")).toEqual([]);
+      database.close();
+    });
+
+    it("settles Workday Voluntary Disclosures self-identification wordings from fictional saved answers, start and continue (Track 95)", async () => {
+      const races = [
+        "American Indian or Alaska Native (United States of America)", "Asian (United States of America)",
+        "Black or African American (United States of America)", "Hispanic or Latino (United States of America)",
+        "Native Hawaiian or Other Pacific Islander (United States of America)", "Not Specified (United States of America)",
+        "Two or More Races (United States of America)", "White (United States of America)"
+      ];
+      const served = "Yes, I am either currently serving or have served, in the Armed Forces of the United States of America (including reserves and national guard)";
+      const controls: RawControl[] = [
+        { tag: "select", id: "formField-gender", label: "Which most closely describes your gender?*", required: true,
+          options: ["Select One", "I choose not to self-identify", "I identify as female", "I identify as male", "I identify as non-binary"] },
+        { tag: "select", id: "formField-hispanicOrLatino", label: "Please check if you are Hispanic or Latino.*", required: true, options: ["Select One", "Yes", "No"] },
+        { tag: "input", type: "checkbox", id: "formField-ethnicityMulti", label: "Please select the race/ethnicity which most accurately describes how you identify yourself.*", required: true, options: races },
+        { tag: "select", id: "formField-veteranStatus", required: true,
+          label: "In addition to our obligations under Section 4212, our company values all forms of military service. Please take the time to self-identify your Veterans status with the following questions. Do you currently or have you ever served in the U.S. Military?*",
+          options: ["Select One", served, "No, I have never served in the U.S. Armed Forces, reserves or national guard", "I do not wish to answer"] }
+      ];
+      const steps: Step[] = [{ name: "Voluntary Disclosures", controls }, { name: "Review", controls: [] }];
+      const ids = ["formField-gender", "formField-hispanicOrLatino", "formField-ethnicityMulti", "formField-veteranStatus"].map((id) => `Voluntary Disclosures::${id}`);
+      const saveAnswers = (database: DatabaseSync, veteran: string) => {
+        for (const [key, value] of [["eeo_gender", "female"], ["eeo_race_ethnicity", "asian"], ["eeo_veteran_status", veteran]] as const) {
+          saveCandidateFact(database, {
+            candidateId: LOCAL_CANDIDATE_ID, key, scope: { kind: "global" }, value, source: "user",
+            sourceDetail: { kind: "profile", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-11-28T12:00:00.000Z"
+          });
+        }
+      };
+      const chosen = (run: { decisions: Array<{ fieldId: string; action: string; value: string | null }> }) =>
+        ids.map((id) => run.decisions.find((decision) => decision.fieldId === id)).map((decision) => (decision?.action === "choose" ? decision.value : null));
+      const expected = ["I identify as female", "No", "Asian (United States of America)", served];
+
+      // Start, answers saved: every question is chosen and the walk reaches Review.
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      saveAnswers(database, "veteran_not_protected");
+      const page = fakeWorkday({ steps });
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => page });
+      expect(started.run.status).toBe("awaiting-approval");
+      expect(chosen(started.run)).toEqual(expected);
+      expect(started.run.pauses.filter((pause) => pause.status === "open")).toEqual([]);
+      expect(page.filled.get("formField-ethnicityMulti")).toBe("Asian (United States of America)");
+      database.close();
+
+      // A saved "not a veteran" does not say the candidate never served: only the service question pauses.
+      const notVeteranDb = disposableDatabase();
+      const notVeteranJob = workdayJob(notVeteranDb);
+      approveApplication(notVeteranJob, { database: notVeteranDb });
+      saveAnswers(notVeteranDb, "not_veteran");
+      const held = await startBrowserRun(notVeteranJob, siteUrl, { database: notVeteranDb, dataDir: disposableDataDir(), voiceDrafter: null, openPage: async () => fakeWorkday({ steps }) });
+      expect(held.run.status).toBe("paused-needs-input");
+      expect(held.run.pauses.filter((pause) => pause.status === "open")).toEqual([expect.objectContaining({ fieldId: ids[3], sensitive: true })]);
+      expect(chosen(held.run).slice(0, 3)).toEqual(expected.slice(0, 3));
+      notVeteranDb.close();
+
+      // Continue: nothing saved at the start (all four pause), the answers saved afterwards settle all four.
+      const continueDb = disposableDatabase();
+      const continueDir = disposableDataDir();
+      const continueJob = workdayJob(continueDb);
+      approveApplication(continueJob, { database: continueDb });
+      const paused = await startBrowserRun(continueJob, siteUrl, { database: continueDb, dataDir: continueDir, voiceDrafter: null, openPage: async () => fakeWorkday({ steps }) });
+      expect(paused.run.status).toBe("paused-needs-input");
+      expect(paused.run.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId).sort()).toEqual([...ids].sort());
+      saveAnswers(continueDb, "protected_veteran");
+      const continued = await continueBrowserRun(paused.run.id, { database: continueDb, dataDir: continueDir, voiceDrafter: null, openPage: async () => fakeWorkday({ steps }) });
+      expect(continued.run.status).toBe("awaiting-approval");
+      expect(chosen(continued.run)).toEqual(expected);
+      continueDb.close();
+    });
+
     it("marks the site signed out when Workday asks for sign-in, and waits for the candidate after that", async () => {
       const database = disposableDatabase();
       const dataDir = disposableDataDir();

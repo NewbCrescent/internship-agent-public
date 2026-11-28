@@ -843,6 +843,104 @@ describe("self-identification questions still held after Track 82 (Track 90, fic
   });
 });
 
+describe("Workday later-page self-identification wordings (Track 95, fictional answers)", () => {
+  // Toro's, Danaher's, and T-Mobile's Workday Voluntary Disclosures wordings (the employers' public form text).
+  const TORO_GENDER = field("Which most closely describes your gender?", [
+    "Select One", "I choose not to self-identify", "I identify as female", "I identify as male", "I identify as non-binary"
+  ]);
+  const TORO_HISPANIC = field("Please check if you are Hispanic or Latino.", ["Select One", "Yes", "No"]);
+  const WORKDAY_RACES = [
+    "American Indian or Alaska Native (United States of America)",
+    "Asian (United States of America)",
+    "Black or African American (United States of America)",
+    "Hispanic or Latino (United States of America)",
+    "Native Hawaiian or Other Pacific Islander (United States of America)",
+    "Not Specified (United States of America)",
+    "Two or More Races (United States of America)",
+    "White (United States of America)"
+  ];
+  const TORO_RACE = field("Please indicate your race/ethnicity.", WORKDAY_RACES);
+  const DANAHER_LABEL = "Please select the race/ethnicity which most accurately describes how you identify yourself.";
+  const DANAHER_GROUP = field(DANAHER_LABEL, WORKDAY_RACES, "checkbox");
+  const TMOBILE_PREAMBLE = "In addition to our obligations under Section 4212, our company values all forms of military service. Please take the time to self-identify your Veterans status with the following questions.";
+  const TMOBILE_LABEL = `${TMOBILE_PREAMBLE} Do you currently or have you ever served in the U.S. Military?`;
+  const TMOBILE_SERVED = "Yes, I am either currently serving or have served, in the Armed Forces of the United States of America (including reserves and national guard)";
+  const TMOBILE_OPTIONS = ["Select One", TMOBILE_SERVED, "No, I have never served in the U.S. Armed Forces, reserves or national guard", "I do not wish to answer"];
+  const TMOBILE_VETERAN = field(TMOBILE_LABEL, TMOBILE_OPTIONS);
+
+  it("answers Toro's \"Which most closely describes your gender?\" with its \"I identify as …\" option", () => {
+    expect(isIdentityQuestion(TORO_GENDER.label)).toBe(true);
+    expect(classifyFieldRole(TORO_GENDER)).toBe("eeo");
+    expect(pick(TORO_GENDER, { eeo_gender: "female" })).toBe("I identify as female");
+    expect(pick(TORO_GENDER, { eeo_gender: "male" })).toBe("I identify as male");
+    expect(pick(TORO_GENDER, { eeo_gender: "non_binary" })).toBe("I identify as non-binary");
+    expect(pick(TORO_GENDER, {})).toBeNull();
+  });
+
+  it("answers Toro's \"Please check if you are Hispanic or Latino.\" Yes or No", () => {
+    expect(isIdentityQuestion(TORO_HISPANIC.label)).toBe(true);
+    expect(pick(TORO_HISPANIC, { eeo_race_ethnicity: "hispanic_or_latino" })).toBe("Yes");
+    expect(pick(TORO_HISPANIC, { eeo_race_ethnicity: "asian" })).toBe("No");
+    expect(pick(TORO_HISPANIC, {})).toBeNull();
+  });
+
+  it("still answers Toro's \"Please indicate your race/ethnicity.\" list", () => {
+    expect(isIdentityQuestion(TORO_RACE.label)).toBe(true);
+    expect(pick(TORO_RACE, { eeo_race_ethnicity: "asian" })).toBe("Asian (United States of America)");
+  });
+
+  it("answers Danaher's Workday race/ethnicity checkbox group with its one matching option", () => {
+    expect(selfIdentificationCategory(DANAHER_GROUP)).toBe("race");
+    expect(pick(DANAHER_GROUP, { eeo_race_ethnicity: "asian" })).toBe("Asian (United States of America)");
+    expect(pick(DANAHER_GROUP, { eeo_race_ethnicity: "hispanic_or_latino" })).toBe("Hispanic or Latino (United States of America)");
+    expect(pick(DANAHER_GROUP, { eeo_race_ethnicity: "two_or_more_races" })).toBe("Two or More Races (United States of America)");
+    expect(pick(DANAHER_GROUP, {})).toBeNull();
+    // Other checkbox groups with the same options are not self-identification lists.
+    expect(pick(field("Please check one of the boxes below:", WORKDAY_RACES, "checkbox"), { eeo_race_ethnicity: "asian" })).toBeNull();
+    expect(pick(field("Select the race/ethnicity of your household members", WORKDAY_RACES, "checkbox"), { eeo_race_ethnicity: "asian" })).toBeNull();
+    // The planner chooses the one option of the group.
+    const saved = matchSelfIdentificationOption(DANAHER_GROUP, { eeo_race_ethnicity: "asian" })!;
+    const result = plan([DANAHER_GROUP], [[DANAHER_GROUP.id, { status: "SELF_IDENTIFIED", ...saved }]]);
+    expect(result.pauses).toEqual([]);
+    expect(result.decisions[0]).toMatchObject({ action: "choose", value: "Asian (United States of America)", basis: { kind: "fact", key: "eeo_race_ethnicity", scope: "global" } });
+  });
+
+  it("answers T-Mobile's Section 4212 veteran question only from a saved veteran answer", () => {
+    expect(isIdentityQuestion(TMOBILE_LABEL)).toBe(true);
+    expect(selfIdentificationCategory(TMOBILE_VETERAN)).toBe("veteran");
+    expect(pick(TMOBILE_VETERAN, { eeo_veteran_status: "veteran_not_protected" })).toBe(TMOBILE_SERVED);
+    expect(pick(TMOBILE_VETERAN, { eeo_veteran_status: "protected_veteran" })).toBe(TMOBILE_SERVED);
+    // "Not a veteran" does not say the candidate never served in the reserves or national guard, or is not serving now.
+    expect(pick(TMOBILE_VETERAN, { eeo_veteran_status: "not_veteran" })).toBeNull();
+    expect(pick(TMOBILE_VETERAN, {})).toBeNull();
+  });
+
+  it("keeps the short gender options and a not-veteran answer on a question without service wording", () => {
+    expect(pick(field("Gender", ["Male", "Female", "Decline To Self Identify"]), { eeo_gender: "male" })).toBe("Male");
+    expect(pick(field("Gender", ["Male", "Female", "Decline To Self Identify"]), { eeo_gender: "female" })).toBe("Female");
+    expect(pick(field("Are you a protected veteran?", ["Yes", "No", "I don't wish to answer"]), { eeo_veteran_status: "not_veteran" })).toBe("No");
+  });
+
+  it("never answers look-alike wordings that are not the candidate's own identity question", () => {
+    const probes: Array<[string, string[], BrowserField["kind"], SelfIdentificationAnswers]> = [
+      ["Which most closely describes your gender identity group's needs?", TORO_GENDER.options!, "select", { eeo_gender: "female" }],
+      ["Which most closely describes your manager's gender?", TORO_GENDER.options!, "select", { eeo_gender: "female" }],
+      ["Which best describes your interest in our veterans network?", ["Yes", "No", "I do not wish to answer"], "select", { eeo_veteran_status: "veteran_not_protected" }],
+      ["Please check if you are Hispanic or Latino and interested in our ERG.", ["Select One", "Yes", "No"], "select", { eeo_race_ethnicity: "hispanic_or_latino" }],
+      ["Please check if your spouse is Hispanic or Latino.", ["Select One", "Yes", "No"], "select", { eeo_race_ethnicity: "hispanic_or_latino" }],
+      [`${TMOBILE_PREAMBLE} Has your spouse or domestic partner ever served in the U.S. Military?`, TMOBILE_OPTIONS, "select", { eeo_veteran_status: "veteran_not_protected" }],
+      [`${TMOBILE_PREAMBLE} Are you currently serving in the National Guard?`, TMOBILE_OPTIONS, "select", { eeo_veteran_status: "veteran_not_protected" }],
+      ["Do you currently or have you ever served in the U.S. Military?", TMOBILE_OPTIONS, "select", { eeo_veteran_status: "veteran_not_protected" }],
+      ["Please select the race/ethnicity which most accurately describes your manager.", WORKDAY_RACES, "checkbox", { eeo_race_ethnicity: "asian" }],
+      ["Please select the race/ethnicity which most accurately describes your manager.", WORKDAY_RACES, "select", { eeo_race_ethnicity: "asian" }]
+    ];
+    for (const [label, options, kind, answers] of probes) {
+      expect(isIdentityQuestion(label), label).toBe(false);
+      expect(matchSelfIdentificationOption(field(label, options, kind), answers), label).toBeNull();
+    }
+  });
+});
+
 describe("the saved pronouns answer only the candidate's own pronoun question (Track 92b, fictional values)", () => {
   // Fictional saved pronouns; no real answer is used here.
   const pronouns: FieldResolution = { status: "RESOLVED", key: "pronouns", scope: "global", display: "xe/xem", value: "xe/xem" };

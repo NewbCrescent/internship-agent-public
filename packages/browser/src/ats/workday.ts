@@ -4,7 +4,7 @@ import type { Locator, Page } from "playwright-core";
 
 import type { ApplicationHistory, BrowserField, FillDecision, PauseRecord, RecognizedForm } from "@internship-agent/domain";
 
-import { recognizeForm, waitForStableControls, type RawControl } from "../form-recognition";
+import { recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "../form-recognition";
 import { applyDecisions, createPlaywrightPage, ensureNameShim, FieldUnfillable, unfilledPause, type BrowserPage, type UnfilledField } from "../handshake-executor";
 import { capturePostSubmitEvidence, type InvalidField, type PostSubmitEvidence } from "../submission-outcome";
 import { classifyFieldRole, classifyUploadRole, hasTranscriptField, isSensitiveRole } from "./field-roles";
@@ -63,6 +63,8 @@ export type WorkdayPage = BrowserPage & {
   nextStep(): Promise<{ moved: boolean; errors: string[]; details?: WorkdayPageError[] }>;
   /** Workday's visible error list (inline field errors, the error banner, alerts); optional so in-memory pages can omit it. */
   workdayErrors?(): Promise<WorkdayPageError[]>;
+  /** (Track 95) The ids of the step's visible fields as recognizeForm would give them, read without opening any list; optional so in-memory pages can omit it. */
+  visibleFieldIds?(): Promise<string[]>;
   /** The footer button's text (Workday labels it Submit on the Review step). */
   footerAction(): Promise<string | null>;
   /** Fills this step's Work Experience and Education sections; null when it has neither. */
@@ -189,6 +191,16 @@ function collectWorkdayControlsIn(root: Element): RawControl[] {
         radio.getAttribute("aria-label") || radio.getAttribute("value") || "";
       const checked = radios.find((radio) => (radio as HTMLInputElement).checked);
       controls.push({ tag: "input", type: "radio", id, label, required, options: radios.map(optionLabel).filter(Boolean), value: checked ? optionLabel(checked) : undefined });
+    } else if (checkbox.length >= 2) {
+      // (Track 95) A checkbox group (danaher.wd1's and littelfuse.wd1's ethnicityMulti; PTC's on-site/hybrid/remote boxes) is
+      // one question with one option per box. Before, it fell through to the generic input branch as one checkbox with no
+      // options, and checking it checked its first box.
+      const boxes = Array.from(checkbox) as HTMLInputElement[];
+      const boxLabel = (box: HTMLInputElement) =>
+        (box.id ? textOf(root.ownerDocument.querySelector(`label[for="${CSS.escape(box.id)}"]`)) : "") ||
+        textOf(box.closest("label")) || box.getAttribute("aria-label")?.trim() || box.getAttribute("value") || "";
+      const checked = boxes.filter((box) => box.checked).map(boxLabel).filter(Boolean).join(", ");
+      controls.push({ tag: "input", type: "checkbox", id, label, required, options: boxes.map(boxLabel).filter(Boolean), value: checked || undefined });
     } else if (checkbox.length === 1) {
       controls.push({ tag: "input", type: "checkbox", id, label, required, value: (checkbox[0] as HTMLInputElement).checked ? "true" : undefined });
     } else if (file) {
@@ -521,6 +533,10 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         await chooseWorkdayRadio(page, box, option);
         return;
       }
+      if ((await box.locator('input[type="checkbox"]').count()) >= 2) {
+        await chooseWorkdayCheckbox(page, box, option);
+        return;
+      }
       if (!(await box.locator('button[aria-haspopup="listbox"]').count())) {
         await choosePromptOption(page, field, option);
         return;
@@ -627,6 +643,10 @@ export function createWorkdayPage(page: Page): WorkdayPage {
     requestPasswordReset: (email, host, options) => requestWorkdayPasswordReset(page, email, host, options),
     completePasswordReset: (link, credentials, host, options) => completeWorkdayPasswordReset(page, link, credentials, host, options),
     workdayErrors: () => readWorkdayErrors(page),
+    visibleFieldIds: async () => {
+      await ensureNameShim(page);
+      return recognizeFields(await root().evaluate(collectWorkdayControlsIn)).map((field) => field.id);
+    },
     openInNewTab: async (url) => {
       const tab = await page.context().newPage();
       try {
@@ -707,6 +727,64 @@ async function chooseWorkdayRadio(page: Page, box: Locator, option: string): Pro
   }
   for (let attempt = 0; attempt < 10; attempt += 1) {
     if (await radio.isChecked().catch(() => false)) return;
+    await page.waitForTimeout(200);
+  }
+  throw new FieldUnfillable("the site did not keep the choice");
+}
+
+/**
+ * (Track 95) Checks the one box of a Workday checkbox group whose option label, read as collectWorkdayControlsIn reads it
+ * (its label[for] text, else its wrapping label, else aria-label, else value), is the planned option, and unchecks every
+ * other box (a saved draft's earlier choice), so the group ends with exactly that option. A box Playwright cannot check or
+ * uncheck is clicked through its label (else a dispatched click), and the group is read back for up to 2 s. Throws
+ * FieldUnfillable with a plain reason (the option is never echoed): no or several boxes carry the option, or the page did
+ * not keep the choice.
+ */
+async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): Promise<void> {
+  await ensureNameShim(page);
+  const read = () => box.evaluate((element, wanted) => {
+    const textOf = (node: Element | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
+    const labelOf = (input: HTMLInputElement) =>
+      (input.id ? textOf(element.ownerDocument.querySelector(`label[for="${CSS.escape(input.id)}"]`)) : "") ||
+      textOf(input.closest("label")) || input.getAttribute("aria-label")?.trim() || input.getAttribute("value") || "";
+    const boxes = Array.from(element.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    const matches = boxes.map((input, position) => ({ position, label: labelOf(input) })).filter((entry) => entry.label === wanted);
+    const target = matches.length === 1 ? matches[0]!.position : matches.length === 0 ? -1 : -2;
+    return { target, checked: boxes.map((input, position) => (input.checked ? position : -1)).filter((position) => position >= 0) };
+  }, option);
+  const first = await read();
+  if (first.target === -1) throw new FieldUnfillable("the option was not found");
+  if (first.target === -2) throw new FieldUnfillable("more than one option matched");
+  const boxes = box.locator('input[type="checkbox"]');
+  const viaLabel = async (input: Locator): Promise<boolean> => {
+    const id = await input.getAttribute("id").catch(() => null);
+    const label = id ? page.locator(`label[for="${id.replace(/["\\]/g, "\\$&")}"]`) : null;
+    if (label && (await label.count().catch(() => 0)) > 0) {
+      await label.first().click({ timeout: 10_000 }).catch(() => undefined);
+      return true;
+    }
+    return false;
+  };
+  for (const position of first.checked) {
+    if (position === first.target) continue;
+    const other = boxes.nth(position);
+    try {
+      await other.setChecked(false, { timeout: 10_000 });
+    } catch {
+      await viaLabel(other);
+    }
+  }
+  const target = boxes.nth(first.target);
+  if (!(await target.isChecked().catch(() => false))) {
+    try {
+      await target.check({ timeout: 10_000 });
+    } catch {
+      if (!(await viaLabel(target))) await target.dispatchEvent("click").catch(() => undefined);
+    }
+  }
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const now = await read().catch(() => null);
+    if (now && now.checked.length === 1 && now.checked[0] === first.target) return;
     await page.waitForTimeout(200);
   }
   throw new FieldUnfillable("the site did not keep the choice");
@@ -796,7 +874,8 @@ export type WorkdayWalkResult = {
 
 /**
  * Walks the application step by step: read the step, let the caller plan it,
- * fill, and Save and Continue. Stops at the first step with open questions,
+ * fill, read the step again and plan the fields Workday drew after an answer
+ * (Track 95, at most DEPENDENT_FIELD_ROUNDS rounds), and Save and Continue. Stops at the first step with open questions,
  * on Workday's own validation errors, on a step from which it could read no
  * field (blocked; that step is never saved), or on Review. Only in `submit` mode, and
  * only on Review, does it click Submit; the caller must hold the candidate's
@@ -810,6 +889,21 @@ export type WorkdayHistoryOptions = {
   /** The candidate's answers to earlier history questions, by step-prefixed field id. */
   answers: Map<string, string>;
 };
+
+/** (Track 95) How many times a walked step is read again for fields Workday draws after an answer. */
+const DEPENDENT_FIELD_ROUNDS = 3;
+
+/** (Track 95) Fields the step shows now that the walk's first read did not have (UMB's "What locations are you open to relocating to?", drawn once "Are you open to relocation?" is Yes). */
+async function newStepFields(page: WorkdayPage, step: WorkdayStep, form: RecognizedForm): Promise<BrowserField[]> {
+  const known = new Set(form.fields.map((field) => field.id));
+  await page.waitForFormReady?.();
+  if (page.visibleFieldIds && !(await page.visibleFieldIds()).some((id) => !known.has(id))) return [];
+  const controls = await page.collectControls();
+  if (controls.some((control) => control.type === "password" || /\bpassword\b/i.test(control.label ?? ""))) {
+    throw new WorkdayAccountWall(`Workday showed a password field on ${step.name}.`);
+  }
+  return recognizeForm(page.url(), await page.title(), controls).fields.filter((field) => !known.has(field.id));
+}
 
 export async function walkWorkdayApplication(
   page: WorkdayPage,
@@ -912,15 +1006,28 @@ export async function walkWorkdayApplication(
         result.pauses = [...result.pauses.filter((pause) => pause.fieldId !== id), { ...held.pause, fieldId: id }];
       }
     };
-    if (open.length > 0) {
-      // Fill what is known so the step shows progress, but do not save it.
-      pauseUnfilled((await applyDecisions(page, form, plan.decisions, plan.uploadPathFor)).unfilled);
-      result.outcome = "paused";
-      return result;
+    // Fill what is known (so a paused step shows progress); a step with open questions, or a field the page would not take,
+    // is never saved.
+    const applied = await applyDecisions(page, form, plan.decisions, plan.uploadPathFor);
+    pauseUnfilled(applied.unfilled);
+    let held = open.length > 0 || applied.unfilled.length > 0;
+    // (Track 95) Workday draws some questions only after an answer: read the step again, then plan, record, and fill the new
+    // fields before saving.
+    for (let round = 0; round < DEPENDENT_FIELD_ROUNDS; round += 1) {
+      const added = await newStepFields(page, step, form);
+      if (added.length === 0) break;
+      const extra: RecognizedForm = { ...form, fields: added };
+      const extraPlan = await planStep(step, extra, { transcript: result.transcript });
+      form = { ...form, fields: [...form.fields, ...added] };
+      for (const field of added) result.fieldLabels[prefix(step, field.id)] = field.label;
+      result.decisions.push(...extraPlan.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) })));
+      result.pauses.push(...extraPlan.pauses.map((pause) => ({ ...pause, fieldId: prefix(step, pause.fieldId) })));
+      if (extraPlan.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return result; }
+      const extraApplied = await applyDecisions(page, extra, extraPlan.decisions, extraPlan.uploadPathFor);
+      pauseUnfilled(extraApplied.unfilled);
+      if (extraPlan.pauses.some((pause) => pause.status === "open") || extraApplied.unfilled.length > 0) held = true;
     }
-    const { unfilled } = await applyDecisions(page, form, plan.decisions, plan.uploadPathFor);
-    if (unfilled.length > 0) {
-      pauseUnfilled(unfilled);
+    if (held) {
       result.outcome = "paused";
       return result;
     }
