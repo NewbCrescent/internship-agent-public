@@ -10,6 +10,7 @@ import {
   planAutofill,
   workdayErrorPauses,
   workdayUploadState,
+  WORKDAY_RECOVERY_PATTERNS,
   type WorkdayPageError
 } from "@internship-agent/browser";
 import { browserSessionSchema, parseWorkdayUrl, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
@@ -76,6 +77,17 @@ describe("Workday career sites", () => {
     expect(classifyWorkdayAccountMessage("sign-in", "Your account has been locked. You may have entered the wrong email address or password or your account might be locked.")).toBe("locked");
     expect(classifyWorkdayAccountMessage("sign-in", "Your account may be locked.")).toBe("locked");
     expect(classifyWorkdayAccountMessage("sign-in", "Verify your account before you sign in or request a verification email.")).toBe("verify-email");
+  });
+
+  it("reads Workday's neutral password-reset notice as a sent request (five hosts' alert, 2026-11-29)", () => {
+    const { SENT, REFUSED } = WORKDAY_RECOVERY_PATTERNS;
+    const notice = "You will receive an email with instructions to reset your password if an account exists for this email address.";
+    expect(SENT.test(notice)).toBe(true);
+    expect(REFUSED.test(notice)).toBe(false);
+    expect(SENT.test("If an account exists for this email address, we sent you a link to reset your password.")).toBe(true);
+    expect(REFUSED.test("Failed to initiate password reset, please contact administrator")).toBe(true);
+    // The Forgot Password form's own labels are not an answer.
+    for (const label of ["Forgot Password", "Email Address*", "Reset Password", "Already have an account?Sign In"]) expect(SENT.test(label), label).toBe(false);
   });
 
   it("reads a not-verified account as the verification step, even when the message mentions the password", () => {

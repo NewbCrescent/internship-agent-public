@@ -65,6 +65,7 @@
     // account), or New Password / Verify New Password with a "Submit" click filter over resetPasswordSubmitButton; a
     // matching password that meets the create step's rule replaces the account's password, drops the token, and shows
     // "Your password has been reset.".
+    // &reset=notice (Track 101; the wording and end state are captured from five real hosts' workday-account evidence, 2026-11-29: the Forgot Password form still on screen with the email typed and Workday's neutral sentence read as an alert; the alert markup is modelled): the Forgot Password submit counts and gives the account a reset token as above, but shows "You will receive an email with instructions to reset your password if an account exists for this email address." in a role="alert" paragraph instead of the sent notice.
     // &reset=silent (Track 75; the end state is captured from three real hosts' workday-account evidence, 2026-11-27: the Forgot Password form still on screen with the email typed, no message, no error, and no email; the cause is not known, so the drop is modelled): the Forgot Password submit is dropped with no message, no token and no request count; localStorage "fixture-workday-ignored-resets" counts the drops.
     // ?dwell=1 (like Workday's sign-in widget, candidate-experience-apply-flow 2026.47.19, read 2026-11-24): an account submit (Create Account, Sign In, and since Track 76 the Forgot Password and resend-form submits; the dwell on these two is modelled) clicked under 500 ms after its submit button mounted is dropped with no message; window.fixtureAccount counts the drops (ignoredSubmits) and records each submit's delay from its button's mount (submitDelays, ms); localStorage keeps them across reloads ("fixture-workday-early-submits" counts drops, "fixture-workday-submit-delays" lists { action, ms }).
     // Save and Continue validation draws Workday-style errors: an errorMessage alert inside each
@@ -537,6 +538,10 @@
         writeAccounts(accounts);
       }
       bump("fixture-workday-resets");
+      if (params.get("reset") === "notice") {
+        document.getElementById("account-errors").innerHTML = '<p role="alert">You will receive an email with instructions to reset your password if an account exists for this email address.</p>';
+        return;
+      }
       document.getElementById("account-notice").innerHTML = "<p>If an account exists for this email address, we sent you a link to reset your password.</p>";
     }
 

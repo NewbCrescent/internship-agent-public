@@ -415,6 +415,8 @@ export async function ensureWorkdayAccount(
    * no mailbox, the auto-submit path, or a reset already made in this call); a reset made in the last 24 hours holds
    * as wrong-password with the account marked refused, released when due. A request
    * Workday shows no answer to ("no-answer") still reads the mailbox and, with no email, holds with a reason that says so.
+   * A request Workday answers (including its neutral "…if an account exists for this email address" notice) that brings
+   * no email holds the same way as the 24-hour wait: wrong-password, account refused, released when due.
    */
   const resetFlow = async (fallback: () => Promise<"signed-in" | "created">): Promise<"signed-in" | "created"> => {
     const request = page.requestPasswordReset?.bind(page);
@@ -467,7 +469,10 @@ export async function ensureWorkdayAccount(
       if (unanswered) {
         return hold("interrupted", `Workday ${host}: the agent asked Workday for a password-reset email, but Workday showed no answer: its Forgot your password? form stayed on screen with no message, and no email arrived within ${minutes(timeoutMs)}; it asks at most once a day. ${YOURSELF}`);
       }
-      return hold("interrupted", `Workday ${host}: the agent asked Workday for a password-reset email, and none arrived within ${minutes(timeoutMs)}; it asks at most once a day. ${YOURSELF}`);
+      // Workday may answer "…if an account exists for this email address" and send nothing: held as a refused password
+      // waiting for the next day's reset (resetWaitDue), so the gate opens again by itself instead of holding for good.
+      const next = new Date(clickAt.getTime() + RECOVERY_INTERVAL_MS).toISOString().slice(0, 16);
+      return hold("wrong-password", `Workday ${host}: the agent asked Workday for a password-reset email, and none arrived within ${minutes(timeoutMs)}; Workday may have no account for this email at this site. It asks again on the first pass after ${next}Z and does not type the refused password again. ${YOURSELF}`, { account: "refused" });
     }
     if (result.kind === "ambiguous") {
       return hold("interrupted", `Workday ${host}: several password-reset links arrived; the agent opened none. ${YOURSELF}`);

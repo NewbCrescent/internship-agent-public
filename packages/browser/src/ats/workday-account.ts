@@ -541,7 +541,11 @@ export const WORKDAY_RECOVERY_PATTERNS = {
   RESEND: /^(?:re-?send|send)(?: (?:the|your|a|an|new|account))* (?:verification|activation)(?: e-?mail| link)?$/i,
   FORGOT: /^forgot (?:your )?password\??$/i,
   SUBMIT: /^(?:submit|send|send e-?mail|send (?:reset )?link|reset(?: password)?|change password|update password|save|continue)$/i,
-  SENT: /\b(?:sent|resent|check your (?:e-?mail|inbox))\b/i,
+  /**
+   * Also Workday's neutral reset notice, "You will receive an email with instructions to reset your password if an
+   * account exists for this email address." (an alert on five real hosts, 2026-11-29; each email arrived within 13 s).
+   */
+  SENT: /\b(?:sent|resent|check your (?:e-?mail|inbox)|you will receive an e-?mail|if an account exists for this e-?mail(?: address)?)\b/i,
   /** "Failed to initiate password reset, please contact administrator" (public sources, 2025-11-06). */
   REFUSED: /failed to initiate password reset|contact (?:your |the )?administrator|too many (?:password )?reset/i,
   /** Past tense only, so a "Reset Password" heading or button never matches. */
