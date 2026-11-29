@@ -855,6 +855,13 @@ export function createPlaywrightPage(page: Page): BrowserPage {
   const locateField = async (field: BrowserField): Promise<Locator> => {
     const byId = within().locator(idSelector(field.id));
     if ((await byId.count().catch(() => 0)) === 1) return byId;
+    // (Track 104) Oracle draws a loading placeholder in place of a dependent address list while it fills it from a chosen row:
+    // the field's id is back once the placeholder goes (never the placeholder itself, whose aria-label names the field).
+    const placeholder = within().locator(`${ORACLE_GEOGRAPHY_LOADING}[aria-label^="${cssValue(field.label)} "]`);
+    if ((await placeholder.count().catch(() => 0)) > 0) {
+      await placeholder.first().waitFor({ state: "detached", timeout: 15_000 }).catch(() => undefined);
+      if ((await byId.count().catch(() => 0)) === 1) return byId;
+    }
     // A control without an id is recognized by its name.
     const byName = within().locator(`[name="${cssValue(field.id)}"]`);
     if ((await byName.count().catch(() => 0)) === 1) return byName;
@@ -1566,28 +1573,69 @@ function streetLabelOf(label: string): string {
  * about us?" type-ahead whose saved answer matched nothing searches the
  * HEAR_ABOUT_SEARCHES terms and picks by the candidate's rule among what they
  * show (pickListedHearAboutOption), never a referral and never a seeded pick.
+ * (Track 104) Oracle Maps' Address Line 1 (`cx-select-input--auto-suggest`)
+ * is typed and left, never a suggestion picked. An Oracle geography list
+ * (oracleAddressBoxIn) already showing the value's first piece is kept; else
+ * only that piece is typed, the rows are read 700 ms later (Oracle's search
+ * debounce) and waited for while the list shows it is loading (up to 20 s),
+ * the whole value is matched first and the typed piece alone second, and after
+ * a pick the lists Oracle fills from the row are waited out
+ * (settleOracleGeography).
  */
 async function chooseSuggestion(page: Page, input: Locator, field: BrowserField, value: string): Promise<void> {
   await settleOpenMenus(page);
   const shown = value.length > 60 ? `${value.slice(0, 59)}…` : value;
+  await ensureNameShim(page).catch(() => undefined);
+  const box = await input.evaluate(oracleAddressBoxIn).catch(() => "other" as const);
+  const geography = box === "geography";
+  if (box === "maps" && STREET_ADDRESS_LABEL.test(streetLabelOf(field.label))) {
+    // (Track 104) Oracle Maps' Address Line 1 takes the typed saved street as its value; a suggestion would rewrite the line
+    // in Oracle Maps' wording and reset the geography lists, so none is picked. No Escape: on a closed box holding text it clears it.
+    await input.fill(value, { timeout: 10_000 });
+    await input.blur().catch(() => undefined);
+    await page.waitForTimeout(600);
+    if ((await input.inputValue({ timeout: 5_000 }).catch(() => "")) === value) return;
+    throw new FieldUnfillable("the site did not keep the typed address");
+  }
+  if (geography) {
+    // (Track 104) Oracle filled this list from a lower list's row (a ZIP row sets City, County, and State): it is kept, since
+    // choosing it again could clear the lists below it.
+    const current = await input.inputValue({ timeout: 5_000 }).catch(() => "");
+    if (bareListShowsOption(current, value)) return;
+  }
   if (field.kind === "select") await input.click({ timeout: 10_000 });
   let sawSuggestion = false;
+  // (Track 104) An Oracle geography list is searched by its own place name: "95999, Fixtureville" types "95999" and is
+  // matched whole first (the row naming the saved city), else by the typed piece alone (the one row starting with it).
+  const geographyFallback = geography && value.includes(",") ? value.slice(0, value.indexOf(",")).trim() || null : null;
   const search = async (typed: string, wanted: string = value): Promise<{ source: Locator; index: number } | null> => {
     await input.fill("", { timeout: 10_000 });
     await input.pressSequentially(typed, { delay: 40, timeout: 10_000 });
+    // (Track 104) Oracle searches 500 ms after the last key; rows shown before that are the previous ones.
+    if (geography) await page.waitForTimeout(700);
     const sources = await suggestionsFor(page, input);
-    const deadline = Date.now() + 6_000;
+    const started = Date.now();
+    let deadline = started + 6_000;
     let found: { source: Locator; index: number } | null = null;
     while (!found && Date.now() < deadline) {
       for (const source of sources) {
         const texts = (await source.allInnerTexts().catch(() => [] as string[])).map((text) => text.replace(/\s+/g, " ").trim());
         if (!texts.some(Boolean)) continue;
         sawSuggestion = true;
-        const match = matchSuggestion(wanted, texts);
+        const match = matchSuggestion(wanted, texts)
+          ?? (geographyFallback !== null && wanted === value ? matchSuggestion(geographyFallback, texts) : null);
         if (match !== null) {
           found = { source, index: texts.indexOf(match) };
           break;
         }
+      }
+      if (!found && geography) {
+        // (Track 104) A geography list still loading its rows is waited for, up to 20 s in all.
+        const loading = await input.evaluate((element) => {
+          const list = document.getElementById(element.getAttribute("aria-controls") ?? "");
+          return Boolean(list && (list.getAttribute("aria-busy") === "true" || list.querySelector(".cx-select__list-item--loading")));
+        }).catch(() => false);
+        if (loading) deadline = Math.min(started + 20_000, Math.max(deadline, Date.now() + 1_000));
       }
       if (!found) await page.waitForTimeout(250);
     }
@@ -1608,14 +1656,20 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     }
     return [];
   };
-  const candidates: string[] = [value];
-  const hyphenated = value.replace(/,\s*/g, " - ");
-  if (hyphenated !== value) candidates.push(hyphenated);
-  for (const term of promptSearchTerms(value)) {
-    if (!candidates.includes(term)) candidates.push(term);
+  const candidates: string[] = [];
+  if (geographyFallback !== null) {
+    // (Track 104) Only the first piece is typed into an Oracle geography list; the whole value is still what is matched.
+    candidates.push(geographyFallback);
+  } else {
+    candidates.push(value);
+    const hyphenated = value.replace(/,\s*/g, " - ");
+    if (hyphenated !== value) candidates.push(hyphenated);
+    for (const term of promptSearchTerms(value)) {
+      if (!candidates.includes(term)) candidates.push(term);
+    }
+    const city = value.includes(",") ? value.slice(0, value.indexOf(",")).trim() : "";
+    if (city && !candidates.includes(city)) candidates.push(city);
   }
-  const city = value.includes(",") ? value.slice(0, value.indexOf(",")).trim() : "";
-  if (city && !candidates.includes(city)) candidates.push(city);
   let picked: { source: Locator; index: number } | null = null;
   for (const term of candidates) {
     picked = await search(term);
@@ -1655,7 +1709,11 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
       if (single) return (single.textContent ?? "").trim() !== "";
       return (element as HTMLInputElement).value.trim() !== "";
     }).catch(() => false);
-    if (kept) return;
+    if (kept) {
+      // (Track 104) Oracle now fills the lists above this one from the chosen row.
+      if (geography) await settleOracleGeography(page);
+      return;
+    }
     await page.waitForTimeout(200);
   }
   throw new FieldUnfillable("the site did not keep the suggestion");
@@ -1730,6 +1788,27 @@ async function clickBareList(page: Page, target: Locator, timeoutMs: number): Pr
 
 /** (Track 103) At most this many options of a bare ARIA list are kept: Oracle's lists fetch at most 500 rows. */
 const ARIA_LIST_READ_CAP = 500;
+
+/** (Track 104) Oracle CE's loading placeholder: drawn in place of a dependent address list's input while Oracle fills that list from a row chosen in a lower list (public CE bundle 2607.26, cx-select `isPreValueLoading`). */
+const ORACLE_GEOGRAPHY_LOADING = '.cx-select--loading[role="progressbar"]';
+
+/**
+ * (Track 104) After a row of an Oracle geography list is chosen, Oracle sets the lists above it from the row (a ZIP row sets
+ * City, County, and State) and draws a loading placeholder in place of each of their inputs until it has looked them up.
+ * Waits up to 1 s for a placeholder to appear, then up to 15 s until none is shown. Never throws.
+ */
+async function settleOracleGeography(page: Page): Promise<void> {
+  const loading = page.locator(ORACLE_GEOGRAPHY_LOADING);
+  await loading.first().waitFor({ state: "attached", timeout: 1_000 }).catch(() => undefined);
+  await loading.first().waitFor({ state: "detached", timeout: 15_000 }).catch(() => undefined);
+}
+
+/** (Track 104) "geography": an Oracle CE dependent address list (a cx-select-input named postalCode, city, region1–3, or addlAddressAttribute1–5, captured 2026-11-27/29); "maps": Oracle Maps' Address Line 1 address search (cx-select-input--auto-suggest); otherwise "other". Runs in the page. */
+function oracleAddressBoxIn(element: Element): "geography" | "maps" | "other" {
+  if (!(element instanceof HTMLInputElement) || !element.classList.contains("cx-select-input")) return "other";
+  if (element.classList.contains("cx-select-input--auto-suggest")) return "maps";
+  return /^(?:postalCode|city|region[1-3]|addlAddressAttribute[1-5])$/.test(element.name) ? "geography" : "other";
+}
 
 /**
  * Opens a bare ARIA list (Eightfold's Octuple Select) with clickBareList,
@@ -1814,6 +1893,8 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
   // React-select keeps its own path; only a bare ARIA list gets clickBareList and the typing fallback.
   const bare = await control.evaluate((element) => element instanceof HTMLInputElement
     && element.getAttribute("role") === "combobox" && !element.closest('[class*="select__control"]')).catch(() => false);
+  await ensureNameShim(page).catch(() => undefined);
+  const geography = (await control.evaluate(oracleAddressBoxIn).catch(() => "other")) === "geography";
   if (bare) {
     // (Track 103) A bare list already showing the option (or an Oracle geography row's first piece) is not chosen again:
     // Oracle may clear its dependent lists when a parent is set again. A bare dialing code is still chosen explicitly.
@@ -1893,7 +1974,11 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
     }
     // A bare list shows the option, its "…"-clipped prefix, only its dialing code ("+1" for "United States (+1)" or
     // Oracle's "+1 (United States)"), or only its first comma piece (Oracle's geography lists, Track 103).
-    if (value && bareListShowsOption(value, option)) return;
+    if (value && bareListShowsOption(value, option)) {
+      // (Track 104) Oracle now fills the lists above this one from the chosen row.
+      if (geography) await settleOracleGeography(page);
+      return;
+    }
     await page.waitForTimeout(200);
   }
   if (bare) {

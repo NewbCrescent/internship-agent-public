@@ -353,12 +353,18 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     if (field.widget === "autocomplete") {
       // A Country type-ahead searches by the country's name: a "US" / "USA" profile value types "United States".
       // (Track 103) A City list whose rows read "<City>, <County>, <ST>" (Oracle's 500-row geography list, searched by the
-      // typed text) is typed with the profile state, so the one row naming both is picked; any other City type-ahead types the city alone.
+      // typed text) is matched with the profile state, so the one row naming both is picked (the executor types only the city);
+      // any other City type-ahead types the city alone.
       const region = inputs.profile.addressRegion?.trim();
       const geographyCity = contact.key === "addressCity" && field.kind === "select" && Boolean(region)
         && Boolean(field.options?.some((option) => option.split(",").length >= 3));
+      // (Track 104) A ZIP list whose rows read "<ZIP>, <City>, <County>, <ST>" (Oracle's geography list; some tenants list several
+      // places for one ZIP) is matched with the profile city, so the row naming the saved city is picked (the executor types only the ZIP).
+      const city = inputs.profile.addressCity?.trim();
+      const geographyZip = contact.key === "addressPostalCode" && field.kind === "select" && Boolean(city)
+        && Boolean(field.options?.some((option) => option.split(",").length >= 3));
       const typed = contact.key === "addressCountry" && US_COUNTRY_KEYS.has(countryKey(contact.value)) ? "United States"
-        : geographyCity ? `${contact.value}, ${region}` : typeAheadText(contact, field.options);
+        : geographyCity ? `${contact.value}, ${region}` : geographyZip ? `${contact.value}, ${city}` : typeAheadText(contact, field.options);
       return suggest(field, typed, { kind: "profile", field: contact.key });
     }
     if (TEXT_KINDS.has(field.kind) || contactArea) return fill(field, contact.value, { kind: "profile", field: contact.key }, "Contact details from your profile.");

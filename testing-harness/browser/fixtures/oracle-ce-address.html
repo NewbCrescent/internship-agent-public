@@ -13,7 +13,7 @@
 <body>
   <!--
     A fictional Oracle Cloud HCM Candidate Experience one-page application section ("Fixture Robotics",
-    served at .../job/<id>/apply/section/1) for Track 103: its phone row and its address block.
+    served at .../job/<id>/apply/section/1) for Tracks 103 and 104: its phone row and its address block.
     Every value is fictional.
     The phone row's markup is CAPTURED from the 2026-11-29 stop captures (Carnival run <run id>, Stantec run
     <run id>): its ids, classes, and aria attributes, no values. The grid popup is DERIVED from Oracle's public
@@ -21,16 +21,30 @@
     #<id>-listbox > div[role=row] > div[role=gridcell]#<id>-listitem-<n> > div.cx-select__list-item-container >
     span.cx-select__list-item--content, and a .cx-select__list-item--no-results item when empty); the listbox
     popup (ul[role=listbox] > li[role=option]) is MODELLED on the older release whose options were read on INL and
-    Stantec. The geography lists' behaviour is MODELLED from the bundle (a 500-row limit, a server-side search by
-    the typed text, the box showing a row's first piece once chosen) and the 2026-11-28/29 pause records.
+    Stantec.
+    Track 104: the address block's markup is CAPTURED from the 2026-11-27/29 stop captures (<run id> ZIP Code, <run id>
+    County, <run id> City; <run id>, <run id>, and <run id> Address Line 1): ids, names, classes, aria attributes, the
+    toggle button, and the block's hint, no values. The dependent-list behaviour is DERIVED from Oracle's public CE bundle
+    2607.26 (geo-hierarchy-search-form-element-v2, geo-hierarchy-oracle-maps-element, cx-select); its timings are MODELLED.
+    The geography lists are State > County > City > ZIP: opening one shows its first 500 rows that agree with the chosen
+    parents; typing searches 500 ms after the last key, only while the box has the focus, shows the list loading
+    (role="status", aria-busy, .cx-select__list-item--loading) for __SEARCHMS__ ms, then up to 500 rows whose own place
+    starts with the typed text; choosing a row clears every child list and draws Oracle's loading placeholder
+    (div.cx-select--loading[role=progressbar], aria-label "<Label> Loading...") in place of each parent list whose box
+    differs, for __CASCADEMS__ ms, then puts the input back showing the row's place (recorded in localStorage
+    "fixture-oracle-address-cascade"); choosing the row already chosen changes nothing; Escape on a closed list holding a
+    value clears it and its children; blur reverts typed text to the chosen place. Address Line 1 is Oracle Maps' address
+    search (cx-select-input--auto-suggest): the typed text is its value, two suggestions that are not the typed street alone
+    are shown 500 ms after the last key while focused, a click opens nothing, Escape on a closed box clears it, blur keeps it.
     Placeholders: __POPUP__ "grid" | "listbox" (the release drawn); __KEEP__ "1" | "0" (0: the Country code box
     starts empty, a click on its option does nothing, and its list closes only on Escape, never on blur);
-    __SHAREDZIP__ "0" | "1" (1: a second place shares the ZIP); __SESSION_EMAIL__ as in oracle-ce-section.html.
+    __SHAREDZIP__ "0" | "1" | "2" (1: "Otherplace" shares the ZIP; 2: a second row names Fixtureville in another county);
+    __SEARCHMS__ and __CASCADEMS__ (ms; 300 and 1200 by default); __SESSION_EMAIL__ as in oracle-ce-section.html.
     The phone picker's box starts with "+1" (Oracle's local-country default) and shows only "+<code>" once an
     option "+<code> (<territory>)" is chosen; its reset button is drawn only while the box holds a value.
     Every choice is recorded, with the option's full text, in localStorage "fixture-oracle-address".
   -->
-  <div id="fixture" data-popup="__POPUP__" data-keep="__KEEP__" data-shared-zip="__SHAREDZIP__" data-session-email="__SESSION_EMAIL__"></div>
+  <div id="fixture" data-popup="__POPUP__" data-keep="__KEEP__" data-shared-zip="__SHAREDZIP__" data-search-ms="__SEARCHMS__" data-cascade-ms="__CASCADEMS__" data-session-email="__SESSION_EMAIL__"></div>
   <main class="app-main">
     <form novalidate class="apply-flow" id="section-form" data-pagination="single">
       <h1 class="apply-flow-header">Job application form</h1>
@@ -78,41 +92,89 @@
       </div>
       <div class="apply-flow-block" id="address-host">
         <h2 class="apply-flow-block__title">Address</h2>
+        <p class="apply-flow-block__hint">This block contains dependent drop-down lists. Note that if you change a value for one of the fields, a value for another one in the block may automatically change.</p>
         <div class="apply-flow-block__form-list">
           <div class="input-row">
             <label class="input-row__label input-row__label--required" for="country-1">Country</label>
             <div class="cx-select-container" data-list="country-1">
-              <input class="cx-select-input" id="country-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="country-1-listbox" aria-expanded="false" aria-required="true">
+              <input class="cx-select-input" id="country-1" name="country" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="country-1-listbox" aria-expanded="false" aria-required="true">
             </div>
           </div>
-          <div class="input-row">
-            <label class="input-row__label input-row__label--required" for="addressLine1-1">Address Line 1</label>
-            <div class="cx-select-container" data-list="addressLine1-1">
-              <input class="cx-select-input" id="addressLine1-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="addressLine1-1-listbox" aria-expanded="false" aria-required="true">
+          <div class="input-row input-row--has-picker geo-hierarchy-form-element">
+            <label class="input-row__label cx-select__label input-row__label--required" for="addressLine1-1"><span class="input-row__label-text">Address Line 1</span></label>
+            <div class="input-row__control-container reset-z-index">
+              <div class="cx-select-container">
+                <div class="input-field-container">
+                  <div class="input-field-container__left">
+                    <input name="addressLine1" id="addressLine1-1" type="text" role="combobox" aria-describedby="oracle-maps-search-hint addressLine1-1-error" aria-haspopup="__POPUP__" aria-controls="addressLine1-1-listbox" aria-expanded="false" aria-required="true" class="cx-select-input cx-select-input--auto-suggest">
+                  </div>
+                </div>
+              </div>
+              <p class="geo-hierarchy-form-element__hint" id="oracle-maps-search-hint">Enter your street name and other address details to see suggestions</p>
             </div>
           </div>
-          <div class="input-row">
-            <label class="input-row__label input-row__label--required" for="postalCode-1">ZIP Code</label>
-            <div class="cx-select-container" data-list="postalCode-1">
-              <input class="cx-select-input" id="postalCode-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="postalCode-1-listbox" aria-expanded="false" aria-required="true">
+          <div class="input-row input-row--text">
+            <label class="input-row__label" for="addressLine2-1">Address Line 2</label>
+            <input class="input-row__control" id="addressLine2-1" name="addressLine2" type="text">
+          </div>
+          <div class="input-row input-row--has-picker geo-hierarchy-form-element">
+            <label class="input-row__label cx-select__label input-row__label--required" for="postalCode-1"><span class="input-row__label-text">ZIP Code</span></label>
+            <div class="input-row__control-container reset-z-index">
+              <div class="cx-select-container">
+                <div class="input-field-container">
+                  <div class="input-field-container__left">
+                    <input autocomplete="none" name="postalCode" id="postalCode-1" type="text" role="combobox" aria-describedby="postalCode-1-error" aria-haspopup="__POPUP__" aria-controls="postalCode-1-listbox" aria-expanded="false" aria-required="true" class="cx-select-input">
+                  </div>
+                  <div class="input-field-container__right">
+                    <button type="button" id="postalCode-1-toggle-button" tabindex="-1" aria-label="Open the drop-down list for ZIP Code." title="Open the drop-down list for ZIP Code." aria-expanded="false" aria-controls="postalCode-1-listbox" class="icon-dropdown-arrow"></button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="input-row">
-            <label class="input-row__label input-row__label--required" for="city-1">City</label>
-            <div class="cx-select-container" data-list="city-1">
-              <input class="cx-select-input" id="city-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="city-1-listbox" aria-expanded="false" aria-required="true">
+          <div class="input-row input-row--has-picker geo-hierarchy-form-element">
+            <label class="input-row__label cx-select__label input-row__label--required" for="city-1"><span class="input-row__label-text">City</span></label>
+            <div class="input-row__control-container reset-z-index">
+              <div class="cx-select-container">
+                <div class="input-field-container">
+                  <div class="input-field-container__left">
+                    <input autocomplete="none" name="city" id="city-1" type="text" role="combobox" aria-describedby="city-1-error" aria-haspopup="__POPUP__" aria-controls="city-1-listbox" aria-expanded="false" aria-required="true" class="cx-select-input">
+                  </div>
+                  <div class="input-field-container__right">
+                    <button type="button" id="city-1-toggle-button" tabindex="-1" aria-label="Open the drop-down list for City." title="Open the drop-down list for City." aria-expanded="false" aria-controls="city-1-listbox" class="icon-dropdown-arrow"></button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="input-row">
-            <label class="input-row__label input-row__label--required" for="region1-1">County</label>
-            <div class="cx-select-container" data-list="region1-1">
-              <input class="cx-select-input" id="region1-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="region1-1-listbox" aria-expanded="false" aria-required="true">
+          <div class="input-row input-row--has-picker geo-hierarchy-form-element">
+            <label class="input-row__label cx-select__label input-row__label--required" for="region2-1"><span class="input-row__label-text">State</span></label>
+            <div class="input-row__control-container reset-z-index">
+              <div class="cx-select-container">
+                <div class="input-field-container">
+                  <div class="input-field-container__left">
+                    <input autocomplete="none" name="region2" id="region2-1" type="text" role="combobox" aria-describedby="region2-1-error" aria-haspopup="__POPUP__" aria-controls="region2-1-listbox" aria-expanded="false" aria-required="true" class="cx-select-input">
+                  </div>
+                  <div class="input-field-container__right">
+                    <button type="button" id="region2-1-toggle-button" tabindex="-1" aria-label="Open the drop-down list for State." title="Open the drop-down list for State." aria-expanded="false" aria-controls="region2-1-listbox" class="icon-dropdown-arrow"></button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-          <div class="input-row">
-            <label class="input-row__label input-row__label--required" for="region2-1">State</label>
-            <div class="cx-select-container" data-list="region2-1">
-              <input class="cx-select-input" id="region2-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="region2-1-listbox" aria-expanded="false" aria-required="true">
+          <div class="input-row input-row--has-picker geo-hierarchy-form-element">
+            <label class="input-row__label cx-select__label input-row__label--required" for="region1-1"><span class="input-row__label-text">County</span></label>
+            <div class="input-row__control-container reset-z-index">
+              <div class="cx-select-container">
+                <div class="input-field-container">
+                  <div class="input-field-container__left">
+                    <input autocomplete="none" name="region1" id="region1-1" type="text" role="combobox" aria-describedby="region1-1-error" aria-haspopup="__POPUP__" aria-controls="region1-1-listbox" aria-expanded="false" aria-required="true" class="cx-select-input">
+                  </div>
+                  <div class="input-field-container__right">
+                    <button type="button" id="region1-1-toggle-button" tabindex="-1" aria-label="Open the drop-down list for County." title="Open the drop-down list for County." aria-expanded="false" aria-controls="region1-1-listbox" class="icon-dropdown-arrow"></button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -136,11 +198,17 @@
       const fixture = document.getElementById("fixture");
       const grid = fixture.dataset.popup === "grid";
       const keep = fixture.dataset.keep !== "0";
-      const sharedZip = fixture.dataset.sharedZip === "1";
+      const sharedZip = fixture.dataset.sharedZip;
+      const number = (text, fallback) => (/^\d+$/.test(text || "") ? Number(text) : fallback);
+      const searchMs = number(fixture.dataset.searchMs, 300);
+      const cascadeMs = number(fixture.dataset.cascadeMs, 1200);
       const state = JSON.parse(localStorage.getItem("fixture-oracle") || "{}");
       const choices = {};
+      const cascade = {};
       const saveChoices = () => localStorage.setItem("fixture-oracle-address", JSON.stringify(choices));
+      const saveCascade = () => localStorage.setItem("fixture-oracle-address-cascade", JSON.stringify(cascade));
       saveChoices();
+      saveCascade();
       const section = { imported: 0 };
       localStorage.setItem("fixture-oracle-section", JSON.stringify(section));
       const email = state.email || fixture.dataset.sessionEmail;
@@ -155,7 +223,8 @@
       }
       cityRows.push("Fixtureville, Example, CA", "Fixtureville, Other, MO", "Fixtureville Heights, Example, CA");
       zipRows.push("95999, Fixtureville, Example, CA");
-      if (sharedZip) zipRows.push("95999, Otherplace, Example, CA");
+      if (sharedZip === "1") zipRows.push("95999, Otherplace, Example, CA");
+      if (sharedZip === "2") zipRows.push("95999, Fixtureville, Other, CA");
       const byText = (a, b) => a.localeCompare(b, "en-US");
       cityRows.sort(byText);
       zipRows.sort(byText);
@@ -164,14 +233,8 @@
       countyRows.push("Example, CA", "Example, MO");
       countyRows.sort(byText);
 
-      /**
-       * One cx-select list: its popup drawn after the box (grid or listbox release), opened on click or focus.
-       * `local` lists show every option and filter by "contains" as you type; `server` lists show the first 500
-       * rows and, about 300 ms after the typing stops, up to 500 rows starting with the typed text.
-       */
-      const cxSelect = (id, { rows, server = false, shownOf = (row) => row, closeOnBlur = true, takesClick = true }) => {
-        const input = document.getElementById(id);
-        const host = input.closest(".cx-select-container");
+      /** A cx-select popup drawn after the box (grid or listbox release) and its row renderer. */
+      const popupFor = (id, host) => {
         let popup;
         let list;
         if (grid) {
@@ -193,6 +256,8 @@
         popup.hidden = true;
         host.append(popup);
         const render = (shown) => {
+          list.setAttribute("role", grid ? "grid" : "listbox");
+          list.setAttribute("aria-busy", "false");
           list.replaceChildren();
           if (shown.length === 0) {
             const empty = document.createElement(grid ? "div" : "li");
@@ -232,33 +297,45 @@
             }
           });
         };
-        const first = () => rows.slice(0, 500);
+        // The bundle's loading state while a typed search runs: role="status", aria-busy, loading items, no rows.
+        const busy = () => {
+          list.setAttribute("role", "status");
+          list.setAttribute("aria-busy", "true");
+          const loading = document.createElement(grid ? "div" : "li");
+          loading.className = "cx-select__list-item--loading";
+          loading.append(document.createElement("span"));
+          list.replaceChildren(loading);
+        };
+        // A press on the list keeps the focus in the box, so its click lands.
+        popup.addEventListener("mousedown", (event) => event.preventDefault());
+        return { popup, list, render, busy };
+      };
+
+      /**
+       * One local cx-select list (the phone picker and Country): every option shown, filtered by "contains" as you type,
+       * opened on click or focus.
+       */
+      const cxSelect = (id, { rows, shownOf = (row) => row, closeOnBlur = true, takesClick = true }) => {
+        const input = document.getElementById(id);
+        const { popup, render } = popupFor(id, input.closest(".cx-select-container"));
         const open = () => {
           if (!popup.hidden) return;
-          render(first());
+          render(rows);
           popup.hidden = false;
           input.setAttribute("aria-expanded", "true");
         };
         const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
-        let timer = null;
         input.addEventListener("click", open);
         input.addEventListener("focus", open);
         input.addEventListener("input", () => {
           const typed = input.value.trim().toLowerCase();
           popup.hidden = false;
           input.setAttribute("aria-expanded", "true");
-          if (server) {
-            clearTimeout(timer);
-            timer = setTimeout(() => render(typed === "" ? first() : rows.filter((row) => row.toLowerCase().startsWith(typed)).slice(0, 500)), 300);
-          } else {
-            render(typed === "" ? rows : rows.filter((row) => row.toLowerCase().includes(typed)));
-          }
+          render(typed === "" ? rows : rows.filter((row) => row.toLowerCase().includes(typed)));
           syncReset();
         });
         input.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
         if (closeOnBlur) input.addEventListener("blur", () => setTimeout(close, 100));
-        // A press on the list keeps the focus in the box, so its click lands.
-        popup.addEventListener("mousedown", (event) => event.preventDefault());
         popup.addEventListener("click", (event) => {
           const item = event.target.closest('[role="gridcell"], [role="option"]');
           if (!item || !takesClick) return;
@@ -287,12 +364,170 @@
       if (keep) code.value = "+1";
       syncReset();
       cxSelect("country-1", { rows: ["United States", "Canada"] }).value = "United States";
-      cxSelect("addressLine1-1", { rows: [] });
-      const firstPiece = (row) => row.split(",")[0].trim();
-      cxSelect("postalCode-1", { rows: zipRows, server: true, shownOf: firstPiece });
-      cxSelect("city-1", { rows: cityRows, server: true, shownOf: firstPiece });
-      cxSelect("region1-1", { rows: countyRows, shownOf: firstPiece });
-      cxSelect("region2-1", { rows: ["AL", "CA", "MO", "NY", "TX"] });
+
+      /*
+       * The dependent geography lists (geo-hierarchy-search-form-element-v2): State > County > City > ZIP. A row's pieces
+       * name its own place first, then its parents' places. Choosing a row clears every child list and sets every parent
+       * list whose box differs, each drawn as Oracle's loading placeholder for cascadeMs first.
+       */
+      const pieces = (row) => row.split(",").map((piece) => piece.trim());
+      const geo = [
+        { id: "region2-1", label: "State", rows: ["AL", "CA", "MO", "NY", "TX"] },
+        { id: "region1-1", label: "County", rows: countyRows },
+        { id: "city-1", label: "City", rows: cityRows },
+        { id: "postalCode-1", label: "ZIP Code", rows: zipRows }
+      ];
+      geo.forEach((list, level) => {
+        list.level = level;
+        list.input = document.getElementById(list.id);
+        list.chosenRow = null;
+        list.value = "";
+      });
+      // A row's parent pieces in order nearest first: a ZIP row's City, County, State.
+      const parentsOf = (list) => geo.slice(0, list.level).reverse();
+      const childrenOf = (list) => geo.slice(list.level + 1);
+      const parentsMatch = (list, row) => {
+        const own = pieces(row);
+        return parentsOf(list).every((parent, index) => !parent.value || own[index + 1] === parent.value);
+      };
+      const clearList = (list) => {
+        list.input.value = "";
+        list.chosenRow = null;
+        list.value = "";
+        delete choices[list.id];
+        delete cascade[list.id];
+      };
+      const setFromRow = (list, piece) => {
+        list.value = piece;
+        list.chosenRow = null;
+        cascade[list.id] = piece;
+        if (!list.input.isConnected) return; // already behind a placeholder: restored with the new value
+        const placeholder = document.createElement("div");
+        placeholder.setAttribute("role", "progressbar");
+        placeholder.className = "skeleton cx-select--loading";
+        placeholder.tabIndex = 0;
+        placeholder.setAttribute("aria-busy", "true");
+        placeholder.setAttribute("aria-label", `${list.label} Loading...`);
+        list.input.replaceWith(placeholder);
+        setTimeout(() => {
+          list.input.value = list.value;
+          placeholder.replaceWith(list.input);
+          saveCascade();
+        }, cascadeMs);
+      };
+      for (const list of geo) {
+        const { input } = list;
+        const host = input.closest(".cx-select-container");
+        const { popup, render, busy } = popupFor(list.id, host);
+        const first = () => list.rows.filter((row) => parentsMatch(list, row)).slice(0, 500);
+        const open = () => {
+          if (!popup.hidden) return;
+          render(first());
+          popup.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+        };
+        const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
+        let timer = null;
+        let search = 0;
+        input.addEventListener("click", open);
+        input.addEventListener("focus", open);
+        host.querySelector(".icon-dropdown-arrow")?.addEventListener("click", () => { input.focus(); open(); });
+        input.addEventListener("input", () => {
+          popup.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+          clearTimeout(timer);
+          search += 1;
+          const mine = search;
+          // The bundle's 500 ms debounce; the search runs only while the box has the focus.
+          timer = setTimeout(() => {
+            if (document.activeElement !== input) return;
+            const typed = input.value.trim().toLowerCase();
+            busy();
+            setTimeout(() => {
+              if (mine !== search) return;
+              render(typed === "" ? first()
+                : list.rows.filter((row) => pieces(row)[0].toLowerCase().startsWith(typed) && parentsMatch(list, row)).slice(0, 500));
+            }, searchMs);
+          }, 500);
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key !== "Escape") return;
+          if (!popup.hidden) { close(); return; }
+          // The bundle: Escape on a closed list holding a chosen value clears it.
+          if (list.value) {
+            clearList(list);
+            for (const child of childrenOf(list)) clearList(child);
+            saveChoices();
+            saveCascade();
+          }
+        });
+        input.addEventListener("blur", () => {
+          // Typed text that was not chosen reverts to the chosen place, or nothing.
+          input.value = list.value;
+          setTimeout(close, 100);
+        });
+        popup.addEventListener("click", (event) => {
+          const item = event.target.closest('[role="gridcell"], [role="option"]');
+          if (!item) return;
+          const text = item.dataset.text;
+          const own = pieces(text);
+          input.value = own[0];
+          close();
+          if (list.chosenRow === text) return; // cx-select ignores re-choosing the option already selected
+          list.chosenRow = text;
+          list.value = own[0];
+          choices[list.id] = text;
+          delete cascade[list.id];
+          for (const child of childrenOf(list)) clearList(child);
+          parentsOf(list).forEach((parent, index) => {
+            const piece = own[index + 1];
+            if (piece && parent.input.value !== piece) setFromRow(parent, piece);
+          });
+          saveChoices();
+          saveCascade();
+        });
+      }
+
+      /*
+       * Oracle Maps' Address Line 1 (geo-hierarchy-oracle-maps-element, cx-select isAutoSuggest): every keystroke makes the
+       * typed text its value; 500 ms after the last key, while focused, two suggestions are shown, neither of them the typed
+       * street alone. A click opens nothing; Escape closes an open list, and on a closed one clears the text; blur keeps it.
+       */
+      {
+        const id = "addressLine1-1";
+        const input = document.getElementById(id);
+        const { popup, render } = popupFor(id, input.closest(".cx-select-container"));
+        const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
+        let timer = null;
+        input.addEventListener("input", () => {
+          choices[id] = input.value;
+          saveChoices();
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            const typed = input.value.trim();
+            if (document.activeElement !== input || typed === "") return;
+            render([`${typed}, Fixtureville, California, 95999`, `${typed}, Otherville, California, 95998`]);
+            popup.hidden = false;
+            input.setAttribute("aria-expanded", "true");
+          }, 500);
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key !== "Escape") return;
+          if (!popup.hidden) { close(); return; }
+          input.value = "";
+          delete choices[id];
+          saveChoices();
+        });
+        input.addEventListener("blur", () => { clearTimeout(timer); setTimeout(close, 100); });
+        popup.addEventListener("click", (event) => {
+          const item = event.target.closest('[role="gridcell"], [role="option"]');
+          if (!item) return;
+          input.value = item.dataset.text.split(",")[0].trim();
+          choices[id] = input.value;
+          saveChoices();
+          close();
+        });
+      }
 
       document.getElementById("submit-application").addEventListener("click", () => {
         state.submitted = (state.submitted || 0) + 1;

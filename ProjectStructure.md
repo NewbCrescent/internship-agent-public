@@ -64,7 +64,7 @@ Workable application forms (`apply.workable.com`, Track 77) are the `workable` k
 
 `testing-harness/browser/fixtures/ashby-hear-about.html` (Track 88, modelled) is Ashby's "How did you hear about us?" type-ahead, driven by `greenhouse-fixture-run.ts`.
 
-`testing-harness/browser/fixtures/oracle-ce-address.html` (Track 103; phone row captured 2026-11-29, popups derived from Oracle's public CE bundle, geography lists modelled) is an Oracle one-page section with the grid and listbox releases of its lists, driven by `oracle-apply-run.ts`.
+`testing-harness/browser/fixtures/oracle-ce-address.html` (Track 103; phone row captured 2026-11-29, popups derived from Oracle's public CE bundle; Track 104: address-block markup captured 2026-11-27/29, dependent-list behaviour derived from the bundle) is an Oracle one-page section with the grid and listbox releases of its lists, driven by `oracle-apply-run.ts`.
 
 `testing-harness/browser/fixtures/cookieyes-posting.html` (Track 102, reduced from a read-only capture of 2026-11-28) is a careers page under CookieYes's opt-out banner and hidden opt-out center that embeds a Greenhouse application, driven by `site-navigation-run.ts`; CookieYes's containers are in every copy of the cookie-consent list (`packages/browser/src/cookie-consent.ts`).
 

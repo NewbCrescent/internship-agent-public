@@ -3104,7 +3104,10 @@ describe("Oracle phone code and geography lists (Track 103, fictional values)", 
     expect(only(plan([typeAhead("city-2", "City", [])]))).toMatchObject({ action: "choose", value: "Fixtureville" });
     expect(only(plan([typeAhead("city-3", "City", ["Otherville", "Someplace"])]))).toMatchObject({ action: "choose", value: "Fixtureville" });
     const zip = typeAhead("postalCode-1", "ZIP Code", fillers((index) => `0${String(index).padStart(4, "0")}, Aaplace${index}, Fillercounty, AL`));
-    expect(only(plan([zip]))).toMatchObject({ action: "choose", value: "95999", basis: { kind: "profile", field: "addressPostalCode" } });
+    // (Track 104) A geography ZIP list is matched with the profile city, so a ZIP several places share takes the saved city's row.
+    expect(only(plan([zip]))).toMatchObject({ action: "choose", value: "95999, Fixtureville", basis: { kind: "profile", field: "addressPostalCode" } });
+    const { addressCity: _city, ...noCity } = profile;
+    expect(only(plan([zip], { profile: noCity }))).toMatchObject({ action: "choose", value: "95999", basis: { kind: "profile", field: "addressPostalCode" } });
   });
 
   it("types a saved county not among the rows read as \"<County>, <ST>\"", () => {
@@ -3117,5 +3120,8 @@ describe("Oracle phone code and geography lists (Track 103, fictional values)", 
     expect(matchSuggestion("Fixtureville, CA", ["Fixtureville Heights, Example, CA", "Fixtureville, Other, MO", "Fixtureville, Example, CA"])).toBe("Fixtureville, Example, CA");
     expect(matchSuggestion("95999", ["95999, Fixtureville, Example, CA"])).toBe("95999, Fixtureville, Example, CA");
     expect(matchSuggestion("95999", ["95999, Fixtureville, Example, CA", "95999, Otherplace, Example, CA"])).toBeNull();
+    // (Track 104) "<ZIP>, <City>": the one row naming the saved city; two naming it are never guessed between.
+    expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Otherplace, Example, CA"])).toBe("95999, Fixtureville, Example, CA");
+    expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Fixtureville, Other, CA"])).toBeNull();
   });
 });

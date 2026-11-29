@@ -37,6 +37,7 @@ failed (the failure threw without Escape or blur), and its options counted as
 Address Line 1 suggestions, so Track 63's "no suggestion at all keeps the
 typed street" rule did not apply; grid-release tenants never paused there.
 Not captured (the run's unfillable-field capture went to Country code).
+Track 104 found the cause; see bugs/open/oracle-address-lists-and-self-identification-lists-still-pause.md.
 
 Fix (Track 103, `packages/browser/src/handshake-executor.ts`):
 `bareListShowsOption` counts a box showing only an option's dialing code at
@@ -61,3 +62,4 @@ Open until a live run passes it.
 
 - The saved phone lacks a country code, so +1 could not be derived. Evidence: the planner takes the code from the profile country; INL <run id> and Stantec <run id> planned the choice of "+1 (United States)" and failed at fill time ("the site did not keep the choice", the box showing "+1" in Stantec's stop capture 2026-11-29T04-37-35-028Z), and Carnival <run id>'s trace shows the typed search listing "+1 (United States)" in a grid the agent did not read.
 - Oracle's phone list shows no options. Evidence: Carnival <run id>'s screencast at the read shows the open list with every code.
+- Address Line 1 paused because the Country code list was left open and its options counted as Address Line 1 suggestions (Track 103's hypothesis). Evidence: in the 2026-11-29 07:13Z pass the Country code no longer paused, yet Address Line 1 paused 'no suggestion matched' on <run id>, <run id>, and <run id>; its captured box is Oracle Maps address search (`cx-select-input--auto-suggest`, `aria-describedby="oracle-maps-search-hint …"`, stop captures 2026-11-29T07-14-15-154Z-f89e1dbe, 2026-11-29T07-57-09-549Z-bc257ee2, 2026-11-29T07-20-24-412Z-9f181c6f), whose suggestions were shown and none matched the saved street.

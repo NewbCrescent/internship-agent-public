@@ -40,6 +40,17 @@
  * does not keep pauses with its list closed, so Address Line 1 still keeps
  * the typed address (18, fails on the old code).
  *
+ * Track 104 (oracle-ce-address.html: the address block's markup captured
+ * 2026-11-27/29, its dependent lists derived from Oracle's public CE bundle
+ * 2607.26, timings modelled): in (15) and (16) the ZIP row picked sets City,
+ * County, and State through Oracle's loading placeholders, and those lists are
+ * read back, never chosen again, while Oracle Maps' Address Line 1 keeps the
+ * typed address though it shows suggestions (each fails on the old code); a
+ * ZIP two places share picks the row naming the saved city (17, fails on the
+ * old code); two rows naming the saved city still pause on the ZIP alone,
+ * and the City row then fills County and State (17b); and a geography search
+ * slower than 6 s is waited for (19, fails on the old code).
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -96,7 +107,11 @@ type Scenario = {
   flow: "new" | "pin" | "identity" | "already" | "stuck" | "captcha-after"; terms: string | null; captcha: boolean; pagination: "single" | "multi";
   route?: string; emailLabel?: string; nextMode?: "form" | "outside"; delay?: number; sessionEmail?: string;
   /** (Track 103) The section served: the base one (oracle-ce-section.html) or the phone-and-address one (oracle-ce-address.html). */
-  section?: "base" | "address"; popup?: "grid" | "listbox"; keep?: boolean; sharedZip?: boolean;
+  section?: "base" | "address"; popup?: "grid" | "listbox"; keep?: boolean;
+  /** (Track 104) 1: a second place shares the ZIP; 2: a second row names the saved city with another county. */
+  sharedZip?: 0 | 1 | 2;
+  /** (Track 104) How long a typed geography search shows it is loading, and how long a parent list's loading placeholder stays (ms). */
+  searchMs?: number; cascadeMs?: number;
 };
 type FixtureState = { email: string; terms: boolean; nextClicks: number; verifyClicks: number; resendClicks: number; codeRequests: number };
 
@@ -181,7 +196,9 @@ async function main(): Promise<void> {
     const sectionDocument = () => scenario.section === "address" ? addressTemplate
       .replaceAll("__POPUP__", scenario.popup ?? "grid")
       .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
-      .replaceAll("__SHAREDZIP__", scenario.sharedZip ? "1" : "0")
+      .replaceAll("__SHAREDZIP__", String(scenario.sharedZip ?? 0))
+      .replaceAll("__SEARCHMS__", String(scenario.searchMs ?? 300))
+      .replaceAll("__CASCADEMS__", String(scenario.cascadeMs ?? 1200))
       .replaceAll("__SESSION_EMAIL__", scenario.sessionEmail ?? "") : sectionTemplate
       .replaceAll("__PAGINATION__", scenario.pagination)
       .replaceAll("__DELAY__", String(scenario.delay ?? 0))
@@ -541,7 +558,10 @@ async function main(): Promise<void> {
         state: read("region2-1"), address: read("addressLine1-1"),
         codeListOpen: (popup !== null && popup.getClientRects().length > 0)
           || document.getElementById("country-codes-dropdownphoneNumber")?.getAttribute("aria-expanded") !== "false",
-        choices: JSON.parse(localStorage.getItem("fixture-oracle-address") || "{}") as Record<string, string>
+        choices: JSON.parse(localStorage.getItem("fixture-oracle-address") || "{}") as Record<string, string>,
+        // (Track 104) The lists Oracle set from a chosen row, and the loading placeholders still drawn.
+        cascade: JSON.parse(localStorage.getItem("fixture-oracle-address-cascade") || "{}") as Record<string, string>,
+        placeholders: document.querySelectorAll(".cx-select--loading").length
       };
     });
     const addressScenario = (popup: "grid" | "listbox", extra: Partial<Scenario> = {}): Scenario => ({
@@ -550,7 +570,9 @@ async function main(): Promise<void> {
     const pauseLine = (pauses: Array<{ label: string; question: string }> | undefined) => (pauses ?? []).map((pause) => `${pause.label}: ${pause.question}`).join(" | ");
     const CODE_LIST = "country-codes-dropdownphoneNumber";
 
-    // (15)–(16) Track 103: the grid and listbox releases: the country code, ZIP, City, County, and State chosen, no pause.
+    // (15)–(16) Track 103: the grid and listbox releases: the country code and the ZIP chosen, no pause. Track 104: the ZIP row
+    // sets City, County, and State (Oracle's dependent lists), which are read back and never chosen again; Address Line 1
+    // (Oracle Maps) keeps the typed address though it shows suggestions.
     for (const popup of ["grid", "listbox"] as const) {
       scenarios += 1;
       const name = `address-${popup}`;
@@ -562,27 +584,47 @@ async function main(): Promise<void> {
       const dom = tab ? await addressValues(tab) : null;
       check(dom?.choices[CODE_LIST] === "+1 (United States)" && dom.code === "+1", `${name}: country code ${JSON.stringify(dom?.choices[CODE_LIST])} shown ${JSON.stringify(dom?.code)}`);
       check(dom?.choices["postalCode-1"] === "95999, Fixtureville, Example, CA" && dom.zip === "95999", `${name}: ZIP ${JSON.stringify(dom?.choices["postalCode-1"])}`);
-      check(dom?.choices["city-1"] === "Fixtureville, Example, CA" && dom.city === "Fixtureville", `${name}: City ${JSON.stringify(dom?.choices["city-1"])}`);
-      check(dom?.choices["region1-1"] === "Example, CA" && dom.county === "Example", `${name}: County ${JSON.stringify(dom?.choices["region1-1"])}`);
-      check(dom?.choices["region2-1"] === "CA" && dom.state === "CA", `${name}: State ${JSON.stringify(dom?.choices["region2-1"])}`);
-      check(dom?.address === ADDRESS, `${name}: Address Line 1 holds ${JSON.stringify(dom?.address)}`);
+      check(dom?.city === "Fixtureville" && dom.cascade["city-1"] === "Fixtureville" && dom.choices["city-1"] === undefined,
+        `${name}: City shown ${JSON.stringify(dom?.city)} cascade ${JSON.stringify(dom?.cascade["city-1"])} chosen ${JSON.stringify(dom?.choices["city-1"])}`);
+      check(dom?.county === "Example" && dom.cascade["region1-1"] === "Example" && dom.choices["region1-1"] === undefined,
+        `${name}: County shown ${JSON.stringify(dom?.county)} cascade ${JSON.stringify(dom?.cascade["region1-1"])} chosen ${JSON.stringify(dom?.choices["region1-1"])}`);
+      check(dom?.state === "CA" && dom.cascade["region2-1"] === "CA" && dom.choices["region2-1"] === undefined,
+        `${name}: State shown ${JSON.stringify(dom?.state)} cascade ${JSON.stringify(dom?.cascade["region2-1"])} chosen ${JSON.stringify(dom?.choices["region2-1"])}`);
+      check(dom?.address === ADDRESS && dom.choices["addressLine1-1"] === ADDRESS, `${name}: Address Line 1 holds ${JSON.stringify(dom?.address)}`);
+      check(dom?.placeholders === 0, `${name}: ${dom?.placeholders} loading placeholders left`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }
 
-    // (17) A ZIP two places share pauses, never guessed; the other lists are still chosen.
+    // (17) Track 104: a ZIP two places share picks the row naming the saved city, never the other; no pause.
     scenarios += 1;
     {
-      const { database, report, error } = await startRun("address-shared-zip", JOB, addressScenario("listbox", { sharedZip: true }), true);
+      const { database, report, error } = await startRun("address-shared-zip", JOB, addressScenario("listbox", { sharedZip: 1 }), true);
       check(error === null, `shared ZIP: stopped: ${error?.message ?? ""}`);
-      const zipPause = report?.run.pauses.find((pause) => pause.label === "ZIP Code");
-      check(zipPause !== undefined && zipPause.question.includes("no suggestion matched"), `shared ZIP: pauses ${pauseLine(report?.run.pauses)}`);
-      check((report?.run.pauses.length ?? 0) === 1, `shared ZIP: other pauses ${pauseLine(report?.run.pauses)}`);
+      check(report?.run.status === "awaiting-approval" && report.run.pauses.length === 0, `shared ZIP: pauses ${pauseLine(report?.run.pauses)}`);
       const tab = tabs.at(-1);
       const dom = tab ? await addressValues(tab) : null;
-      check(dom !== null && dom.choices["postalCode-1"] === undefined, `shared ZIP: a ZIP was chosen: ${JSON.stringify(dom?.choices["postalCode-1"])}`);
-      check(dom?.choices[CODE_LIST] === "+1 (United States)" && dom.choices["city-1"] === "Fixtureville, Example, CA"
-        && dom.choices["region1-1"] === "Example, CA" && dom.choices["region2-1"] === "CA", `shared ZIP: choices ${JSON.stringify(dom?.choices)}`);
+      check(dom?.choices["postalCode-1"] === "95999, Fixtureville, Example, CA" && dom.zip === "95999", `shared ZIP: ZIP ${JSON.stringify(dom?.choices["postalCode-1"])}`);
+      check(dom?.city === "Fixtureville" && dom.county === "Example" && dom.state === "CA", `shared ZIP: boxes ${JSON.stringify([dom?.city, dom?.county, dom?.state])}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (17b) Track 104: two ZIP rows naming the saved city pause on the ZIP, never guessed; the City row then sets County and State.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-shared-zip-city", JOB, addressScenario("grid", { sharedZip: 2 }), true);
+      check(error === null, `shared ZIP and city: stopped: ${error?.message ?? ""}`);
+      const zipPause = report?.run.pauses.find((pause) => pause.label === "ZIP Code");
+      check(zipPause !== undefined && zipPause.question.includes("no suggestion matched"), `shared ZIP and city: pauses ${pauseLine(report?.run.pauses)}`);
+      check((report?.run.pauses.length ?? 0) === 1, `shared ZIP and city: other pauses ${pauseLine(report?.run.pauses)}`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom !== null && dom.choices["postalCode-1"] === undefined, `shared ZIP and city: a ZIP was chosen: ${JSON.stringify(dom?.choices["postalCode-1"])}`);
+      check(dom?.choices["city-1"] === "Fixtureville, Example, CA" && dom.city === "Fixtureville", `shared ZIP and city: City ${JSON.stringify(dom?.choices["city-1"])}`);
+      check(dom?.state === "CA" && dom.cascade["region2-1"] === "CA" && dom.choices["region2-1"] === undefined
+        && dom.county === "Example" && dom.cascade["region1-1"] === "Example" && dom.choices["region1-1"] === undefined,
+        `shared ZIP and city: State and County ${JSON.stringify({ state: dom?.state, county: dom?.county, cascade: dom?.cascade, choices: dom?.choices })}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }
@@ -599,6 +641,19 @@ async function main(): Promise<void> {
       const dom = tab ? await addressValues(tab) : null;
       check(dom !== null && !dom.codeListOpen, "code not kept: the country-code list was left open");
       check(dom?.address === ADDRESS, `code not kept: Address Line 1 holds ${JSON.stringify(dom?.address)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (19) Track 104: a geography search that shows it is loading for 7 s (beyond the old 6 s wait) is waited for.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-slow-search", JOB, addressScenario("grid", { searchMs: 7_000 }), true);
+      check(error === null, `slow search: stopped: ${error?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval" && report.run.pauses.length === 0, `slow search: pauses ${pauseLine(report?.run.pauses)}`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom?.choices["postalCode-1"] === "95999, Fixtureville, Example, CA", `slow search: ZIP ${JSON.stringify(dom?.choices["postalCode-1"])}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }
