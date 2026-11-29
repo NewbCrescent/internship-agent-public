@@ -79,6 +79,7 @@ import {
   resumePdfPath,
   shouldRunHeadless,
   siteWallReason,
+  smartRecruitersOneClickReason,
   startRunTrace,
   steppedWalkEligible,
   submitAndConfirm,
@@ -1043,6 +1044,8 @@ export async function startBrowserRun(
         if (notice) throw new PostingClosed(closedPostingReason(page.url(), notice));
         const signIn = await signInChoicesReasonOn(page);
         if (signIn) throw new AutomaticRunStopped(signIn);
+        const oneClick = smartRecruitersOneClickReason(page.url(), startUrl);
+        if (oneClick) throw new AutomaticRunStopped(oneClick);
         throw new AutomaticRunStopped("No application form was found at " + startUrl + ". It may sit behind an Apply button; start the run yourself from the form's address.");
       }
     }
@@ -1134,7 +1137,8 @@ export async function startBrowserRun(
     if (!reachedApplicationForm(decisions)) {
       const notice = await closedNoticeOn(page);
       const signIn = notice ? null : await signInChoicesReasonOn(page);
-      const reason = notice ? closedPostingReason(page.url(), notice) : signIn ?? noFormReachedReason(page.url());
+      const oneClick = notice || signIn ? null : smartRecruitersOneClickReason(page.url(), startUrl);
+      const reason = notice ? closedPostingReason(page.url(), notice) : signIn ?? oneClick ?? noFormReachedReason(page.url());
       throw automatic ? (notice ? new PostingClosed(reason) : new AutomaticRunStopped(reason)) : new Error(reason);
     }
     const uploadPathFor = await prepareUploads(

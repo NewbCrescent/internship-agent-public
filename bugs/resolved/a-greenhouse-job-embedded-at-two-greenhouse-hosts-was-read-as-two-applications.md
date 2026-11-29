@@ -11,7 +11,7 @@ Fix: `greenhouseEmbedTarget` counts an application once per region, board, and j
 
 Regressions: the two-hosts case in `testing-harness/browser-worker/ats-classification.test.ts` (`pnpm test:browser-worker:fast`) and the two-hosts embed scenario in `testing-harness/browser/site-navigation-run.ts` (`xvfb-run -a pnpm test:browser:site-navigation`), where `followApplyEntry` and the walker reach the job-boards address with one "embed" hop.
 Not verified live: a run on this job after the change.
-Not fixed here: CookieYes's hidden opt-out checkbox is still read as a form field (a follow-up).
+CookieYes's hidden opt-out checkbox: fixed by Track 102 (`cookieyes-banners-were-not-cookie-consent-containers-so-their-hidden-opt-out-box-was-read-as-a-field.md`).
 
 fixture: captured 2026-11-28 (a read-only headless probe of the public posting: the iframe src and frame address; names, board, and ids fictional in the tests)
 

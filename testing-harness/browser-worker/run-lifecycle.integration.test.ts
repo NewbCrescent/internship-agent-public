@@ -3982,6 +3982,30 @@ describe("runs that never reached an application form", () => {
     }
   });
 
+  it("names SmartRecruiters' one-click page, whose fields the agent does not read, on automatic and candidate-started runs (Track 102)", async () => {
+    const url = "https://jobs.smartrecruiters.com/oneclick-ui/company/FixtureRobotics/publication/00000000-0000-4000-8000-000000000001";
+    for (const automatic of [true, false]) {
+      const database = disposableDatabase();
+      const jobId = automatic ? qualifiedExternalJob(database) : approvedExternalJob(database);
+      // Shaped like LLNL's one-click page (captured 2026-11-27): its fields are SmartRecruiters web components, so no field is read.
+      const page = fakePage({
+        url,
+        title: "Robotics Software Intern",
+        controls: [{ tag: "button", label: "Apply With Indeed" }],
+        body: "Robotics Software Intern\nEasy Apply\nChoose an option to autocomplete your application. You can still fill your profile manually.\nor\nApply With Indeed\nPersonal information\nFields marked with * are required.\nExperience\nAdd\nEducation\nAdd\nYour Profiles\nResume *\nMessage to the Hiring Team\nNext\nPrivacy Notice"
+      });
+      const stopped = start(database, jobId, url, page, automatic);
+      await expect(stopped).rejects.toThrow(/^SmartRecruiters' one-click application at jobs\.smartrecruiters\.com draws its fields as SmartRecruiters page components the agent does not read yet, and SmartRecruiters applications are never sent automatically; apply in your own browser at https:\/\/jobs\.smartrecruiters\.com\/oneclick-ui\//);
+      if (automatic) {
+        await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+        await expect(stopped).rejects.not.toBeInstanceOf(PostingClosed);
+      } else await expect(stopped).rejects.not.toBeInstanceOf(AutomaticRunStopped);
+      expect(page.filled.size).toBe(0);
+      expect(getBrowserRuns(jobId, database)).toEqual([]);
+      database.close();
+    }
+  });
+
   it("never applies the several-page stop to a supported adapter's site", async () => {
     const database = disposableDatabase();
     const jobId = qualifiedExternalJob(database);

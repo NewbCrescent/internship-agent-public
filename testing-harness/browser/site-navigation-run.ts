@@ -39,7 +39,11 @@
  * section in a "subscription" container that holds an upload is still read;
  * a careers page whose iframe src is on boards.greenhouse.io while Greenhouse
  * redirects the frame to job-boards.greenhouse.io (Zipline's shape, 2026-11-28,
- * Track 97) is one application, followed and walked to the live frame's address.
+ * Track 97) is one application, followed and walked to the live frame's address;
+ * a careers page under CookieYes's opt-out banner and hidden opt-out center
+ * (captured from zipline.com 2026-11-28, Track 102) reads no field, its banner
+ * is closed (never Do Not Sell), and it is followed and walked to its
+ * Greenhouse embed, while real fields beside the banner are still read.
  * (vi) a closed iCIMS job whose notice
  * sits only in its same-host content frame is read as closed
  * (readClosedPostingNotice and the application page's postingClosedNotice)
@@ -103,6 +107,9 @@ const SCRIPT_EMBED_PAGE = `<!doctype html><html><head><title>Robotics Intern - F
 /** A careers page embedding Greenhouse with an iframe src on boards.greenhouse.io, which Greenhouse redirects to job-boards.greenhouse.io (Zipline's shape, Track 97). */
 const TWO_HOST_EMBED_POSTING = "https://careers.fixturedrones.example/open-roles/7000005?gh_jid=7000005";
 const TWO_HOST_EMBED_APPLICATION = "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005";
+/** A careers page under CookieYes's opt-out banner and hidden opt-out center, embedding Greenhouse (Zipline's CookieYes shape, Track 102). */
+const COOKIEYES_POSTING = "https://careers.fixturedrones.example/open-roles/7000006?gh_jid=7000006";
+const COOKIEYES_APPLICATION = "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000006";
 const TWO_HOST_EMBED_PAGE = `<!doctype html><html><head><title>Drone Software Intern</title></head><body>
   <main><div class="greenhouse-embed"><iframe id="grnhse_iframe" title="Greenhouse Job Application" width="100%" height="900" src="https://boards.greenhouse.io/embed/job_app?for=fixturedrones&amp;token=7000005&amp;b=https%3A%2F%2Fcareers.fixturedrones.example%2Fopen-roles%2F7000005"></iframe></div></main></body></html>`;
 /** A client-side stand-in for Greenhouse's redirect of the legacy embed host (a fulfilled 302 in a cross-origin iframe ends at chrome-error). */
@@ -142,6 +149,7 @@ async function main(): Promise<void> {
       "careers.fixturerobotics.example/jobs/6001/apply": fixture("subscription-application.html"),
       "job-boards.greenhouse.io/embed/job_app": fixture("greenhouse-embed-application.html"),
       "careers.fixturedrones.example/open-roles/7000005": TWO_HOST_EMBED_PAGE,
+      "careers.fixturedrones.example/open-roles/7000006": fixture("cookieyes-posting.html"),
       "boards.greenhouse.io/embed/job_app": LEGACY_EMBED_REDIRECT,
       "jobs.fixturechips.example/careers/job/900001": fixture("eightfold-posting.html"),
       "fixturechips.wd5.myworkdayjobs.com/External/job/US-CA-Santa-Clara/Robotics-Intern_JR1000001": WORKDAY_PAGE,
@@ -348,6 +356,38 @@ async function main(): Promise<void> {
       await twoHostWalked.close();
     }
 
+    // (v) CookieYes (Track 102): its hidden opt-out box is no field, so the Apply/embed polling runs; its banner is
+    // closed, never "Do Not Sell"; the page is followed and walked to its Greenhouse embed; real fields beside it are read.
+    {
+      const tab = await open(COOKIEYES_POSTING);
+      const form = await recognizeCurrentForm(createApplicationPage(tab));
+      const described = form.fields.map((field) => `${field.id}:${field.kind}:${field.label}`).join("|");
+      check(!form.fields.some((field) => field.id === "ckyCCPAOptOut"), `CookieYes's opt-out box was read as a field: ${described}`);
+      check(!form.fields.some((field) => field.kind !== "unknown"), `the CookieYes posting has a field, so followApplyEntry would be skipped: ${described}`);
+      check(await dismissCookieBanner(tab), "the CookieYes banner was not dismissed");
+      const consent = await tab.evaluate(() => (window as unknown as { fixture: { consent: string | null } }).fixture.consent);
+      check(consent === "closed", `the CookieYes banner's choice was ${consent}, not closed`);
+      await tab.close();
+
+      const followed = await open(COOKIEYES_POSTING);
+      const reached = await createPlaywrightPage(followed).followApplyEntry!();
+      check(reached === COOKIEYES_APPLICATION, `CookieYes posting followed to: ${reached}`);
+      await followed.close();
+
+      const walked = await open(COOKIEYES_POSTING);
+      const outcome = await createApplicationPage(walked).advanceToApplicationForm();
+      check(outcome.stop === "form" && outcome.url === COOKIEYES_APPLICATION, `CookieYes posting walk: ${outcome.stop} at ${outcome.url}`);
+      check(JSON.stringify(outcome.hops.map((hop) => hop.kind)) === JSON.stringify(["consent", "embed"]), `CookieYes posting hops: ${JSON.stringify(outcome.hops)}`);
+      await walked.close();
+
+      const withForm = await open(`${COOKIEYES_POSTING}&form=1`);
+      const read = await recognizeCurrentForm(createApplicationPage(withForm));
+      const ids = read.fields.map((field) => field.id);
+      check(ids.includes("first_name") && ids.includes("email") && !ids.includes("ckyCCPAOptOut"),
+        `fields beside the CookieYes banner: ${read.fields.map((field) => `${field.id}:${field.label}`).join("|")}`);
+      await withForm.close();
+    }
+
     // (v) Newsletter and subscribe boxes (Lucid's Subscribe block, Amperity's footer newsletter form; Track 77) are
     // never application fields, so the page's Greenhouse embed is followed; an application section in a container
     // whose class says "subscription" but holds an upload is still read.
@@ -454,7 +494,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":12}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":13}`);
 }
 
 main().catch((error) => {

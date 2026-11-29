@@ -14,14 +14,20 @@ import type { Page } from "playwright-core";
 
 /**
  * Containers of cookie-consent managers (OneTrust, Cookiebot, TrustArc,
- * Usercentrics, Didomi, Cookie Consent, CookieScript, Complianz, CookieYes)
- * and cookie dialogs named as such. Cookie-specific on purpose: never a
- * generic `[id*="consent"]`, which would also match Jobvite's data-consent
- * step and an application's data-retention consent checkbox. The control
- * reader in handshake-executor.ts (collectControlsIn) and the navigation
- * entry reader in site-navigation.ts keep in-page copies of this list.
+ * Usercentrics, Didomi, Cookie Consent, CookieScript, Complianz, CookieYes
+ * (its legacy `#cookie-law-info-bar`, and its current banner
+ * `.cky-consent-container`, opt-out center `.cky-modal`, and revisit button
+ * `.cky-btn-revisit-wrapper`, captured 2026-11-28, Track 102)) and cookie
+ * dialogs named as such. Cookie-specific on purpose: never a generic
+ * `[id*="consent"]`, which would also match Jobvite's data-consent step and
+ * an application's data-retention consent checkbox. The control reader in
+ * handshake-executor.ts (collectControlsIn) and its submit finder
+ * (findSubmitIndex), the navigation entry reader in site-navigation.ts,
+ * stepped-form.ts, announcement-dialog.ts, and standing-dialog.ts keep
+ * in-page copies of this list. A fast test (ats-classification.test.ts)
+ * keeps every in-page copy equal to this list.
  */
-export const COOKIE_CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
+export const COOKIE_CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
 
 /** A visible control inside a cookie-consent container, tagged `data-ia-consent="<index>"`. */
 export type ConsentCandidate = {
@@ -42,7 +48,7 @@ export type ConsentChoice = { index: number; kind: "reject" | "necessary" | "clo
  * roots string is the same list as COOKIE_CONSENT_ROOTS.
  */
 export function collectConsentControlsIn(): ConsentCandidate[] {
-  const ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
+  const ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
   const NECESSARY_GROUP = /necessary|essential|required|strictly|C0001/i;
   for (const tagged of Array.from(document.querySelectorAll("[data-ia-consent]"))) tagged.removeAttribute("data-ia-consent");
   const shown = (element: Element): boolean => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";

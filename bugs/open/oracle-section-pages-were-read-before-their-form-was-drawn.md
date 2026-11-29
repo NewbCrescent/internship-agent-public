@@ -31,7 +31,13 @@ fixture: modelled (markup from the 2026-11-27 stop captures; the draw delay is m
 
 Open until a live run confirms both postings reach their forms.
 
+Track 102 (2026-11-28): Carnival's Oracle job 14495 (<run id>, sites/CX_4001) stopped the same way on 2026-11-25 at 12:14 UTC, 1.2 s after its email step's consent event (no capture: it predates stop evidence).
+The three holds (Carnival, Corvane 11324, Stantec 1009005) predate Track 63's merge (<run id>, 2026-11-27 03:30 UTC) and were never retried after it.
+Under Track 63's code, Corvane's job 11153 on the same host reached its form through the email step on 2026-11-28 and 2026-11-29 (paused on questions), so the three jobs are requeued with Track 63's recheck.
+Still open until a live run on these jobs reaches their forms.
+
 ## Refuted causes
 
 - A closed posting. Evidence: both captures are at /apply/section/1 under the "Job application form" heading; Stantec's lists the application's sections down to SUBMIT.
 - An Apply button that was not followed. Evidence: both captures are already past it at /apply/section/1.
+- Track 102: the three postings were closed. Evidence: Oracle's public recruitingCEJobRequisitionDetails API answered each requisition on 2026-11-28 (Carnival 14495 posted until 2026-12-03; Corvane 11324 and Stantec 1009005 with no end date).

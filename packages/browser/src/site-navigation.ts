@@ -56,7 +56,7 @@ export type NavigationEntryCandidate = ApplyEntryCandidate & {
  */
 export function collectNavigationEntriesIn(root: Element): Array<Omit<NavigationEntryCandidate, "frame">> {
   // Same list as cookie-consent.ts COOKIE_CONSENT_ROOTS; copied because this runs in the page.
-  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
+  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
   for (const tagged of Array.from(root.querySelectorAll("[data-ia-nav-entry]"))) tagged.removeAttribute("data-ia-nav-entry");
   const visibleInput = (element: Element): boolean => {
     if (element.getClientRects().length === 0) return false;
@@ -203,7 +203,7 @@ export type StepButtons = {
  */
 export function readStepButtonsIn(root: Element): StepButtons {
   // Same list as cookie-consent.ts COOKIE_CONSENT_ROOTS; copied because this runs in the page.
-  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
+  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
   const SUBMIT = /\b(?:submit|send|finish|complete|apply)\b/i;
   const EXCLUDED = /\b(?:quick apply|cancel)\b/i;
   const NEXT = /^(?:next|continue|save (?:and|&) continue|next step|proceed)$/i;
@@ -292,6 +292,18 @@ export function signInChoicesNotice(bodyText: string): string[] | null {
     if (!choices.has(provider)) choices.set(provider, match[0]);
   }
   return choices.size >= 2 ? [...choices.values()] : null;
+}
+
+/**
+ * SmartRecruiters' one-click application page (`https://jobs.smartrecruiters.com/oneclick-ui/…`, captured 2026-11-27 on LLNL's
+ * posting): its fields are SmartRecruiters web components (`spl-input`, `spl-phone-field`, `spl-dropzone`…) the agent does not
+ * read, and SmartRecruiters applications are never sent automatically. The stop for such a page with no field, naming the
+ * posting the candidate applies from; null on any other page. Pure (Track 102).
+ */
+export function smartRecruitersOneClickReason(pageUrl: string, postingUrl: string): string | null {
+  const parsed = parsedUrl(pageUrl);
+  if (!parsed || parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "jobs.smartrecruiters.com" || !parsed.pathname.startsWith("/oneclick-ui/")) return null;
+  return `SmartRecruiters' one-click application at jobs.smartrecruiters.com draws its fields as SmartRecruiters page components the agent does not read yet, and SmartRecruiters applications are never sent automatically; apply in your own browser at ${postingUrl}.`;
 }
 const NAME_SHIM = "globalThis.__name = globalThis.__name || ((target) => target);";
 

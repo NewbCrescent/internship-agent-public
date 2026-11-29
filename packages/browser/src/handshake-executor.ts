@@ -2106,7 +2106,7 @@ export function attachedNamesFromText(text: string): string[] {
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
   // Same list as cookie-consent.ts COOKIE_CONSENT_ROOTS; copied because this runs in the page.
-  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
+  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i]';
   const COPY_LINK = /(?:^|[-_])copy[-_]?link(?:$|[-_])|share[-_]?link/i;
   const HONEYPOT = /\b(?:honey ?pot|robots? only|for robots|if you(?:'|’| a)re (?:a )?human|leave (?:this )?(?:field )?(?:blank|empty)|do not (?:fill|enter|type))\b|beecatcher/i;
   const TEXT_LIKE = ["text", "email", "url", "tel", "search", "number"];
@@ -2737,7 +2737,7 @@ function findSubmitIndex(root: Element): number {
     return shown ? all.indexOf(shown) : -1;
   }
   // Track 38: never a cookie banner's control. Same list as cookie-consent.ts COOKIE_CONSENT_ROOTS, plus Osano's window.
-  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i], .osano-cm-window';
+  const CONSENT_ROOTS = '#onetrust-consent-sdk, #onetrust-banner-sdk, #onetrust-pc-sdk, #ot-sdk-cookie-policy, .ot-sdk-container, #CybotCookiebotDialog, #truste-consent-track, #truste-consent-content, #consent_blackbar, #usercentrics-root, #didomi-host, .cc-window, #cookiescript_injected, #cmplz-cookiebanner-container, #cookie-law-info-bar, .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper, #cookie-banner, #cookie-consent, #cookieConsent, [role="dialog"][aria-label*="cookie" i], [role="alertdialog"][aria-label*="cookie" i], [role="region"][aria-label*="cookie" i], .osano-cm-window';
   const CONSENT_MARK = /osano-cm-|onetrust|cookie/i;
   const CONSENT_TEXT = /^(?:accept|accept all|accept all cookies|accept cookies|allow all|allow all cookies|allow cookies|got it)$/i;
   // A step's own controls move between pages; they never submit.

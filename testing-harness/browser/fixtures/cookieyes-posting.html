@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Drone Software Intern - Fixture Drones</title>
+  <style>.cky-hide{display:none}.cky-overlay{position:fixed;inset:0}.cky-consent-container{position:fixed;bottom:0;left:0;right:0;background:#fff}.cky-banner-btn-close{width:34px;height:34px}.cky-modal{position:fixed;inset:0;visibility:hidden}</style>
+  <script>window.fixture = { consent: null };</script>
+</head>
+<body>
+  <!--
+    A synthetic careers page under CookieYes's opt-out banner and hidden opt-out center ("Fixture Drones",
+    Greenhouse board "fixturedrones", job 7000006). REDUCED from a read-only headless capture of a public
+    careers posting (2026-11-28, Track 102), with every name, host, and id but CookieYes's own class names
+    and ids fictional: CookieYes's banner .cky-consent-container (role="region", aria-label "We value your
+    privacy") with its Close button and its "Do Not Sell or Share My Personal Information" link; its
+    opt-out center .cky-modal #ckyPreferenceCenter (visibility hidden but laid out) holding the hidden
+    #ckyCCPAOptOut checkbox; its empty overlay; the footer's own "Your Privacy Choices" button
+    (cky-banner-element, site markup); and a cross-origin Greenhouse iframe at
+    job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000006. With ?form in the address, a
+    real two-field form is drawn beside the banner (the negative control).
+  -->
+  <main>
+    <h1>Drone Software Intern</h1>
+    <div id="inline-form-slot"></div>
+    <div class="greenhouse-embed"><iframe id="grnhse_iframe" title="Greenhouse Job Application" width="100%" height="900" src="https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&amp;token=7000006&amp;b=https%3A%2F%2Fcareers.fixturedrones.example%2Fopen-roles%2F7000006"></iframe></div>
+  </main>
+  <footer><button type="button" class="footer-nav-link cky-banner-element">Your Privacy Choices</button></footer>
+  <div class="cky-hide cky-overlay"></div>
+  <div class="cky-consent-container cky-box-bottom-right" role="region" aria-label="We value your privacy">
+    <div class="cky-consent-bar">
+      <button aria-label="Close" class="cky-banner-btn-close" data-cky-tag="close-button" onclick="window.fixture.consent='closed'; this.closest('.cky-consent-container').classList.add('cky-hide')"></button>
+      <div class="cky-notice">
+        <p class="cky-title">We value your privacy</p>
+        <div class="cky-notice-group">
+          <div class="cky-notice-des"><p>We use cookies to improve your experience. You can opt out of the sale or sharing of your personal information.</p></div>
+          <div class="cky-notice-btn-wrapper">
+            <button class="cky-btn cky-btn-do-not-sell" onclick="window.fixture.consent='do-not-sell'">Do Not Sell or Share My Personal Information</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="cky-modal" tabindex="-1">
+    <div class="cky-preference-center" role="dialog" aria-modal="true" id="ckyPreferenceCenter" aria-label="Opt-out Preferences">
+      <div class="cky-preference-header">
+        <span class="cky-preference-title">Opt-out Preferences</span>
+        <button aria-label="Close" class="cky-btn-close">Close</button>
+      </div>
+      <div class="cky-preference-body-wrapper">
+        <div class="cky-opt-out-wrapper"><span class="cky-opt-out-text">Do Not Sell or Share My Personal Information</span><div class="cky-opt-out-checkbox-wrapper"><input type="checkbox" class="cky-opt-out-checkbox" id="ckyCCPAOptOut"></div></div>
+      </div>
+      <div class="cky-footer-wrapper">
+        <div class="cky-prefrence-btn-wrapper">
+          <button class="cky-btn cky-btn-cancel">Cancel</button>
+          <button class="cky-btn cky-btn-confirm">Save My Preferences</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    if (new URLSearchParams(location.search).has("form")) {
+      document.getElementById("inline-form-slot").innerHTML = '<form><label for="first_name">First Name</label><input id="first_name" name="first_name" type="text"><label for="email">Email</label><input id="email" name="email" type="email"></form>';
+    }
+  </script>
+</body>
+</html>

@@ -64,6 +64,8 @@ Workable application forms (`apply.workable.com`, Track 77) are the `workable` k
 
 `testing-harness/browser/fixtures/ashby-hear-about.html` (Track 88, modelled) is Ashby's "How did you hear about us?" type-ahead, driven by `greenhouse-fixture-run.ts`.
 
+`testing-harness/browser/fixtures/cookieyes-posting.html` (Track 102, reduced from a read-only capture of 2026-11-28) is a careers page under CookieYes's opt-out banner and hidden opt-out center that embeds a Greenhouse application, driven by `site-navigation-run.ts`; CookieYes's containers are in every copy of the cookie-consent list (`packages/browser/src/cookie-consent.ts`).
+
 Employer publication metadata is typed in `packages/domain/src/posting-publication.ts`, stored by `packages/db/src/job-posting-repository.ts` (migration 0022), and carried through discovery and ingestion. `packages/jobs/src/job-list.ts` combines rolling publication-age, category, sort, and pagination with expiry-aware caching. The Jobs toolbar exposes the age control; `packages/agent/scripts/backfill-posting-dates.ts` performs bounded public metadata refreshes without advancing applications.
 
 The candidate-owned graduate-internship exclusion is typed in `packages/domain`, stored per workspace by `packages/db`, edited through the profile action and form, and evaluated in `packages/matching` as an explainable hard preference; `packages/agent/src/match-reevaluation.ts` re-runs stored matches (`pnpm matches:reevaluate`).

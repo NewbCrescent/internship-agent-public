@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -13,6 +16,7 @@ import {
   classifyAts,
   classifyFieldRole,
   closedPostingNotice,
+  COOKIE_CONSENT_ROOTS,
   finalSubmitHoldReason,
   greenhouseEmbedTarget,
   hasApplicationFields,
@@ -23,6 +27,7 @@ import {
   recognizeForm,
   signInChoicesNotice,
   siteWallReason,
+  smartRecruitersOneClickReason,
   submitTargetHoldReason,
   type ApplyEntryCandidate,
   type ConsentCandidate,
@@ -355,6 +360,16 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
     expect(signInChoicesNotice("Apply with LinkedIn\nSign in with Google\nFirst name\nEmail")).toBeNull();
     expect(signInChoicesNotice("If you are a Fixture Employee, Sign in here\nSign in")).toBeNull();
   });
+
+  it("names SmartRecruiters' one-click application page, and no other page (Track 102)", () => {
+    const posting = "https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern";
+    expect(smartRecruitersOneClickReason("https://jobs.smartrecruiters.com/oneclick-ui/company/FixtureRobotics/publication/00000000-0000-4000-8000-000000000001", posting))
+      .toBe("SmartRecruiters' one-click application at jobs.smartrecruiters.com draws its fields as SmartRecruiters page components the agent does not read yet, and SmartRecruiters applications are never sent automatically; apply in your own browser at https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern.");
+    expect(smartRecruitersOneClickReason(posting, posting)).toBeNull();
+    expect(smartRecruitersOneClickReason("https://jobs.smartrecruiters.com.evil.example/oneclick-ui/x", posting)).toBeNull();
+    expect(smartRecruitersOneClickReason("http://jobs.smartrecruiters.com/oneclick-ui/x", posting)).toBeNull();
+    expect(smartRecruitersOneClickReason("https://careers.fixturerobotics.example/oneclick-ui/x", posting)).toBeNull();
+  });
 });
 
 describe("Paylocity", () => {
@@ -411,6 +426,32 @@ describe("cookie consent is rejected, never accepted", () => {
     const decline = consent({ index: 1, id: "CybotCookiebotDialogBodyButtonDecline", texts: ["Deny"] });
     expect(chooseConsentControl([allow, decline])?.index).toBe(1);
     expect(chooseConsentControl([allow, consent({ index: 1, id: "CybotCookiebotDialogBodyButtonDecline", texts: [] })])?.kind).toBe("reject");
+  });
+
+  it("keeps every in-page copy of the cookie-consent roots equal to COOKIE_CONSENT_ROOTS, CookieYes included (Track 102)", () => {
+    const copies: string[] = [];
+    for (const name of ["cookie-consent.ts", "site-navigation.ts", "stepped-form.ts", "handshake-executor.ts", "announcement-dialog.ts", "standing-dialog.ts"]) {
+      const source = readFileSync(fileURLToPath(new URL("../../packages/browser/src/" + name, import.meta.url)), "utf8");
+      for (const match of source.matchAll(/\bconst (?:CONSENT_ROOTS|COOKIE_ROOTS|ROOTS) = '([^']+)'/g)) copies.push(match[1] ?? "");
+    }
+    expect(copies).toHaveLength(10);
+    const withOsano = `${COOKIE_CONSENT_ROOTS}, .osano-cm-window`;
+    for (const copy of copies) expect([COOKIE_CONSENT_ROOTS, withOsano]).toContain(copy);
+    expect(copies.filter((copy) => copy === withOsano)).toHaveLength(1);
+    const roots = COOKIE_CONSENT_ROOTS.split(", ");
+    for (const root of [".cky-consent-container", ".cky-modal", ".cky-btn-revisit-wrapper", "#cookie-law-info-bar"]) expect(roots).toContain(root);
+  });
+
+  it("closes CookieYes's opt-out banner without its Do Not Sell link, and rejects on its consent banner (captured class names, Track 102)", () => {
+    expect(chooseConsentControl([
+      consent({ index: 0, className: "cky-banner-btn-close", texts: ["Close"] }),
+      consent({ index: 1, className: "cky-btn cky-btn-do-not-sell", texts: ["Do Not Sell or Share My Personal Information"] })
+    ])).toEqual({ index: 0, kind: "close", text: "Close" });
+    expect(chooseConsentControl([
+      consent({ index: 0, className: "cky-btn cky-btn-customize", texts: ["Customize"] }),
+      consent({ index: 1, className: "cky-btn cky-btn-reject", texts: ["Reject All"] }),
+      consent({ index: 2, className: "cky-btn cky-btn-accept", texts: ["Accept All"] })
+    ])).toEqual({ index: 1, kind: "reject", text: "Reject All" });
   });
 });
 
