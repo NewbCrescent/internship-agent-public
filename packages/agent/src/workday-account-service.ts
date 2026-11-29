@@ -98,6 +98,16 @@ const LINK_FRESH_MS = 2 * 3_600_000;
 /** At most one resend and one password-reset request per host per day (Workday allows five reset requests a day). */
 const RECOVERY_INTERVAL_MS = 86_400_000;
 
+/**
+ * A refused password whose reset waited only for the daily limit: account "refused", a "wrong-password" hold, and a
+ * reset asked for 24 hours or more ago. An automatic run with a mailbox then asks Workday for a password-reset email
+ * again without typing the refused password (five hosts sat on such a hold for good, 2026-11-28, Track 99).
+ */
+function resetWaitDue(entry: WorkdayAccountEntry, now: Date): boolean {
+  return entry.account === "refused" && entry.hold?.kind === "wrong-password" && Boolean(entry.resetAt)
+    && now.getTime() - Date.parse(entry.resetAt!) >= RECOVERY_INTERVAL_MS;
+}
+
 const NO_RESET = "the agent resets a password only through Workday's Forgot your password? email, at most once a day";
 
 /** Retried email-verification holds wait 1 h, doubling per attempt, at most 24 h. */
@@ -106,7 +116,10 @@ function verifyDue(at: string, attempts: number, now: Date): boolean {
   return now.getTime() - Date.parse(at) >= wait;
 }
 
-/** Why the pipeline must not open a signed-out Workday host yet, or null when it may. */
+/**
+ * Why the pipeline must not open a signed-out Workday host yet, or null when it may (a verify-email hold past its
+ * backoff, or a refused password whose daily reset is due).
+ */
 export function workdayAccountWait(
   resolved: ResolvedWorkdayAccounts,
   host: string,
@@ -124,8 +137,10 @@ export function workdayAccountWait(
   }
   const hold = entry?.hold;
   if (!hold) return null;
-  if (hold.kind !== "verify-email") return hold.reason;
-  return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
+  if (hold.kind === "verify-email") return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
+  // A refused password waiting only for the next day's reset request opens again once that request is due.
+  if (resolved.runtime.mailbox && entry && resetWaitDue(entry, now)) return null;
+  return hold.reason;
 }
 
 /** Kinds that leave no password the agent may type again. */
@@ -252,9 +267,12 @@ export async function ensureWorkdayAccount(
   };
 
   // Never type a password Workday already refused, and never retry a lockout. An account saved as refused whose
-  // hold was cleared goes, on an automatic run, to Workday's forgot-password email instead.
+  // hold was cleared goes, on an automatic run, to Workday's forgot-password email instead; a refused password whose
+  // reset waited for the daily limit goes there too once a day has passed (resetWaitDue).
   const refusedWithoutHold = mode === "create" && current?.account === "refused" && !current.hold;
-  if (current && !refusedWithoutHold && (current.account === "refused" || (current.hold && NO_RETRY.includes(current.hold.kind)))) {
+  // A refused password whose reset waited for the daily limit goes, once due, straight to the reset (Track 99).
+  const resetDue = mode === "create" && Boolean(runtime.mailbox) && current !== null && resetWaitDue(current, now());
+  if (current && !refusedWithoutHold && !resetDue && (current.account === "refused" || (current.hold && NO_RETRY.includes(current.hold.kind)))) {
     const reason = current.hold?.reason ?? `Workday ${host}: Workday refused the saved account. ${YOURSELF}`;
     session("signed_out", reason);
     throw new WorkdayAccountHeld(reason);
@@ -393,14 +411,22 @@ export async function ensureWorkdayAccount(
    * Workday does not let the agent sign in with the saved password: on automatic runs with a mailbox, once per call
    * and once per host per day, the agent asks for a password-reset email with Workday's "Forgot your password?"
    * control, opens the emailed link, sets a new generated password (saved only once the reset form shows, right
-   * before it is typed), and signs in. `fallback` (the earlier hold) runs when no reset can be asked for. A request
+   * before it is typed), and signs in. `fallback` (the earlier hold) runs when no reset can be asked for (no control,
+   * no mailbox, the auto-submit path, or a reset already made in this call); a reset made in the last 24 hours holds
+   * as wrong-password with the account marked refused, released when due. A request
    * Workday shows no answer to ("no-answer") still reads the mailbox and, with no email, holds with a reason that says so.
    */
   const resetFlow = async (fallback: () => Promise<"signed-in" | "created">): Promise<"signed-in" | "created"> => {
     const request = page.requestPasswordReset?.bind(page);
     const complete = page.completePasswordReset?.bind(page);
     const mailbox = runtime.mailbox;
-    if (resetThisCall || mode !== "create" || !mailbox || !request || !complete || !recoveryDue(current?.resetAt)) return fallback();
+    if (resetThisCall || mode !== "create" || !mailbox || !request || !complete) return fallback();
+    // A reset asked for in the last 24 hours: hold until it is due again, with the password marked refused so the
+    // next due pass asks for the reset without typing it (resetWaitDue), instead of the fallback's hold for good.
+    if (!recoveryDue(current?.resetAt)) {
+      const next = new Date(Date.parse(current!.resetAt!) + RECOVERY_INTERVAL_MS).toISOString().slice(0, 16);
+      return hold("wrong-password", `Workday ${host}: Workday does not let the agent sign in with the saved password, and the agent asked Workday for a password-reset email less than 24 hours ago; it asks again on the first pass after ${next}Z and does not type the refused password again. ${YOURSELF}`, { account: "refused" });
+    }
     const entry = current!;
     // Saved before the click, so a browser failure after it still counts against the day's budget.
     const prior = entry.resetAt;
@@ -599,7 +625,7 @@ export async function ensureWorkdayAccount(
     return hold("verify-email", `Workday ${host}: verify the account email Workday sent you; the agent signs in again on a later pass.`);
   }
 
-  if (refusedWithoutHold) return resetFlow(() => hold("exists", `Workday ${host}: Workday refused the saved account; ${NO_RESET}. ${YOURSELF}`));
+  if (refusedWithoutHold || resetDue) return resetFlow(() => hold("exists", `Workday ${host}: Workday refused the saved account; ${NO_RESET}. ${YOURSELF}`));
   if (current?.password && (current.account === "pending" || current.account === "created")) return signInFlow();
   if (mode === "sign-in") return unexpected("no saved password for this Workday site");
 

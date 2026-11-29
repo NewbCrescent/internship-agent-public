@@ -62,7 +62,9 @@
  * new password is saved (0600) only once the reset form shows, and the agent signs in (reset, and no-email-reset after
  * the third empty verification read); no reset email holds as interrupted and a later pass does not ask again
  * (reset-no-email), a request Workday shows no answer to still reads the mailbox and holds saying so (reset-silent),
- * and a CAPTCHA on the reset page holds with the saved password unchanged (reset-captcha). No
+ * and a CAPTCHA on the reset page holds with the saved password unchanged (reset-captcha). A reset the daily limit
+ * stops holds with the password marked refused and is asked for again, without typing that password, once the day has
+ * passed (reset-no-email later pass and next day), and a cleared refused-password hold resets at once (reset-cleared). No
  * password, reset link, or token reaches the database, logs, or errors.
  * Never reads process.env for accounts or Gmail.
  *
@@ -1084,7 +1086,7 @@ async function main(): Promise<void> {
     mail = async () => [];
 
     // No reset email arrives: held as interrupted with the create's saved password; a later pass (hold cleared) does
-    // not ask Workday again within the day and holds the existing account.
+    // not ask Workday again within the day and holds as a refused password, marked refused, until the reset is due.
     const resetNoEmailHost = "fixture-reset-no-email.wd1.myworkdayjobs.com";
     await seedFixtureAccount(resetNoEmailHost, "create&forgot=1", { password: OLD_PASSWORD, verified: true, token: "resetnoemailtoken" });
     mail = async () => [];
@@ -1100,12 +1102,56 @@ async function main(): Promise<void> {
     if ((await storedAccount(resetNoEmail.tab))?.password !== OLD_PASSWORD) failures.push("reset-no-email: Workday's password changed");
     clearWorkdayAccountHold(file, resetNoEmailHost);
     const resetNoEmailLater = await scenario("reset-no-email later pass", resetNoEmailHost, "create&forgot=1");
-    held("reset-no-email later pass", resetNoEmailLater, "already exists");
+    held("reset-no-email later pass", resetNoEmailLater, "less than 24 hours ago");
     const resetNoEmailLaterEntry = getWorkdayAccount(file, resetNoEmailHost);
-    if (resetNoEmailLaterEntry?.account !== "refused" || resetNoEmailLaterEntry.hold?.kind !== "exists") {
+    if (resetNoEmailLaterEntry?.account !== "refused" || resetNoEmailLaterEntry.hold?.kind !== "wrong-password") {
       failures.push(`reset-no-email later pass: entry is ${resetNoEmailLaterEntry?.account} with hold ${resetNoEmailLaterEntry?.hold?.kind}`);
     }
     if (await counter(resetNoEmailLater.tab, "fixture-workday-resets") !== 1) failures.push("reset-no-email later pass: Workday was asked for a second reset within 24 hours");
+
+    // Track 99: a day after that reset request the gate opens by itself, and the next pass asks Workday for a reset
+    // again without typing the refused password (five real hosts sat on that hold for good, 2026-11-28).
+    if (workdayAccountWait(gate, resetNoEmailHost, EMAIL) === null) failures.push("reset-no-email next day: the gate opens before the reset is due");
+    if (resetNoEmailLaterEntry) putWorkdayAccount(file, { ...resetNoEmailLaterEntry, resetAt: hoursAgo(25) });
+    if (workdayAccountWait(gate, resetNoEmailHost, EMAIL) !== null) failures.push("reset-no-email next day: the gate still holds once the reset is due");
+    const nextDayBefore = accountSubmits.get(resetNoEmailHost)?.length ?? 0;
+    let nextDayTab: Page | null = null;
+    mail = resetMail(resetNoEmailHost, () => nextDayTab);
+    const nextDay = await scenario("reset-no-email next day", resetNoEmailHost, "create&forgot=1", undefined, (tab) => { nextDayTab = tab; });
+    if (nextDay.result !== "signed-in") failures.push(`reset-no-email next day: expected "signed-in", got ${nextDay.result ?? nextDay.error?.message}`);
+    await opensFlow("reset-no-email next day", nextDay.page);
+    if (await counter(nextDay.tab, "fixture-workday-resets") !== 2) failures.push(`reset-no-email next day: ${await counter(nextDay.tab, "fixture-workday-resets")} reset requests counted, expected 2`);
+    const nextDaySubmits = accountSubmits.get(resetNoEmailHost)?.slice(nextDayBefore).join(",");
+    if (nextDaySubmits !== "Forgot Password,Reset Password,Sign In") failures.push(`reset-no-email next day: account submits ${nextDaySubmits}`);
+    const nextDayEntry = getWorkdayAccount(file, resetNoEmailHost);
+    if (nextDayEntry?.account !== "created" || nextDayEntry.hold !== null) failures.push(`reset-no-email next day: entry is ${nextDayEntry?.account} with hold ${nextDayEntry?.hold?.kind}`);
+    if (!nextDayEntry?.password || !PASSWORD_RULE.test(nextDayEntry.password)) failures.push("reset-no-email next day: the new password was not generated and saved");
+    if ((await storedAccount(nextDay.tab))?.password !== nextDayEntry?.password) failures.push("reset-no-email next day: Workday holds a different password than the saved one");
+    mail = async () => [];
+
+    // The five real hosts' state (2026-11-28): a created account held as a refused password, its reset asked for more
+    // than a day ago. Clearing the hold marks the password refused, so the next pass resets it at once without typing it.
+    const resetClearedHost = "fixture-reset-cleared.wd1.myworkdayjobs.com";
+    await seedFixtureAccount(resetClearedHost, "create&forgot=1", { password: OLD_PASSWORD, verified: true, token: "resetclearedtoken" });
+    putWorkdayAccount(file, {
+      host: resetClearedHost, email: EMAIL, password: SEEDED_PASSWORD, account: "created", resetAt: hoursAgo(25), createdAt: hoursAgo(27), updatedAt: hoursAgo(2),
+      hold: { kind: "wrong-password", reason: `Workday ${resetClearedHost}: Workday refused the saved password; the agent does not try it again.`, at: hoursAgo(2), attempts: 1 }
+    });
+    if (workdayAccountWait(gate, resetClearedHost, EMAIL) === null) failures.push("reset-cleared: the gate does not hold before the clear");
+    clearWorkdayAccountHold(file, resetClearedHost);
+    const clearedEntry = getWorkdayAccount(file, resetClearedHost);
+    if (clearedEntry?.account !== "refused" || clearedEntry.hold !== null) failures.push(`reset-cleared: the cleared entry is ${clearedEntry?.account} with hold ${clearedEntry?.hold?.kind}`);
+    let resetClearedTab: Page | null = null;
+    mail = resetMail(resetClearedHost, () => resetClearedTab);
+    const resetCleared = await scenario("reset-cleared", resetClearedHost, "create&forgot=1", undefined, (tab) => { resetClearedTab = tab; });
+    if (resetCleared.result !== "signed-in") failures.push(`reset-cleared: expected "signed-in", got ${resetCleared.result ?? resetCleared.error?.message}`);
+    await opensFlow("reset-cleared", resetCleared.page);
+    if (accountSubmits.get(resetClearedHost)?.join(",") !== "Forgot Password,Reset Password,Sign In") failures.push(`reset-cleared: account submits ${accountSubmits.get(resetClearedHost)?.join(",")}`);
+    const resetClearedEntry = getWorkdayAccount(file, resetClearedHost);
+    if (resetClearedEntry?.account !== "created" || resetClearedEntry.hold !== null) failures.push(`reset-cleared: entry is ${resetClearedEntry?.account} with hold ${resetClearedEntry?.hold?.kind}`);
+    if (!resetClearedEntry?.password || resetClearedEntry.password === SEEDED_PASSWORD || !PASSWORD_RULE.test(resetClearedEntry.password)) failures.push("reset-cleared: the new password was not generated and saved");
+    if ((await storedAccount(resetCleared.tab))?.password !== resetClearedEntry?.password) failures.push("reset-cleared: Workday holds a different password than the saved one");
+    mail = async () => [];
 
     // Workday gives no answer to the reset request (three real hosts, 2026-11-27: the form stays with the email typed,
     // no message, no email): the mailbox is still read, and the hold says Workday showed no answer.
@@ -1170,7 +1216,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"passed","scenarios":55}`);
+  console.log(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"passed","scenarios":57}`);
 }
 
 main().catch((error) => {

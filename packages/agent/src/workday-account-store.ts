@@ -113,11 +113,17 @@ export function listWorkdayAccounts(file: string): Array<{ host: string; account
     .sort((left, right) => left.host.localeCompare(right.host));
 }
 
-/** Clears a host's hold so the next pass retries it; the email, password, account state, and creation time stay. False when the host has no entry. */
+/**
+ * Clears a host's hold so the next pass retries it; the email, password, and creation time stay, and so does the
+ * account state, except that a cleared refused-password ("wrong-password") hold marks the account "refused", so an
+ * automatic pass asks Workday for a password-reset email instead of typing the refused password (Track 99). False
+ * when the host has no entry.
+ */
 export function clearWorkdayAccountHold(file: string, host: string, now: Date = new Date()): boolean {
   const entry = getWorkdayAccount(file, host);
   if (!entry) return false;
-  putWorkdayAccount(file, { ...entry, hold: null, updatedAt: now.toISOString() });
+  const account = entry.hold?.kind === "wrong-password" && entry.account !== null ? "refused" : entry.account;
+  putWorkdayAccount(file, { ...entry, account, hold: null, updatedAt: now.toISOString() });
   return true;
 }
 

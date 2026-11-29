@@ -2,6 +2,7 @@
 
 Found 2026-11-27 on the real workspace (blocker "the agent asked Workday for a password-reset email, and none arrived within N minutes").
 Three automatic runs (jobs <run id>, <run id>, <run id>; 05:08Z, 05:11Z and 10:35Z) used Track 65's forgot-password flow and held 3 minutes later.
+Two more requests before Track 75 and Track 76 merged, Carrier (job <run id>, 2026-11-27T15:43Z) and NVIDIA (job <run id>, 21:48Z), left the same unchanged Forgot Password form with no message and no email (workday-account evidence 2026-11-27T15-46-00-615Z and 21-51-15-938Z, read-only, Track 99).
 Evidence: no Workday, password or reset mail arrived after any of the three clicks in INBOX, All Mail, Spam or Trash through 12:36Z (read-only header listing, Track 75 triage).
 The workday-account evidence saved at each hold (3 minutes after the click) shows Workday's Forgot Password form still on screen with the account email typed, no message and no error.
 So Workday never answered the submit; the reset email was never sent.
@@ -20,7 +21,7 @@ fixture: modelled (the end state, the form left as submitted with no message and
 The candidate extended the one-second wait to the forgot-password and resend-verification submits on 2026-11-27 ("Yes, extend the 1-second wait"; AGENTS.md's site-safeguard invariant).
 Fix (Track 76): `requestWorkdayPasswordReset` clicks the Forgot Password submit no sooner than 1 second after the form's email field appears (`waitAfterFormShown`, `SUBMIT_DWELL_MS` in packages/browser/src/ats/workday-account.ts), and `resendWorkdayVerification` waits the same way before it submits an email-only resend form.
 Regression: the `reset-dwell` and `resend-form-dwell` scenarios in testing-harness/browser/workday-account-run.ts (`pnpm test:browser:workday-account`), against the fixture's `?dwell=1` mode, which now also drops a Forgot Password or resend-form submit clicked under 500 ms after its button mounts (`&forgot=1`, and the modelled `&resend=form`).
-Open: the too-early drop is still only the likely cause; a live pass on the held hosts (GM, NVIDIA, Carrier, Motorola, Cadence) must get Workday's answer to a reset request before this moves.
+Open: the too-early drop is still only the likely cause; a live pass on the held hosts (GM, NVIDIA, Carrier, Motorola, Cadence) must get Workday's answer to a reset request before this moves; until Track 99 the five hosts' holds kept the reset from running again (see a-refused-workday-password-whose-reset-waited-for-the-daily-limit-was-held-for-good.md).
 Move to bugs/resolved/ once a real pass gets Workday's answer (an email or a message) to a reset request.
 
 ## Refuted causes

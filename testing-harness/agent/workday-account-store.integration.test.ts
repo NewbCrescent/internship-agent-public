@@ -137,6 +137,27 @@ describe("the Workday account gate", () => {
     expect(getWorkdayAccount(file, "missing.wd1.myworkdayjobs.com")).toBeNull();
     expect(Object.keys(readWorkdayAccounts(file))).toEqual([HOST]);
   });
+
+  it("opens a refused password's reset wait 24 hours after the last reset request, only with a mailbox", () => {
+    const file = join(scratch(), "workday-accounts.json");
+    const withMailbox = { runtime: { email: "jordan@example.test", file, mailbox: async () => { throw new Error("unused"); } } };
+    const waiting = { kind: "wrong-password" as const, reason: "Workday acme: reset waits.", at, attempts: 1 };
+    putWorkdayAccount(file, entry({ account: "refused", resetAt: at, hold: waiting }));
+    expect(workdayAccountWait(withMailbox, HOST, "jordan@example.test", later(24 * hour - 1))).toBe("Workday acme: reset waits.");
+    expect(workdayAccountWait(withMailbox, HOST, "jordan@example.test", later(24 * hour))).toBeNull();
+    expect(workdayAccountWait(runtime(file), HOST, "jordan@example.test", later(100 * hour))).toBe("Workday acme: reset waits.");
+    putWorkdayAccount(file, entry({ account: "created", resetAt: at, hold: waiting }));
+    expect(workdayAccountWait(withMailbox, HOST, "jordan@example.test", later(100 * hour))).toBe("Workday acme: reset waits.");
+    putWorkdayAccount(file, entry({ account: "refused", resetAt: at, hold: { kind: "exists", reason: "Workday acme: exists.", at, attempts: 1 } }));
+    expect(workdayAccountWait(withMailbox, HOST, "jordan@example.test", later(100 * hour))).toBe("Workday acme: exists.");
+  });
+
+  it("marks the account refused when it clears a refused-password hold, keeping the password and creation time", () => {
+    const file = join(scratch(), "workday-accounts.json");
+    putWorkdayAccount(file, entry({ hold: { kind: "wrong-password", reason: "Workday acme: refused.", at, attempts: 1 } }));
+    expect(clearWorkdayAccountHold(file, HOST, new Date("2026-11-28T03:00:00.000Z"))).toBe(true);
+    expect(getWorkdayAccount(file, HOST)).toEqual(entry({ account: "refused", hold: null, updatedAt: "2026-11-28T03:00:00.000Z" }));
+  });
 });
 
 describe("polling the mailbox", () => {

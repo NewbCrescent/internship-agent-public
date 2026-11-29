@@ -10,7 +10,10 @@ import { MailboxUnavailable, relevantWorkdayHeader } from "../src/workday-verifi
  * that one host's email and password for you to sign in yourself.
  * `--site <host> --clear-hold` clears that host's hold instead (the email,
  * password, and account state stay; nothing secret is printed), so the next
- * pass retries it; use it only for a hold known to be wrong.
+ * pass retries it; use it only for a hold known to be wrong. A cleared
+ * wrong-password hold keeps the saved password marked as refused, so the
+ * next automatic pass asks Workday for a password-reset email instead of
+ * typing it.
  * `--check-mail` checks that the Gmail app password opens the mailbox
  * (read-only) and counts recent messages that mention Workday.
  *
@@ -58,7 +61,9 @@ async function main(): Promise<number> {
         if (!entry) { console.log(`No saved account for ${host}.`); return 1; }
         if (!entry.hold) { console.log(`No hold for ${host}.`); return 0; }
         clearWorkdayAccountHold(file, host);
-        console.log(`Cleared the ${entry.hold.kind} hold for ${host}; the next pipeline pass retries it.`);
+        console.log(entry.hold.kind === "wrong-password"
+          ? `Cleared the wrong-password hold for ${host}; the saved password stays marked as refused, so the next automatic pass asks Workday for a password-reset email instead of typing it.`
+          : `Cleared the ${entry.hold.kind} hold for ${host}; the next pipeline pass retries it.`);
         return 0;
       }
       const entry = getWorkdayAccount(file, host);
