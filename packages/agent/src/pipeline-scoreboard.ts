@@ -14,7 +14,9 @@ import {
   normalizeQuestionText, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord
 } from "@internship-agent/domain";
 
-import { awaitsReceipt, classifyOpenPauses, observeApplicationHolds } from "./application-holds";
+import {
+  awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, NEVER_CLICKED_LABEL, observeApplicationHolds
+} from "./application-holds";
 import { discoveryTraceDirectory } from "./discovery-trace";
 import { redactNoticeText } from "./pass-notice";
 import { claimAgeHours, claimIsStale, readScoreboardClaims, scoreboardDirectory } from "./scoreboard-claims";
@@ -369,6 +371,13 @@ function observationCauses(
     ? listApplicationEvents(database, observation.jobId).find((event) => event.id === observation.sourceEventId)?.detail ?? null
     : null;
   if (!run) return [stopCause(source(), company, null, facts.matches)];
+  // Track 100: a failed submit is held this way only when its evidence shows the form was not sent.
+  if (run.status === "failed" && observation.reason === "manual-challenge") {
+    return [{ kind: "challenge", category: "site-safeguard", label: CHALLENGE_NOT_SENT_LABEL, causeText: CHALLENGE_NOT_SENT_LABEL }];
+  }
+  if (run.status === "failed" && observation.reason === "automation-fault") {
+    return [{ kind: "fault", category: "needs-fix", label: NEVER_CLICKED_LABEL, causeText: NEVER_CLICKED_LABEL }];
+  }
   const context: PauseContext = { company, atsKind: run.atsKind, ...facts };
   const open = classifyOpenPauses(run.pauses);
   const causes = open.map(({ pause, kind }) => pauseCause(pause, kind, context));

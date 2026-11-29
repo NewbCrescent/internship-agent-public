@@ -9,7 +9,9 @@ import {
 } from "@internship-agent/db";
 import type { WorkspaceProfile } from "@internship-agent/domain";
 
-import { acquireHoldDeliveryGuard, candidateDeliveryRecipient, classifyOpenPauses } from "./application-holds";
+import {
+  acquireHoldDeliveryGuard, candidateDeliveryRecipient, CHALLENGE_NOT_SENT_NOTICE, classifyOpenPauses
+} from "./application-holds";
 
 import { discordFailureStatus, sendDiscordDm, type DiscordSettings, type DiscordTransport } from "./discord-notify";
 import type { PipelineReport } from "./pipeline-orchestrator";
@@ -93,6 +95,8 @@ export function passNoticeItems(report: PipelineReport, lookup: NoticeLookup): N
     if (!run || run.id !== hold.runId) continue;
     const lines = [`• ${name(hold.jobId)} (run ${ref(run.id)})`];
     if (hold.reason === "approval") lines.push("  Filled and waiting for your submit approval.");
+    // Track 100: a failed submit a CAPTCHA blocked after the click has no pause to show.
+    else if (hold.reason === "manual-challenge" && !run.pauses.some((pause) => pause.status === "open")) lines.push(`  ${CHALLENGE_NOT_SENT_NOTICE}`);
     else lines.push(...questionLines(run.pauses, true));
     if (lines.length > 1) {
       lines.push(...pursuedLines(hold.jobId));

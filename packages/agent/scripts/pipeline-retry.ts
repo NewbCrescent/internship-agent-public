@@ -15,9 +15,13 @@
  * the site did not complete it (Greenhouse's security-code email after the
  * click, a verification-code evidence capture, or post-submit evidence that
  * shows the site never took the click: Ashby's busy notice, Dover's
- * Turnstile, or an older capture of the intact Ashby form or of a Dover form
- * with a Turnstile marker), then the job is ready for review again unless a
- * trusted receipt has been recorded; a fresh absent receipt check is required.
+ * Turnstile, Ashby's reCAPTCHA image challenge with no submit sent, Lever's
+ * hCaptcha, or an older capture of the intact Ashby form or of a Dover form
+ * with a Turnstile marker), or a submit that was never clicked, then the job
+ * is ready for review again unless a trusted receipt has been recorded; a
+ * fresh absent receipt check is required (none for a never-clicked submit),
+ * and the command runs it itself when the Gmail mailbox is set up (Track
+ * 100). A posting is reopened only once after a CAPTCHA blocked its submit.
  * --reopen-unsubmitted --candidate-verdict not-submitted --reason "<the
  * candidate's words>" with named --run references replaces that site
  * evidence with the candidate's own verdict that the run was not submitted.

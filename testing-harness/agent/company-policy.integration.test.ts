@@ -37,6 +37,7 @@ import {
   evaluateAndPersistMatch,
   pipelineSettings,
   prepareApplication,
+  savePostSubmitEvidence,
   startBrowserRun,
   storeCandidateDocument,
   submitBrowserRun,
@@ -44,6 +45,9 @@ import {
   type PageFactory,
   type PipelineSettings
 } from "@internship-agent/agent";
+
+import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 
 /**
  * Per-company limits in the automatic pipeline: the company cap (the agent's
@@ -483,6 +487,41 @@ describe("company cap", () => {
     }
     const report = await pass(database, dataDir, on, neverOpen);
     expect(report.skipped).toEqual([{ jobId, reasons: [CAP_REASON] }]);
+    database.close();
+  });
+
+  /**
+   * Track 100: a failed submit whose evidence shows a CAPTCHA blocked it (held as manual-challenge), or whose submit was
+   * never clicked (held as an automation fault), sent nothing, so it uses no slot; a possible submission still does.
+   */
+  it("does not count a failed submit a CAPTCHA blocked or that was never clicked, but counts a possible submission", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    const failedApproved = (index: number) => {
+      const sourceUrl = `https://jobs.ashbyhq.com/northstar/0b6c1f1e-4c1a-4f37-9d3e-2f0a7c1d5e1${index}/application`;
+      const { run } = automaticApplication(database, { companyName: "Northstar Systems", sourceUrl, runStatus: "failed" });
+      return updateBrowserRun(database, run.id, { submissionApprovedAt: new Date(Date.now() - 60_000).toISOString() });
+    };
+    const blocked = failedApproved(1);
+    await savePostSubmitEvidence({
+      database, dataDir, run: blocked, page: fakePage(),
+      evidence: {
+        outcome: "challenged", url: blocked.applicationUrl, challenge: "a reCAPTCHA image challenge", detail: null, alertText: "", invalidFields: [],
+        bodyText: ["Software Engineering Intern", "Application", "Resume", "resume-fixture.pdf", "Replace", "Submit Application"].join("\n"),
+        ashbyNetwork: { calls: [], submits: [], recaptchaTokenRequests: 1, recaptchaTokenStatuses: [200] }
+      }
+    });
+    const neverClicked = failedApproved(2);
+    logApplicationEvent(database, { jobId: neverClicked.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: WORKDAY_NOT_REVIEW_NOTE });
+    const holds = refreshApplicationHolds(database, dataDir);
+    expect(holds.find((hold) => hold.runId === blocked.id)?.reason).toBe("manual-challenge");
+    expect(holds.find((hold) => hold.runId === neverClicked.id)?.reason).toBe("automation-fault");
+    expect(companyStanding(database, jobId)?.applications).toBe(0);
+
+    const possible = failedApproved(3);
+    expect(refreshApplicationHolds(database, dataDir).find((hold) => hold.runId === possible.id)?.reason).toBe("possible-submission");
+    expect(companyStanding(database, jobId)?.applications).toBe(1);
     database.close();
   });
 

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { getCandidate, getCurrentFact, getJobPosting, listCompanyHistory } from "@internship-agent/db";
+import { getApplicationHold, getCandidate, getCurrentFact, getJobPosting, listCompanyHistory } from "@internship-agent/db";
 import {
   applicationChannelFor,
   companyIdentities,
@@ -26,7 +26,8 @@ export type CompanyStanding = {
   company: string;
   /**
    * Other same-company postings with a run the pipeline started that is in flight or submitted (the target term
-   * only, when one is set); the candidate's own runs and checklist submissions do not count.
+   * only, when one is set); the candidate's own runs and checklist submissions do not count, nor (Track 100) a failed
+   * submit whose evidence shows a CAPTCHA blocked it or that was never clicked.
    */
   applications: number;
   /** The profile earlier runs and submissions at this company fixed, this posting's own earlier runs included. */
@@ -35,6 +36,18 @@ export type CompanyStanding = {
 
 /** A run that may still reach the site: "failed" is set only by a failed submit, which may have been sent. */
 const IN_FLIGHT: ReadonlySet<BrowserRunStatus> = new Set(["started", "paused-needs-input", "awaiting-approval", "submitting", "failed"]);
+
+/**
+ * (Track 100) Whether a failed run is held as a CAPTCHA or an automation fault. Since Track 100 a failed submit gets one
+ * of these holds only when its evidence shows a CAPTCHA blocked it or its submit was never clicked (application-holds.ts),
+ * so nothing was sent; a failed run held as a possible submission still counts. verifiedHold (automatic-retry.ts)
+ * refuses failed runs, so these holds are never released by --verified-hold.
+ */
+function notSentFailure(database: DatabaseSync, jobId: string, run: { id: string; status: BrowserRunStatus }): boolean {
+  if (run.status !== "failed") return false;
+  const hold = getApplicationHold(database, jobId, run.id);
+  return !!hold?.active && (hold.reason === "manual-challenge" || hold.reason === "automation-fault");
+}
 
 /** The company's count of applications and fixed graduation profile, seen from one posting; null when the posting is unknown. */
 export function companyStanding(
@@ -67,7 +80,8 @@ export function companyStanding(
     // Only the agent's own applications count: runs the pipeline started that are in flight or submitted.
     // The candidate's runs and checklist submissions fix the profile above but never use a slot.
     const counts = entry.runs.some((run) =>
-      (IN_FLIGHT.has(run.status) || run.status === "submitted") && runStartedByPipeline(run.createdAt, entry.applyingEvents));
+      (IN_FLIGHT.has(run.status) || run.status === "submitted") && runStartedByPipeline(run.createdAt, entry.applyingEvents)
+        && !notSentFailure(database, entry.jobId, run));
     if (!counts) continue;
     if (options.term && judgeTerm({ title: entry.title, text: entry.text, employmentType: entry.employmentType }, options.term).outcome === "skip") continue;
     applications += 1;

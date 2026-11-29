@@ -10,6 +10,15 @@ import {
 import { atsKindNeedsApproval, isPossibleSubmissionNote, type BrowserRun } from "@internship-agent/domain";
 
 import { readJobEvidence } from "./submit-evidence";
+import { challengeNotSent, neverClickedNote } from "./unsubmitted-evidence";
+
+/**
+ * Track 100: the plain texts of a failed submit whose evidence shows the form was not sent, held for the candidate as a
+ * CAPTCHA (the board's label and the pass notice's line) or for the manager as a never-clicked fault (the board's label).
+ */
+export const CHALLENGE_NOT_SENT_LABEL = "the site asked for a CAPTCHA after the submit click, so the form was not sent: finish it by hand (the agent never solves CAPTCHAs)";
+export const CHALLENGE_NOT_SENT_NOTICE = "The site asked for a CAPTCHA after the submit click, so the form was not sent. The agent never solves CAPTCHAs: finish this application by hand in your own browser.";
+export const NEVER_CLICKED_LABEL = "the run stopped before the final submit click, so nothing was sent: fix the cause, then reopen it with pnpm pipeline:retry --reopen-unsubmitted";
 
 export function holdIdentity(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -155,8 +164,19 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
     }
     const evidence = readJobEvidence(dataDir, jobId);
     const liveRuns = runs.filter((run) => run.status !== "cancelled");
+    // Track 100: a failed submit whose every capture after the approval shows a CAPTCHA that blocked it, or whose submit
+    // was never clicked, was not sent; it is held as a CAPTCHA or a fault, not as a possible submission.
+    const notSent = new Map<string, "challenge" | "never-clicked">();
+    for (const run of liveRuns) {
+      if (run.status !== "failed" || run.confirmationText || applicationReceiptConfirmed(database, run.id)) continue;
+      const own = evidence.filter((item) => item.runId === run.id);
+      if (challengeNotSent(run, own)) notSent.set(run.id, "challenge");
+      // A pruned capture must not read as never clicked: the run's earlier hold then named its evidence.
+      else if (neverClickedNote(run, timeline, own) && !prior.find((hold) => hold.runId === run.id)?.evidenceRef) notSent.set(run.id, "never-clicked");
+    }
     const possible = liveRuns.flatMap((run) => {
       if (run.status === "submitted" || run.confirmationText || applicationReceiptConfirmed(database, run.id)) return [];
+      if (notSent.has(run.id)) return [];
       const receipt = receiptInvestigation(run, evidence.filter((item) => item.runId === run.id), prior.find((hold) => hold.runId === run.id));
       return receipt ? [{ run, ...receipt }] : [];
     });
@@ -188,7 +208,7 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
       continue;
     }
     if (latest && posting.status === "APPLYING") {
-      const reason = classifyRunHold(latest);
+      const reason = notSent.get(latest.id) === "challenge" ? "manual-challenge" : classifyRunHold(latest);
       if (reason) {
         const old = prior.find((hold) => hold.runId === latest.id);
         const evidenceRef = evidenceReference(evidence.find((item) => item.runId === latest.id)) ?? old?.evidenceRef ?? null;

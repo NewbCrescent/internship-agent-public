@@ -20,7 +20,12 @@ import {
 } from "@internship-agent/db";
 import { normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, type BrowserRun, type FillDecision, type PauseRecord } from "@internship-agent/domain";
 
+import type { BrowserPage } from "@internship-agent/browser";
+import { savePostSubmitEvidence } from "@internship-agent/agent";
+
 import { runScoreboardCommand } from "../../packages/agent/scripts/pipeline-scoreboard";
+import { CHALLENGE_NOT_SENT_LABEL, NEVER_CLICKED_LABEL } from "../../packages/agent/src/application-holds";
+import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { ANSWERED_CONTINUE_FAILURE } from "../../packages/agent/src/continued-auto-submit";
 import {
   AWAITING_RECEIPT_LABEL,
@@ -317,6 +322,35 @@ describe("blocker board", () => {
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`[waiting for a receipt] ${AWAITING_RECEIPT_LABEL}`);
     expect(text).toContain("waiting for a receipt 1");
+  });
+
+  it("shows a failed submit a CAPTCHA blocked as a site safeguard and a never-clicked one as a fix, not as unconfirmed (Track 100)", async () => {
+    const approved = { submissionApprovedAt: "2026-11-25T10:30:00.000Z", updatedAt: "2026-11-25T10:40:00.000Z" };
+    const ashbyUrl = "https://jobs.ashbyhq.com/captcha-co/0b6c1f1e-4c1a-4f37-9d3e-2f0a7c1d5e11/application";
+    const database = openSeed();
+    try {
+      const captcha = posting(database, "Captcha Co", "APPLYING");
+      const runId = run(database, captcha, "failed", [], { ...approved, applicationUrl: ashbyUrl, atsKind: "ashby" });
+      const page = { screenshot: async () => {} } as unknown as BrowserPage;
+      await savePostSubmitEvidence({
+        database, dataDir: dataDir(), page, now: new Date("2026-11-25T10:31:00.000Z"),
+        run: { id: runId, jobId: captcha } as BrowserRun,
+        evidence: {
+          outcome: "challenged", url: ashbyUrl, challenge: "a reCAPTCHA image challenge", detail: null, alertText: "", invalidFields: [],
+          bodyText: ["Software Engineering Intern", "Application", "Resume", "resume-fixture.pdf", "Replace", "Submit Application"].join("\n"),
+          ashbyNetwork: { calls: [], submits: [], recaptchaTokenRequests: 1, recaptchaTokenStatuses: [200] }
+        }
+      });
+      const workday = posting(database, "Footer Co", "APPLYING");
+      run(database, workday, "failed", [], { ...approved, atsKind: "workday" });
+      event(database, workday, "APPLYING", "APPLYING", WORKDAY_NOT_REVIEW_NOTE, "2026-11-25T10:35:00.000Z");
+    } finally { database.close(); }
+    const result = await board();
+    expect(result.blockers.map(({ label, category, kind, companies }) => ({ label, category, kind, companies }))).toEqual(expect.arrayContaining([
+      { label: CHALLENGE_NOT_SENT_LABEL, category: "site-safeguard", kind: "challenge", companies: ["Captcha Co"] },
+      { label: NEVER_CLICKED_LABEL, category: "needs-fix", kind: "fault", companies: ["Footer Co"] }
+    ]));
+    expect(result.blockers.some((blocker) => blocker.kind === "unconfirmed-submit")).toBe(false);
   });
 
   it("never prints answers, options, drafts, decision values, confirmations, saved fact values, or self-identification values", async () => {

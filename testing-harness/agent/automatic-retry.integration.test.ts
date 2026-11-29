@@ -101,6 +101,7 @@ import { mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
 import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
+import { NEVER_TAKEN_TEXT, WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { runPipelinePass } from "../../packages/agent/scripts/pipeline-pass";
 
 /**
@@ -1362,6 +1363,17 @@ const DOVER_RUN_URL = "https://app.dover.io/apply/job/5d2e8f4a-1b3c-4d5e-9f60-7a
 const DOVER_EVIDENCE_URL = "https://jobs.dover.com/job/5d2e8f4a-1b3c-4d5e-9f60-7a8b9c0d1e2f";
 const GREENHOUSE_RUN_URL = "https://boards.greenhouse.io/fixture-labs/jobs/1";
 const TURNSTILE = "a Cloudflare Turnstile challenge";
+/** The challenge details packages/browser/src/challenge.ts records (Track 100). */
+const RECAPTCHA_IMAGE = "a reCAPTCHA image challenge";
+const HCAPTCHA = "an hCaptcha challenge";
+const LEVER_RUN_URL = "https://jobs.lever.co/fixture-robotics/3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c/apply";
+/** Lever's apply page after the submit click, shaped like the 2026-11-28 captures (scrubbed). */
+const LEVER_FORM = [
+  "Software Engineering Intern", "SUBMIT YOUR APPLICATION", "Resume/CV ✱", "resume-fixture.pdf", "Full name ✱", "Email ✱",
+  "SUBMIT APPLICATION", "We may use artificial intelligence (AI) tools to support parts of the hiring process."
+].join("\n");
+/** Dover's own alert while its Turnstile is unchecked (captured 2026-11-28). */
+const DOVER_CAPTCHA_ALERT = "Please complete the CAPTCHA verification.";
 const ASHBY_FORM = [
   "Software Engineering Intern", "Application", "Autofill from resume", "Upload file", "Name", "Email", "Resume",
   "resume-fixture.pdf", "Replace", "or drag and drop here", "Have you built a robot before?", "Yes", "No",
@@ -1426,8 +1438,8 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
   const REASON = "The site never took the click; the saved evidence shows the form.";
 
   type Case = {
-    site: "ashby" | "dover"; outcome: "unknown" | "challenged"; detail?: string | null; challenge?: string | null; text: string; kind: string;
-    ashbyNetwork?: AshbySubmitNetwork;
+    site: "ashby" | "dover" | "lever"; outcome: "unknown" | "challenged"; detail?: string | null; challenge?: string | null; text: string; kind: string;
+    ashbyNetwork?: AshbySubmitNetwork; alertText?: string;
   };
   const ACCEPTED: Array<[string, Case]> = [
     ["Ashby's busy notice at the last click", { site: "ashby", outcome: "unknown", detail: ASHBY_BUSY_DETAIL, text: ASHBY_FORM, kind: "ashby-busy-evidence" }],
@@ -1438,25 +1450,44 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     }],
     ["an intact Ashby capture whose network record shows a token request and no submit", {
       site: "ashby", outcome: "unknown", text: ASHBY_FORM, kind: "intact-form-evidence", ashbyNetwork: ashbyNetwork([])
+    }],
+    // Track 100: a CAPTCHA after the click with proof the form was not sent.
+    ["Ashby's reCAPTCHA image challenge with no submit request in its network record", {
+      site: "ashby", outcome: "challenged", challenge: RECAPTCHA_IMAGE, text: ASHBY_FORM, kind: "ashby-captcha-evidence", ashbyNetwork: ashbyNetwork([])
+    }],
+    ["Lever's hCaptcha challenge on its apply page", { site: "lever", outcome: "challenged", challenge: HCAPTCHA, text: LEVER_FORM, kind: "lever-hcaptcha-evidence" }],
+    ["Lever's hCaptcha challenge on a clipped capture without the submit button line", {
+      site: "lever", outcome: "challenged", challenge: HCAPTCHA, text: LEVER_FORM.replace("\nSUBMIT APPLICATION", ""), kind: "lever-hcaptcha-evidence"
+    }],
+    ["Dover's Turnstile challenge with Dover's CAPTCHA alert", {
+      site: "dover", outcome: "challenged", challenge: TURNSTILE, alertText: DOVER_CAPTCHA_ALERT, text: `${DOVER_CAPTCHA_ALERT}\n${DOVER_FORM}`,
+      kind: "dover-turnstile-evidence"
     }]
   ];
 
+  const siteRun = (site: Case["site"]) => site === "ashby"
+    ? { company: "Fixture Robotics", applicationUrl: ASHBY_RUN_URL, atsKind: "ashby" as const }
+    : site === "lever"
+      ? { company: "Fixture Rigs", applicationUrl: LEVER_RUN_URL, atsKind: "lever" as const }
+      : { company: "Fixture Labs", applicationUrl: DOVER_RUN_URL, atsKind: "dover" as const };
+  const siteEvidenceUrl = (site: Case["site"]) => site === "ashby" ? ASHBY_RUN_URL : site === "lever" ? LEVER_RUN_URL : DOVER_EVIDENCE_URL;
+
   async function failedWith(database: DatabaseSync, dataDir: string, item: Case): Promise<BrowserRun> {
-    const run = failedSubmit(database, item.site === "ashby"
-      ? { company: "Fixture Robotics", applicationUrl: ASHBY_RUN_URL, atsKind: "ashby" }
-      : { company: "Fixture Labs", applicationUrl: DOVER_RUN_URL, atsKind: "dover" });
+    const run = failedSubmit(database, siteRun(item.site));
     await capture(database, dataDir, run, {
-      outcome: item.outcome, url: item.site === "ashby" ? ASHBY_RUN_URL : DOVER_EVIDENCE_URL, bodyText: item.text,
+      outcome: item.outcome, url: siteEvidenceUrl(item.site), bodyText: item.text, alertText: item.alertText,
       detail: item.detail ?? null, challenge: item.challenge ?? null, ashbyNetwork: item.ashbyNetwork
     });
     return run;
   }
 
-  it.each(ACCEPTED)("accepts %s: reopened, ready for review, and its possible-submission hold resolved", async (_name, item) => {
+  it.each(ACCEPTED)("accepts %s: reopened, ready for review, and its hold resolved", async (_name, item) => {
     const database = disposableDatabase();
     const dataDir = disposableDirectory("internship-agent-never-taken-");
     const run = await failedWith(database, dataDir, item);
-    expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "possible-submission" })]);
+    // Track 100: a CAPTCHA that blocked the submit is held for the candidate, not as a possible submission.
+    const reason = item.outcome === "challenged" ? "manual-challenge" : "possible-submission";
+    expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason })]);
     const evidence = unsubmittedEvidence(database, dataDir, run);
     expect(evidence).toEqual({ kind: item.kind, text: expect.stringMatching(/^its post-submit evidence shows /) });
     expect(reopenUnsubmittedBlocker(database, dataDir, run)).toContain("completed receipt check");
@@ -1523,16 +1554,36 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     // Ashby's network record (Track 22): its server's answer outranks the intact page.
     ["Ashby's reCAPTCHA rejection in the network record", { ...ashby, ashbyNetwork: ashbyNetwork([{ errorCodes: ["RECAPTCHA_SCORE_BELOW_THRESHOLD"] }]) }, /reCAPTCHA \(spam check\) rejection/],
     ["Ashby's server accepting the submission", { ...ashby, ashbyNetwork: ashbyNetwork([{ resultType: "FormSubmitSuccess", success: true }]) }, /server accepting the submission/],
-    ["a submit request with no answer", { ...ashby, ashbyNetwork: ashbyNetwork([{ status: null }]) }, /does not show that Ashby refused it/]
+    ["a submit request with no answer", { ...ashby, ashbyNetwork: ashbyNetwork([{ status: null }]) }, /does not show that Ashby refused it/],
+    // Track 100: a CAPTCHA reads as not sent only with its site's proof.
+    ["Ashby's reCAPTCHA image challenge with no network record", { ...ashby, outcome: "challenged", challenge: RECAPTCHA_IMAGE },
+      /no network record showing that no submit request was sent/],
+    ["Ashby's reCAPTCHA image challenge whose record has a submit refused with field errors", {
+      ...ashby, outcome: "challenged", challenge: RECAPTCHA_IMAGE,
+      ashbyNetwork: ashbyNetwork([{ resultType: "FormRender", fieldErrors: [{ fieldEntryId: "q1", message: "Required" }] }])
+    }, /no network record showing that no submit request was sent/],
+    ["an hCaptcha challenge on Ashby", { ...ashby, outcome: "challenged", challenge: HCAPTCHA, ashbyNetwork: ashbyNetwork([]) }, /a challenge other than Dover's Turnstile/],
+    ["a Turnstile challenge on Lever", { site: "lever", outcome: "challenged", challenge: TURNSTILE, text: LEVER_FORM, kind: "" }, /Turnstile challenge on a page other than Dover's/],
+    ["Lever's hCaptcha without Lever's form heading", {
+      site: "lever", outcome: "challenged", challenge: HCAPTCHA, text: LEVER_FORM.replace("\nSUBMIT YOUR APPLICATION", ""), kind: ""
+    }, /Lever's form heading/],
+    ["Lever's hCaptcha captured on another Lever posting", {
+      site: "lever", outcome: "challenged", challenge: HCAPTCHA, text: LEVER_FORM, kind: "",
+      url: "https://jobs.lever.co/fixture-robotics/9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d/apply"
+    }, /another address/],
+    ["an intact Lever capture with no challenge", { site: "lever", outcome: "unknown", text: LEVER_FORM, kind: "" }, /only with its hCaptcha/],
+    ["Dover's Turnstile with another alert text", {
+      site: "dover", outcome: "challenged", challenge: TURNSTILE, text: DOVER_FORM, kind: "", alertText: "Something went wrong"
+    }, /shows the site's error text/]
   ];
 
   it.each(REFUSED)("refuses %s and writes nothing", async (_name, item, reason) => {
     const database = disposableDatabase();
     const dataDir = disposableDirectory("internship-agent-never-taken-");
-    const pageUrl = item.url ?? (item.site === "ashby" ? ASHBY_RUN_URL : DOVER_EVIDENCE_URL);
+    const pageUrl = item.url ?? siteEvidenceUrl(item.site);
     const run = failedSubmit(database, item.site === "ashby"
       ? { company: "Fixture Robotics", applicationUrl: item.url === GREENHOUSE_RUN_URL ? GREENHOUSE_RUN_URL : ASHBY_RUN_URL, atsKind: "ashby" }
-      : { company: "Fixture Labs", applicationUrl: DOVER_RUN_URL, atsKind: "dover" });
+      : siteRun(item.site));
     await capture(database, dataDir, run, {
       outcome: item.outcome, url: pageUrl, bodyText: item.text, detail: item.detail ?? null, challenge: item.challenge ?? null,
       alertText: item.alertText, invalidFields: item.invalid ? [{ ref: "q1", label: "Email", error: "Enter a valid email." }] : [],
@@ -1556,6 +1607,64 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     expect(lines.at(-1)).toBe("Reopened 0; skipped 1.");
     expect(snapshot(database)).toEqual(before);
     expect(current(database, run).status).toBe("failed");
+    database.close();
+  });
+
+  /** A second automatic run of the same job, failed after an approved submit, as a pass after a reopen would leave it (Track 100). */
+  async function secondFailedRun(database: DatabaseSync, dataDir: string, first: BrowserRun, item: Case): Promise<BrowserRun> {
+    logApplicationEvent(database, { jobId: first.jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "APPLYING", detail: AUTO_START });
+    database.prepare("UPDATE jobs SET status = 'APPLYING' WHERE id = ?").run(first.jobId);
+    const created = new Date(Date.now() + 1_000).toISOString();
+    const run = saveBrowserRun(database, {
+      ...first, id: randomUUID(), status: "failed", confirmationText: null, submissionApprovedAt: new Date(Date.now() + 2_000).toISOString(),
+      createdAt: created, updatedAt: created
+    });
+    await capture(database, dataDir, run, {
+      outcome: item.outcome, url: siteEvidenceUrl(item.site), bodyText: item.text, alertText: item.alertText,
+      detail: item.detail ?? null, challenge: item.challenge ?? null, ashbyNetwork: item.ashbyNetwork, now: new Date(Date.now() + 3_000)
+    });
+    return run;
+  }
+
+  it.each([
+    ["Ashby's reCAPTCHA image challenge", ACCEPTED[5]![1]],
+    ["Dover's Turnstile", ACCEPTED[1]![1]]
+  ] as const)("reopens a posting only once after %s blocked its submit (Track 100)", async (_name, item) => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-never-taken-");
+    const first = await failedWith(database, dataDir, item);
+    receiptCheck(database, first);
+    expect(reopenUnsubmittedRun(database, dataDir, first.id, { reason: REASON }).run.status).toBe("cancelled");
+    const second = await secondFailedRun(database, dataDir, first, item);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(Date.now() + 4_000));
+      expect(activeHolds(database, dataDir, second.jobId)).toEqual([expect.objectContaining({ runId: second.id, reason: "manual-challenge", owner: "candidate" })]);
+      receiptCheck(database, second);
+      expect(unsubmittedEvidence(database, dataDir, second)?.kind).toBe(item.kind);
+      expect(reopenUnsubmittedBlocker(database, dataDir, second)).toBe(
+        "it was already reopened once after a CAPTCHA blocked its submit; the agent does not keep retrying past a site's CAPTCHA, so finish it by hand in your own browser.");
+      const before = snapshot(database);
+      expect(() => reopenUnsubmittedRun(database, dataDir, second.id, { reason: REASON })).toThrow(AutomaticRetryRefused);
+      expect(snapshot(database)).toEqual(before);
+    } finally { vi.useRealTimers(); }
+    database.close();
+  });
+
+  it("reopens a CAPTCHA-blocked submit when the posting's earlier reopen named other evidence (Track 100)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-never-taken-");
+    const first = await failedWith(database, dataDir, ashby);
+    receiptCheck(database, first);
+    expect(reopenUnsubmittedRun(database, dataDir, first.id, { reason: REASON }).evidence.kind).toBe("intact-form-evidence");
+    const second = await secondFailedRun(database, dataDir, first, ACCEPTED[5]![1]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date(Date.now() + 4_000));
+      receiptCheck(database, second);
+      expect(reopenUnsubmittedBlocker(database, dataDir, second)).toBeNull();
+      expect(reopenUnsubmittedRun(database, dataDir, second.id, { reason: REASON }).evidence.text).toBe(NEVER_TAKEN_TEXT["ashby-captcha-evidence"]);
+    } finally { vi.useRealTimers(); }
     database.close();
   });
 
@@ -2175,6 +2284,36 @@ describe("pipeline pass under a held lock", () => {
   });
 });
 
+type FakeMessage = Omit<MailHeader, "uid" | "messageId" | "bulk"> & { body: string };
+
+/** An in-memory read-only mailbox (no IMAP, no Gmail); `fail` makes every connection fail. */
+function fakeMailbox(messages: FakeMessage[], options: { fail?: boolean } = {}): { connect: MailSessionFactory; connects: () => number } {
+  let connects = 0;
+  const stored = messages.map(({ body, ...header }, index) => ({
+    header: { ...header, uid: index + 1, messageId: `<receipt-${index + 1}@example.test>`, bulk: false } satisfies MailHeader, body
+  }));
+  const connect: MailSessionFactory = async () => {
+    connects += 1;
+    if (options.fail) throw new Error("the mailbox is unreachable");
+    let close: () => void = () => {};
+    const closed = new Promise<void>((resolve) => { close = resolve; });
+    const session: MailSession = {
+      uidValidity: "1",
+      uidNext: stored.length + 1,
+      uidsAfter: async (after, filter) => stored
+        .filter(({ header }) => header.uid > after && (!filter?.since || header.receivedAt.getTime() >= filter.since.getTime()))
+        .map(({ header }) => header.uid),
+      headers: async (uids) => stored.filter(({ header }) => uids.includes(header.uid)).map(({ header }) => header),
+      bodyText: async (uid, maxBytes) => (stored.find(({ header }) => header.uid === uid)?.body ?? "").slice(0, maxBytes),
+      onNewMail: () => {},
+      closed,
+      close: async () => { close(); }
+    };
+    return session;
+  };
+  return { connect, connects: () => connects };
+}
+
 describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submitted (Track 66)", () => {
   const submitWait = { timeoutMs: 50, pollMs: 5 };
   // The candidate's decision (2026-11-27) on the possible submissions held with no receipt: "1. retry."
@@ -2198,36 +2337,6 @@ describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submi
     refreshApplicationHolds(database, dataDir);
     expect(storedActiveHolds(database, jobId)).toEqual([{ runId: failed.id, reason: "possible-submission" }]);
     return { jobId, run: failed };
-  }
-
-  type FakeMessage = Omit<MailHeader, "uid" | "messageId" | "bulk"> & { body: string };
-
-  /** An in-memory read-only mailbox (no IMAP, no Gmail); `fail` makes every connection fail. */
-  function fakeMailbox(messages: FakeMessage[], options: { fail?: boolean } = {}): { connect: MailSessionFactory; connects: () => number } {
-    let connects = 0;
-    const stored = messages.map(({ body, ...header }, index) => ({
-      header: { ...header, uid: index + 1, messageId: `<receipt-${index + 1}@example.test>`, bulk: false } satisfies MailHeader, body
-    }));
-    const connect: MailSessionFactory = async () => {
-      connects += 1;
-      if (options.fail) throw new Error("the mailbox is unreachable");
-      let close: () => void = () => {};
-      const closed = new Promise<void>((resolve) => { close = resolve; });
-      const session: MailSession = {
-        uidValidity: "1",
-        uidNext: stored.length + 1,
-        uidsAfter: async (after, filter) => stored
-          .filter(({ header }) => header.uid > after && (!filter?.since || header.receivedAt.getTime() >= filter.since.getTime()))
-          .map(({ header }) => header.uid),
-        headers: async (uids) => stored.filter(({ header }) => uids.includes(header.uid)).map(({ header }) => header),
-        bodyText: async (uid, maxBytes) => (stored.find(({ header }) => header.uid === uid)?.body ?? "").slice(0, maxBytes),
-        onNewMail: () => {},
-        closed,
-        close: async () => { close(); }
-      };
-      return session;
-    };
-    return { connect, connects: () => connects };
   }
 
   /** A trusted Greenhouse receipt for the seeded Northstar Systems posting, sent after the run's submit approval. */
@@ -2680,5 +2789,167 @@ describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submi
       expect(statusOf(database, run.jobId)).toBe("SUBMITTED");
       database.close();
     });
+  });
+});
+
+describe("Track 100: not-sent CAPTCHAs and never-clicked submits", () => {
+  const REASON = "Track 100: its evidence shows the site's CAPTCHA blocked the submit click, so the form was not sent";
+  const WORKDAY_RUN_URL = "https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Fixture-City/Software-Engineering-Intern_R-12345/apply";
+
+  /** A failed approved Ashby run whose only capture after the approval is the reCAPTCHA image challenge with no submit sent. */
+  async function captchaRun(database: DatabaseSync, dataDir: string, network: AshbySubmitNetwork | null = ashbyNetwork([])): Promise<BrowserRun> {
+    const run = failedSubmit(database, { company: "Fixture Robotics", applicationUrl: ASHBY_RUN_URL, atsKind: "ashby" });
+    await capture(database, dataDir, run, { outcome: "challenged", challenge: RECAPTCHA_IMAGE, url: ASHBY_RUN_URL, bodyText: ASHBY_FORM, ashbyNetwork: network });
+    return run;
+  }
+
+  /** A failed approved Workday run whose submit was never clicked: the footer button was not Submit (no capture saved). */
+  function neverClickedRun(database: DatabaseSync): BrowserRun {
+    const run = failedSubmit(database, { company: "Fixture Tools", applicationUrl: WORKDAY_RUN_URL, atsKind: "workday" });
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: WORKDAY_NOT_REVIEW_NOTE });
+    return run;
+  }
+
+  /** A trusted Ashby receipt for Fixture Robotics, sent after the run's approval. */
+  function ashbyReceipt(run: BrowserRun): FakeMessage {
+    return {
+      fromAddress: "no-reply@ashbyhq.com", fromName: "Fixture Robotics Hiring Team", subject: "Thank you for applying to Fixture Robotics",
+      receivedAt: new Date(Date.parse(run.submissionApprovedAt!) + 1_000),
+      body: "We have received your application for the Software Engineering Intern role at Fixture Robotics and will review it right away."
+    };
+  }
+
+  const pendingOf = (database: DatabaseSync, run: BrowserRun) =>
+    listApplicationReceiptAttempts(database).find((attempt) => attempt.runId === run.id)?.pending;
+
+  it("holds a CAPTCHA-blocked submit for the candidate, keeps checking its receipt, and a trusted receipt marks it submitted", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = await captchaRun(database, dataDir);
+    expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "manual-challenge", owner: "candidate" })]);
+    expect(pendingOf(database, run)).toBe(1);
+    const box = fakeMailbox([ashbyReceipt(run)]);
+    const checked = await checkPendingSubmissionReceipts({ database, dataDir, connect: box.connect });
+    expect(checked).toMatchObject({ pending: 1, mailbox: "checked", confirmed: [{ jobId: run.jobId, runId: run.id }] });
+    expect(current(database, run).status).toBe("submitted");
+    expect(statusOf(database, run.jobId)).toBe("SUBMITTED");
+    expect(storedActiveHolds(database, run.jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("holds a never-clicked submit as a manager fault and reopens it with no receipt check", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = neverClickedRun(database);
+    expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "automation-fault", owner: "manager" })]);
+    expect(pendingOf(database, run)).toBe(0);
+    expect(unsubmittedEvidence(database, dataDir, run)).toEqual({
+      kind: "never-clicked-evidence",
+      text: "its submit was never clicked (\"The Workday footer button is not Submit; the run is not on the Review step.\"), and no post-submit evidence was saved after its approval"
+    });
+    expect(reopenUnsubmittedBlocker(database, dataDir, run)).toBeNull();
+    expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
+    const reopened = reopenUnsubmittedRun(database, dataDir, run.id, { reason: REASON });
+    expect(reopened.run.status).toBe("cancelled");
+    expect(reopened.evidence.kind).toBe("never-clicked-evidence");
+    expect(statusOf(database, run.jobId)).toBe("READY_FOR_REVIEW");
+    database.close();
+  });
+
+  it.each([
+    ["a capture saved after the approval", "capture"],
+    ["a possible-submission note after the approval", "possible-note"],
+    ["another submit failure after the approval", "other-failure"]
+  ] as const)("keeps a pre-click failure with %s a possible submission", async (_name, variant) => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = neverClickedRun(database);
+    if (variant === "capture") {
+      await capture(database, dataDir, run, { outcome: "unknown", url: WORKDAY_RUN_URL, bodyText: "Review\nSubmit" });
+    } else {
+      logApplicationEvent(database, {
+        jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+        detail: variant === "possible-note" ? `${POSSIBLE_SUBMISSION_NOTE}the policy clicked the final submit.` : "Automatic submission failed: The page did not confirm the submit."
+      });
+    }
+    expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "possible-submission", owner: "manager" })]);
+    expect(unsubmittedEvidence(database, dataDir, run)).toBeNull();
+    expect(reopenUnsubmittedBlocker(database, dataDir, run)).toMatch(/^there is no evidence the site did not complete it/);
+    database.close();
+  });
+
+  it("keeps a Turnstile on Workable and an Ashby challenge with a submit in its record possible submissions", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const workableUrl = "https://apply.workable.com/fixture-labs/j/0A1B2C3D4E/apply/";
+    const workable = failedSubmit(database, { company: "Fixture Labs", applicationUrl: workableUrl, atsKind: "workable" });
+    await capture(database, dataDir, workable, { outcome: "challenged", challenge: TURNSTILE, url: workableUrl, bodyText: "Submitting…\nSubmit application" });
+    const sent = await captchaRun(database, dataDir, ashbyNetwork([{ resultType: "FormRender", fieldErrors: [{ fieldEntryId: "q1", message: "Required" }] }]));
+    const holds = refreshApplicationHolds(database, dataDir);
+    expect(holds.find((hold) => hold.runId === workable.id)).toMatchObject({ reason: "possible-submission", owner: "manager" });
+    expect(holds.find((hold) => hold.runId === sent.id)).toMatchObject({ reason: "possible-submission", owner: "manager" });
+    database.close();
+  });
+
+  it("runs the fresh receipt check itself: a dry run first, then the reopen", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = await captchaRun(database, dataDir);
+    refreshApplicationHolds(database, dataDir);
+    const ref = run.id.slice(0, 8);
+    const label = `${ref} Fixture Robotics — Software Engineering Intern (failed)`;
+    const text = NEVER_TAKEN_TEXT["ashby-captcha-evidence"];
+    const before = snapshot(database);
+    const dry = commandDeps(database, {
+      dataDir: () => dataDir, mailbox: fakeMailbox([]).connect, acquireLock: () => { throw new Error("a dry run must not take the lock"); }
+    });
+    expect(await runRetryCommand(["--run", ref, "--reopen-unsubmitted", "--reason", REASON, "--dry-run"], dry.deps)).toBe(0);
+    expect(dry.lines).toContain(`would reopen ${label} (${text}; fresh receipt check: absent, nothing recorded)`);
+    expect(dry.lines.at(-1)).toBe("Dry run: would reopen 1; skipped 0; nothing written.");
+    expect(dry.lock.taken).toBe(0);
+    expect(snapshot(database)).toEqual(before);
+    expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
+
+    const live = commandDeps(database, { dataDir: () => dataDir, mailbox: fakeMailbox([]).connect });
+    expect(await runRetryCommand(["--run", ref, "--reopen-unsubmitted", "--reason", REASON], live.deps)).toBe(0);
+    expect(live.lines).toContain(`reopened ${label}: cancelled as not submitted (${text}); the application is back to ready for review.`);
+    expect(live.lines).toContain("Reopened 1; skipped 0.");
+    expect(readApplicationReceiptCheck(database, run.id)?.result).toBe("absent");
+    expect(current(database, run).status).toBe("cancelled");
+    expect(statusOf(database, run.jobId)).toBe("READY_FOR_REVIEW");
+    expect(storedActiveHolds(database, run.jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("records a receipt its fresh check finds instead of reopening", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = await captchaRun(database, dataDir);
+    const ref = run.id.slice(0, 8);
+    const { deps, lines } = commandDeps(database, { dataDir: () => dataDir, mailbox: fakeMailbox([ashbyReceipt(run)]).connect });
+    expect(await runRetryCommand(["--run", ref, "--reopen-unsubmitted", "--reason", REASON], deps)).toBe(0);
+    expect(lines[0]).toMatch(new RegExp(`^receipt found for ${ref} Fixture Robotics .*: a trusted receipt matches this attempt, so it went through; the receipt is recorded, the application is marked submitted, and it is not reopened\\.$`));
+    expect(lines.slice(-2)).toEqual(["Reopened 0; skipped 1.", "Receipts found for 1 run(s): recorded as received and marked submitted, not reopened."]);
+    expect(current(database, run).status).toBe("submitted");
+    expect(statusOf(database, run.jobId)).toBe("SUBMITTED");
+    database.close();
+  });
+
+  it("skips the run when its fresh check cannot read the mailbox, or when no mailbox is set up", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track100-");
+    const run = await captchaRun(database, dataDir);
+    const ref = run.id.slice(0, 8);
+    const failing = commandDeps(database, { dataDir: () => dataDir, mailbox: fakeMailbox([], { fail: true }).connect });
+    expect(await runRetryCommand(["--run", ref, "--reopen-unsubmitted", "--reason", REASON], failing.deps)).toBe(1);
+    expect(failing.lines[0]).toMatch(/\(its fresh receipt check is unavailable, so it stays held\.\)$/);
+    expect(current(database, run).status).toBe("failed");
+
+    const none = commandDeps(database, { dataDir: () => dataDir });
+    expect(await runRetryCommand(["--run", ref, "--reopen-unsubmitted", "--reason", REASON], none.deps)).toBe(0);
+    expect(none.lines[0]).toMatch(/\(a completed receipt check for this attempt is required \(pnpm mail:scan --receipt [0-9a-f]{8}\)\.\)$/);
+    expect(none.lines.at(-1)).toBe("Reopened 0; skipped 1.");
+    expect(current(database, run).status).toBe("failed");
+    database.close();
   });
 });

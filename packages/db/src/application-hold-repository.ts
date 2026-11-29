@@ -173,9 +173,10 @@ function submitOnReceipt(database: DatabaseSync, jobId: string, runId: string): 
 }
 
 /**
- * Records a receipt check for a run. A trusted receipt ("confirmed") for a run held as a possible submission resolves
- * that hold and, since Track 85, marks the run submitted with RECEIPT_CONFIRMATION_TEXT and the job SUBMITTED, all in
- * one transaction (`submitOnReceipt` names the runs it skips). A stored confirmed check is never overwritten.
+ * Records a receipt check for a run. A trusted receipt ("confirmed") for a run held as a possible submission, or (since
+ * Track 100) as a CAPTCHA the candidate may have finished by hand, resolves that hold and, since Track 85, marks the run
+ * submitted with RECEIPT_CONFIRMATION_TEXT and the job SUBMITTED, all in one transaction (`submitOnReceipt` names the
+ * runs it skips). A stored confirmed check is never overwritten.
  */
 export function recordApplicationReceipt(database: DatabaseSync, hold: Pick<ApplicationHold, "jobId" | "runId">, result: ReceiptResult, proofRef: string | null, attemptedAt: string, at: string): void {
   if (!hold.runId) return;
@@ -192,7 +193,7 @@ export function recordApplicationReceipt(database: DatabaseSync, hold: Pick<Appl
     const current = getApplicationHold(database, hold.jobId, runId);
     if (current) {
       appendEvent(database, current, "receipt-check", at, proofRef, result);
-      if (result === "confirmed" && current.active && current.reason === "possible-submission") {
+      if (result === "confirmed" && current.active && (current.reason === "possible-submission" || current.reason === "manual-challenge")) {
         submitOnReceipt(database, hold.jobId, runId);
         resolveHold(database, current, at);
       }
@@ -231,7 +232,8 @@ export function recordApplicationHoldRetry(database: DatabaseSync, hold: Applica
 
 export function recordApplicationHoldReopen(database: DatabaseSync, jobId: string, runId: string, at: string): void {
   const hold = getApplicationHold(database, jobId, runId);
-  if (!hold?.active || hold.reason !== "possible-submission") return;
+  // Track 100: a CAPTCHA-blocked submit (manual-challenge) is reopened the same way; an automation fault's hold resolves on the next refresh.
+  if (!hold?.active || (hold.reason !== "possible-submission" && hold.reason !== "manual-challenge")) return;
   appendEvent(database, hold, "reopened-unsubmitted", at);
   resolveHold(database, hold, at);
 }
@@ -282,7 +284,9 @@ export function listApplicationReceiptAttempts(database: DatabaseSync): Applicat
     SELECT j.id AS jobId, r.id AS runId, j.company_name AS companyName, j.title, r.ats_kind AS atsKind,
       j.source_url AS sourceUrl, r.application_url AS applicationUrl, j.company_careers_url AS companyCareersUrl,
       COALESCE(r.submission_approved_at, r.updated_at) AS attemptedAt,
-      CASE WHEN h.active = 1 AND h.reason = 'possible-submission' THEN 1 ELSE 0 END AS pending
+      -- A CAPTCHA-blocked submit the candidate may finish by hand keeps its receipt checked (Track 100).
+      CASE WHEN h.active = 1 AND (h.reason = 'possible-submission'
+        OR (h.reason = 'manual-challenge' AND r.status = 'failed' AND r.submission_approved_at IS NOT NULL)) THEN 1 ELSE 0 END AS pending
     FROM browser_runs r JOIN jobs j ON j.id = r.job_id
     LEFT JOIN application_holds h ON h.run_id = r.id
     WHERE r.submission_approved_at IS NOT NULL OR r.status IN ('submitting', 'submitted')

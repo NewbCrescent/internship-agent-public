@@ -295,6 +295,55 @@ describe("submission receipt checks", () => {
     box.add({ ...receipt, body: receipt.body + "x".repeat(20_001) });
     expect(await catchUpSubmissionReceipt({ runId: "fixture-run", store, connect: async () => box.session(), now })).toBe("truncated");
   });
+
+  /**
+   * Track 100: receipt wordings captured from real employer mail on 2026-11-28 (company, names, and roles replaced),
+   * receipts that name only the company, and Workable's sender.
+   */
+  async function receiptResult(drafts: Draft[], attempts: ApplicationReceiptAttempt[], runId = "fixture-run"): Promise<string | null> {
+    const box = new FakeMailbox();
+    for (const draft of drafts) box.add(draft);
+    const store: ReceiptStore = { attempts: () => attempts, record: () => undefined };
+    return catchUpSubmissionReceipt({ runId, store, connect: async () => box.session(), now });
+  }
+  const ashbyAttempt: ApplicationReceiptAttempt = {
+    ...attempt, atsKind: "ashby", sourceUrl: "https://jobs.ashbyhq.com/acmerobotics/0b6c1f1e-4c1a-4f37-9d3e-2f0a7c1d5e11",
+    applicationUrl: "https://jobs.ashbyhq.com/acmerobotics/0b6c1f1e-4c1a-4f37-9d3e-2f0a7c1d5e11/application"
+  };
+  const roleless: Draft = {
+    ...receipt, subject: "Thank you for applying to Acme Robotics",
+    body: "Hi there, thanks for applying to Acme Robotics. Your application has been received and we will review it right away."
+  };
+
+  it.each<[string, Draft, ApplicationReceiptAttempt]>([
+    ["a role-less \"Thanks for applying to\" receipt", roleless, attempt],
+    ["Ashby's \"Thank you for your application to\" receipt", {
+      ...receipt, fromAddress: "no-reply@ashbyhq.com", subject: "Thank you for your application to Acme Robotics!",
+      body: "Hi there, Thank you for your application to Acme Robotics! We'll be in touch."
+    }, ashbyAttempt],
+    ["\"Your application is in\"", {
+      ...receipt, subject: "Thanks for applying to Acme Robotics",
+      body: "Thanks for applying to Acme Robotics. Your application is in, and our team will be taking a closer look."
+    }, attempt],
+    ["Workable's sender", {
+      ...receipt, fromAddress: "noreply@candidates.workablemail.com", subject: "Thanks for applying to Acme Robotics",
+      body: "Thank you for your interest and your application to Acme Robotics! We will review it soon."
+    }, { ...attempt, atsKind: "workable", sourceUrl: "https://apply.workable.com/acme-robotics/j/0A1B2C3D4E/", applicationUrl: null }]
+  ])("confirms %s for the one attempt at that company", async (_name, draft, target) => {
+    expect(await receiptResult([draft], [target])).toBe("confirmed");
+  });
+
+  it("keeps a receipt naming only the company ambiguous with two attempts there, and a title still decides", async () => {
+    const other: ApplicationReceiptAttempt = { ...attempt, runId: "other-run", title: "Hardware Test Intern", sourceUrl: "https://boards.greenhouse.io/acmerobotics/jobs/654321" };
+    expect(await receiptResult([roleless], [attempt, other])).toBe("ambiguous");
+    expect(await receiptResult([{ ...roleless, body: `${roleless.body} Role: Hardware Test Intern.` }], [attempt, other], "other-run")).toBe("confirmed");
+    expect(await receiptResult([{ ...roleless, body: `${roleless.body} Role: Hardware Test Intern.` }], [attempt, other])).toBe("absent");
+  });
+
+  it("does not read interest alone, or an application in progress, as a receipt", async () => {
+    expect(await receiptResult([{ ...receipt, subject: "Acme Robotics", body: "Thank you for your interest in Acme Robotics!" }], [attempt])).toBe("absent");
+    expect(await receiptResult([{ ...receipt, subject: "Acme Robotics", body: "Your application is in progress. Finish it any time." }], [attempt])).toBe("absent");
+  });
 });
 
 describe("Gmail IDLE watcher", () => {

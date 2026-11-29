@@ -10,13 +10,13 @@ import { refreshApplicationHolds } from "./application-holds";
 import type { MailSession, MailSessionFactory } from "./mail-watch";
 import { ATS_DOMAINS, atsTenant, companyKey, mailItemKey, senderDomain, verificationSubject, type MailHeader } from "./mail-outcomes";
 
-const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your application|your application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully))\b/i;
+const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your application|your application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|your application is in(?=[,.!]))\b/i;
 const NON_RECEIPT = /\b(?:verify (?:your )?(?:account|e-?mail)|verification code|activate your account|confirm your email|reset your password|application (?:is |was |has been )?(?:not (?:yet )?(?:received|submitted)|incomplete|unsubmitted)|(?:not|never|no|haven[’']t|hasn[’']t) (?:yet )?(?:received your application|application received|submitted)|(?:once|if|after) we (?:have )?received your application|finish (?:your|the) application|complete your application)\b/i;
 const PROVIDERS: Readonly<Record<string, readonly string[]>> = {
   greenhouse: ["greenhouse.io", "greenhouse-mail.io"], lever: ["lever.co"], ashby: ["ashbyhq.com"],
   workday: ["myworkday.com", "workday.com", "myworkdayjobs.com"], oracle: ["oraclecloud.com"],
   smartrecruiters: ["smartrecruiters.com"], jobvite: ["jobvite.com"], icims: ["icims.com"],
-  dover: ["dover.com"], rippling: ["rippling.com"]
+  dover: ["dover.com"], rippling: ["rippling.com"], workable: ["workable.com", "workablemail.com"]
 };
 const BODY_BYTES = 65_536;
 const MAX_UIDS = 300;
@@ -66,6 +66,15 @@ export function receiptHeaderRelevant(header: MailHeader, attempts: ReadonlyArra
     && (employerSender(domain, attempt) || providerSender(domain, attempt)));
 }
 
+/**
+ * The score of a receipt that names neither the posting's requisition nor its title (Track 100). postingMatch is only
+ * called for plausible attempts (an employer sender, or a provider sender with the company or ATS tenant named), and
+ * evaluateSubmissionReceipt still confirms only when exactly one attempt has the best score across all attempts
+ * (submitted and checklist ones included), so a receipt naming only the company confirms only when exactly one attempt
+ * at that company came before it; two attempts there stay ambiguous, and a title or requisition match still wins.
+ */
+const COMPANY_ONLY_SCORE = 0.5;
+
 function postingMatch(text: string, attempt: ApplicationReceiptAttempt): number {
   const requisition = [attempt.sourceUrl, attempt.applicationUrl].some((raw) => {
     const parsed = raw ? URL.parse(raw) : null;
@@ -76,7 +85,7 @@ function postingMatch(text: string, attempt: ApplicationReceiptAttempt): number 
   });
   if (requisition) return 2;
   const title = words(attempt.title);
-  return title.length >= 5 && hasPhrase(text, title) ? 1 : 0;
+  return title.length >= 5 && hasPhrase(text, title) ? 1 : COMPANY_ONLY_SCORE;
 }
 
 export type ReceiptMatch = { attempt: ApplicationReceiptAttempt; result: "confirmed" | "ambiguous" | "truncated"; proofRef: string | null };

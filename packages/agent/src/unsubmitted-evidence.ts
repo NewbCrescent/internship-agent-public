@@ -6,7 +6,7 @@ import {
   isAshbySpamCheck,
   readConfirmationFromText
 } from "@internship-agent/browser";
-import type { BrowserRun } from "@internship-agent/domain";
+import { isPossibleSubmissionNote, type BrowserRun } from "@internship-agent/domain";
 
 import type { StoredSubmitEvidence } from "./submit-evidence";
 
@@ -20,13 +20,26 @@ import type { StoredSubmitEvidence } from "./submit-evidence";
  * - Ashby's busy notice recorded at the last submit click (ASHBY_BUSY_DETAIL,
  *   Track 16): Ashby sent nothing for that click;
  * - Dover's Cloudflare Turnstile recorded as the challenge (Track 10);
+ * - Dover's Turnstile with Dover's own alert "Please complete the CAPTCHA
+ *   verification." (DOVER_CAPTCHA_ALERT, captured 2026-11-28; Track 100);
+ * - Ashby's reCAPTCHA image challenge after the click, with a network record
+ *   that lists no submit request (Track 100);
+ * - Lever's hCaptcha challenge on the run's own Lever /apply page that still
+ *   shows Lever's form heading (Track 100): Lever's apply page sends the form
+ *   only from hCaptcha's success callback, so a visible challenge means
+ *   nothing was posted (Lever's public apply page script, read 2026-11-28);
  * - an older capture (outcome "unknown", no detail) on an Ashby or Dover
  *   application page that still shows the filled form (the uploaded resume
  *   above the submit control), with, on Dover, a Turnstile marker in its text.
  * Every capture must be on the run's own application page and show no
  * confirmation, failure, correction, invalid field, or other challenge, and
- * still show the submit control. Anything else is refused with the signal
- * that is missing.
+ * still show the submit control (on Lever, its form heading). Anything else
+ * is refused with the signal that is missing.
+ *
+ * challengeNotSent and neverClickedNote (Track 100) read a failed submit as
+ * not sent for the hold refresh (application-holds.ts): every capture after
+ * the approval a CAPTCHA judged here as blocking the submit, or a submit that
+ * the timeline shows was never clicked.
  *
  * An Ashby capture with a network record (Track 22) is refused when the record
  * shows Ashby's reCAPTCHA rejection (a bot check is never retried), Ashby's
@@ -43,14 +56,38 @@ import type { StoredSubmitEvidence } from "./submit-evidence";
 
 /** The challenge detail challenge.ts and handshake-executor.ts record for a shown Turnstile frame (greenhouse-fixture-run.ts asserts it). */
 export const TURNSTILE_CHALLENGE_DETAIL = "a Cloudflare Turnstile challenge";
+/** The challenge details packages/browser/src/challenge.ts records for a shown reCAPTCHA image frame and an hCaptcha frame. */
+export const RECAPTCHA_IMAGE_CHALLENGE_DETAIL = "a reCAPTCHA image challenge";
+export const HCAPTCHA_CHALLENGE_DETAIL = "an hCaptcha challenge";
+/** Dover's own alert while its Turnstile is unchecked (captured 2026-11-28 on Dover). */
+export const DOVER_CAPTCHA_ALERT = /^please complete the captcha verification\.?$/i;
 
-export type NeverTakenKind = "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence";
+export type NeverTakenKind =
+  | "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence" | "ashby-captcha-evidence" | "lever-hcaptcha-evidence";
 
 export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "ashby-busy-evidence": "its post-submit evidence shows Ashby's \"We're updating your application\" notice at the last submit click, with the form still shown",
   "dover-turnstile-evidence": "its post-submit evidence shows Dover's unchecked Cloudflare Turnstile with the form still shown",
-  "intact-form-evidence": "its post-submit evidence shows the filled form still on the application page with its submit control, and no confirmation, error, or challenge"
+  "intact-form-evidence": "its post-submit evidence shows the filled form still on the application page with its submit control, and no confirmation, error, or challenge",
+  "ashby-captcha-evidence": "its post-submit evidence shows a reCAPTCHA image challenge after the submit click, and Ashby's network record shows no submit request was sent",
+  "lever-hcaptcha-evidence": "its post-submit evidence shows Lever's hCaptcha challenge after the submit click, still on the application page; Lever sends the form only once hCaptcha returns a token"
 };
+
+/** The kinds that are a CAPTCHA shown after the submit click with proof the form was not sent (Track 100). */
+export const CHALLENGE_NOT_SENT_KINDS: ReadonlySet<NeverTakenKind> = new Set<NeverTakenKind>([
+  "ashby-captcha-evidence", "lever-hcaptcha-evidence", "dover-turnstile-evidence"
+]);
+
+/**
+ * The pipeline's timeline note (AUTO_SUBMIT_FAILURE in pipeline-orchestrator.ts, plus the error
+ * packages/browser/src/ats/workday.ts clickSubmit throws before any click) when Workday's footer button is not Submit.
+ */
+export const WORKDAY_NOT_REVIEW_NOTE = "Automatic submission failed: The Workday footer button is not Submit; the run is not on the Review step.";
+/** The same note when the auto-submit found no submit control (handshake-executor.ts throws before any click). */
+export const NO_SUBMIT_CONTROL_NOTE = "Automatic submission failed: No submit control was found.";
+/** Submit failures logged before any submit click. */
+export const PRE_CLICK_FAILURE_NOTES: readonly string[] = [WORKDAY_NOT_REVIEW_NOTE, NO_SUBMIT_CONTROL_NOTE];
+const SUBMIT_FAILURE_PREFIX = "Automatic submission failed: ";
 
 export type CaptureVerdict = { kind: NeverTakenKind; text: string } | { refusal: string };
 
@@ -81,12 +118,23 @@ export function sameApplicationPage(runUrl: string, evidenceUrl: string): boolea
   return run !== null && evidence !== null && run === evidence;
 }
 
+const LEVER_APPLY_PATH = /^\/[^/]+\/[0-9a-f-]{36}\/apply$/i;
+
+/** A Lever application page: jobs.lever.co (or jobs.eu.lever.co) /<company>/<posting uuid>/apply. */
+function isLeverApplicationPage(url: string): boolean {
+  const parsed = URL.parse(url);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  return (host === "jobs.lever.co" || host === "jobs.eu.lever.co") && LEVER_APPLY_PATH.test(parsed.pathname.replace(/\/+$/, ""));
+}
+
 /** The site whose never-taken rules apply, by both URLs; null for any other site. */
-export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | null {
+export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | "lever" | null {
   if (isAshbyApplicationUrl(runUrl) && isAshbyApplicationUrl(evidenceUrl)) return "ashby";
   const run = applicationPageKey(runUrl);
   const evidence = applicationPageKey(evidenceUrl);
   if (run?.startsWith("dover:") && evidence?.startsWith("dover:")) return "dover";
+  if (isLeverApplicationPage(runUrl) && isLeverApplicationPage(evidenceUrl)) return "lever";
   return null;
 }
 
@@ -101,6 +149,9 @@ export function showsClosedPosting(capture: Pick<Capture, "text">): boolean {
 const FAILURE_TEXT = /\b(?:this field is required|(?:is|are) required(?=[.!])|please (?:fill|enter|select|complete|correct|fix|review|upload)|(?:is|are) (?:invalid|not valid)|invalid (?:email|phone|value|entry|input|format)|couldn['’]t submit|could not submit|unable to submit|failed to submit|submission failed|something went wrong|an error occurred|try again)\b/i;
 const ASHBY_SUBMIT_LINE = /^submit application$/i;
 const DOVER_SUBMIT_LINE = /^apply$/i;
+/** Lever's form heading, at the top of its apply page, so a clipped capture text still keeps it. */
+const LEVER_FORM_HEADING = /^submit your application$/i;
+const SUBMIT_OPERATION = /submit/i;
 const ASHBY_RESUME_LINE = /\.(?:pdf|docx?)$/i;
 const ASHBY_REPLACE_LINE = /^replace$/i;
 const DOVER_RESUME_LINE = /^Resume: .+\.(?:pdf|docx?)$/i;
@@ -113,11 +164,11 @@ function clip(text: string, max: number): string {
 /** Whether one capture shows the site never took the run's submit; the first missing signal otherwise. */
 export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Capture): CaptureVerdict {
   const site = captureSite(run.applicationUrl, capture.url);
-  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page" };
+  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, or on Lever's with its hCaptcha challenge" };
 
   // Ashby's network record (Track 22): what its server answered outranks what the page showed.
   const network = capture.ashbyNetwork ?? null;
-  // Only an Ashby page's record counts; site is "ashby" or "dover" here.
+  // Only an Ashby page's record counts; site is "ashby", "dover", or "lever" here.
   const noSubmitSent = site === "ashby" && network !== null && network.submits.length === 0;
   if (network !== null) {
     const submits = network.submits;
@@ -140,10 +191,19 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
   } else if (capture.outcome === "challenged" && capture.challenge === TURNSTILE_CHALLENGE_DETAIL) {
     if (site !== "dover") return { refusal: "shows a Turnstile challenge on a page other than Dover's, where it is not known to block the submit" };
     kind = "dover-turnstile-evidence";
+  } else if (capture.outcome === "challenged" && capture.challenge === RECAPTCHA_IMAGE_CHALLENGE_DETAIL && site === "ashby") {
+    // Track 100: the challenge proves nothing was sent only beside a record that lists no submit request.
+    if (network === null || network.submits.length > 0 || network.calls.some((call) => SUBMIT_OPERATION.test(call.operation))) {
+      return { refusal: "shows a reCAPTCHA image challenge on Ashby but has no network record showing that no submit request was sent" };
+    }
+    kind = "ashby-captcha-evidence";
+  } else if (capture.outcome === "challenged" && capture.challenge === HCAPTCHA_CHALLENGE_DETAIL && site === "lever") {
+    kind = "lever-hcaptcha-evidence";
   } else if (capture.outcome === "unknown" && capture.detail === null) {
+    if (site === "lever") return { refusal: "is read as never taken on Lever only with its hCaptcha challenge after the click" };
     kind = "intact-form";
   } else if (capture.outcome === "challenged") {
-    return { refusal: `shows a challenge other than Dover's Turnstile ("${clip(capture.challenge ?? "", 80)}")` };
+    return { refusal: `shows a challenge other than Dover's Turnstile, Ashby's reCAPTCHA image challenge with no submit sent, or Lever's hCaptcha ("${clip(capture.challenge ?? "", 80)}")` };
   } else if (capture.outcome === "unknown") {
     return { refusal: "carries a detail other than Ashby's busy notice" };
   } else {
@@ -152,15 +212,26 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
 
   if (!sameApplicationPage(run.applicationUrl, capture.url)) return { refusal: "was captured at another address than the run's application page" };
   if (capture.invalidFields.length > 0) return { refusal: "lists fields the site marked invalid" };
-  if (capture.alertText.trim() !== "") return { refusal: "shows the site's error text" };
-  if (kind !== "dover-turnstile-evidence" && capture.challenge !== null) return { refusal: "shows a challenge" };
+  const alert = capture.alertText.trim();
+  if (alert !== "" && !(kind === "dover-turnstile-evidence" && DOVER_CAPTCHA_ALERT.test(alert))) return { refusal: "shows the site's error text" };
+  if (!CHALLENGE_NOT_SENT_KINDS.has(kind as NeverTakenKind) && capture.challenge !== null) return { refusal: "shows a challenge" };
   const confirmation = readConfirmationFromText(capture.text);
   if (confirmation !== null) return { refusal: `shows confirmation text ("${clip(confirmation, 60)}")` };
-  const withoutBusyNotice = capture.text.replace(new RegExp(ASHBY_BUSY_NOTICE.source, "gi"), "");
-  // The page-text heuristic never outranks a network record that shows no submit request was sent.
-  if ((!noSubmitSent && FAILURE_TEXT.test(withoutBusyNotice)) || isAshbySpamCheck(capture.text)) return { refusal: "shows failure or correction text" };
+  let withoutBusyNotice = capture.text.replace(new RegExp(ASHBY_BUSY_NOTICE.source, "gi"), "");
+  // Dover's own CAPTCHA alert line ("Please complete the CAPTCHA verification.") is the challenge, not a failure.
+  if (kind === "dover-turnstile-evidence") {
+    withoutBusyNotice = withoutBusyNotice.split("\n").filter((line) => !DOVER_CAPTCHA_ALERT.test(line.trim())).join("\n");
+  }
+  // The page-text heuristic never outranks a network record that shows no submit request was sent, nor Lever's
+  // hCaptcha, which keeps Lever's form (and its required-field notes) on the page.
+  const skipFailureText = noSubmitSent || kind === "lever-hcaptcha-evidence";
+  if ((!skipFailureText && FAILURE_TEXT.test(withoutBusyNotice)) || isAshbySpamCheck(capture.text)) return { refusal: "shows failure or correction text" };
 
   const lines = capture.text.split("\n").map((line) => line.trim());
+  if (site === "lever") {
+    if (!lines.some((line) => LEVER_FORM_HEADING.test(line))) return { refusal: "does not show Lever's form heading (\"Submit your application\")" };
+    return { kind: kind as NeverTakenKind, text: NEVER_TAKEN_TEXT[kind as NeverTakenKind] };
+  }
   const submitLine = site === "ashby" ? ASHBY_SUBMIT_LINE : DOVER_SUBMIT_LINE;
   let submitIndex = -1;
   lines.forEach((line, index) => { if (submitLine.test(line)) submitIndex = index; });
@@ -185,4 +256,49 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
     }
   }
   return { kind, text: NEVER_TAKEN_TEXT[kind] };
+}
+
+type TimedCapture = Capture & Pick<StoredSubmitEvidence, "capturedAt">;
+
+/**
+ * (Track 100) Whether every capture saved at or after the run's submit approval is a CAPTCHA judgeSubmitCapture reads
+ * as blocking the submit (CHALLENGE_NOT_SENT_KINDS), so the form was not sent: the newest one's verdict, or null when
+ * the approval is missing or invalid, no capture is at or after it, or any capture there shows anything else.
+ * Captures come newest first, as readSubmitEvidence returns them. Pure.
+ */
+export function challengeNotSent(
+  run: Pick<BrowserRun, "applicationUrl" | "submissionApprovedAt">, captures: ReadonlyArray<TimedCapture>
+): { kind: NeverTakenKind; text: string } | null {
+  const approvedAt = Date.parse(run.submissionApprovedAt ?? "");
+  if (Number.isNaN(approvedAt)) return null;
+  const after = captures.filter((capture) => Date.parse(capture.capturedAt) >= approvedAt);
+  if (after.length === 0) return null;
+  const verdicts: Array<{ kind: NeverTakenKind; text: string }> = [];
+  for (const capture of after) {
+    if (capture.outcome !== "challenged") return null;
+    const verdict = judgeSubmitCapture(run, capture);
+    if (!("kind" in verdict) || !CHALLENGE_NOT_SENT_KINDS.has(verdict.kind)) return null;
+    verdicts.push(verdict);
+  }
+  return verdicts[0]!;
+}
+
+/**
+ * (Track 100) The pre-click submit failure (PRE_CLICK_FAILURE_NOTES) logged at or after the run's submit approval, when
+ * no capture was saved at or after it and no other submit failure or possible-submission note was logged at or after
+ * it (a run clicked once and later failed before a click stays a possible submission); null otherwise. Pure.
+ */
+export function neverClickedNote(
+  run: Pick<BrowserRun, "submissionApprovedAt">,
+  timeline: ReadonlyArray<{ detail: string | null; createdAt: string }>,
+  captures: ReadonlyArray<Pick<StoredSubmitEvidence, "capturedAt">>
+): string | null {
+  const approvedAt = Date.parse(run.submissionApprovedAt ?? "");
+  if (Number.isNaN(approvedAt)) return null;
+  if (captures.some((capture) => Date.parse(capture.capturedAt) >= approvedAt)) return null;
+  const since = timeline.filter((event) => Date.parse(event.createdAt) >= approvedAt);
+  const otherAttempt = since.some(({ detail }) => isPossibleSubmissionNote(detail)
+    || (detail !== null && detail.startsWith(SUBMIT_FAILURE_PREFIX) && !PRE_CLICK_FAILURE_NOTES.includes(detail)));
+  if (otherAttempt) return null;
+  return since.find(({ detail }) => detail !== null && PRE_CLICK_FAILURE_NOTES.includes(detail))?.detail ?? null;
 }

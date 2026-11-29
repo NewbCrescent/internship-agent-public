@@ -55,7 +55,10 @@ import {
 } from "./pipeline-orchestrator";
 import { catchUpSubmissionReceipt, type ReceiptStore } from "./submission-receipts";
 import { readJobEvidence, readSubmitEvidence, type StoredSubmitEvidence } from "./submit-evidence";
-import { judgeSubmitCapture, showsClosedPosting, type CaptureVerdict, type NeverTakenKind } from "./unsubmitted-evidence";
+import {
+  CHALLENGE_NOT_SENT_KINDS, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE, showsClosedPosting,
+  type CaptureVerdict, type NeverTakenKind
+} from "./unsubmitted-evidence";
 import { resolveWorkdayAccounts, workdayAccountSettings } from "./workday-account-service";
 import { putWorkdayAccount, readWorkdayAccounts, WorkdayAccountsFileError, type WorkdayAccountEntry } from "./workday-account-store";
 
@@ -72,9 +75,18 @@ import { putWorkdayAccount, readWorkdayAccounts, WorkdayAccountsFileError, type 
  * a run whose submit was clicked only with positive evidence that the site
  * did not complete it (Greenhouse's security-code email after the click, a
  * verification-code evidence capture, or post-submit evidence that shows the
- * site never took the click: Ashby's busy notice, Dover's Turnstile, or an
- * older capture of the intact form judged by unsubmitted-evidence.ts), never
- * one with a confirmation, and only after a fresh absent receipt check.
+ * site never took the click: Ashby's busy notice, Dover's Turnstile (also
+ * with Dover's "Please complete the CAPTCHA verification."), Ashby's
+ * reCAPTCHA image challenge with no submit request in its network record,
+ * Lever's hCaptcha, or an older capture of the intact form judged by
+ * unsubmitted-evidence.ts), never one with a confirmation, and only after a
+ * fresh absent receipt check, which the command runs itself when the mailbox
+ * is set up (Track 100). A run reopened after one of those CAPTCHAs (Dover's
+ * Turnstile included) is not reopened after a CAPTCHA again: the agent does
+ * not keep retrying past a site's CAPTCHA. A failed submit that was never
+ * clicked (Workday's footer button not Submit, or no submit control found,
+ * after the approval, with no post-submit evidence; Track 100) is reopened
+ * with no receipt check, since nothing was sent.
  * It also reopens a run held on Greenhouse's emailed security code (paused,
  * the approval withdrawn, that safeguard its only open pause, and only
  * verification-code evidence on a Greenhouse board since the timeline's
@@ -172,7 +184,7 @@ export function retryAutomaticRun(
 
 /** Why a failed submit is known not to have completed on the site (shown in output and the event). */
 export type UnsubmittedEvidence = {
-  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | NeverTakenKind; text: string;
+  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | "never-clicked-evidence" | NeverTakenKind; text: string;
 };
 
 const SECURITY_CODE_EMAIL_TEXT = "Greenhouse emailed a security code after the submit click";
@@ -209,7 +221,15 @@ export function unsubmittedEvidence(database: DatabaseSync, dataDir: string, run
   if (captured) return { kind: "verification-code-evidence", text: VERIFICATION_EVIDENCE_TEXT };
   // Every capture after the approval must show the site never took the click: an older confirmation or error vetoes a newer clean one.
   const captures = capturesAfterApproval(dataDir, run);
-  if (captures.length === 0) return null;
+  if (captures.length === 0) {
+    // Track 100: a submit the timeline shows was never clicked; a hold that named evidence means a capture was pruned.
+    const note = neverClickedNote(run, listApplicationEvents(database, run.jobId), readSubmitEvidence(dataDir, run));
+    if (note === null || getApplicationHold(database, run.jobId, run.id)?.evidenceRef) return null;
+    return {
+      kind: "never-clicked-evidence",
+      text: `its submit was never clicked ("${note.slice("Automatic submission failed: ".length)}"), and no post-submit evidence was saved after its approval`
+    };
+  }
   const verdicts = captures.map(({ verdict }) => verdict);
   const newest = verdicts[0]!;
   if (!verdicts.every((verdict) => "kind" in verdict) || !("kind" in newest)) return null;
@@ -288,13 +308,22 @@ function reopenEvidence(database: DatabaseSync, dataDir: string, run: BrowserRun
   return unsubmittedEvidence(database, dataDir, run);
 }
 
+/** The refusal for a second reopen after a CAPTCHA blocked the submit (Track 100). */
+const CAPTCHA_REOPENED_ONCE = "it was already reopened once after a CAPTCHA blocked its submit; the agent does not keep retrying past a site's CAPTCHA, so finish it by hand in your own browser.";
+
 /**
  * Why a run may not be reopened as not submitted, or null when it may: a
  * failed submit with positive noncompletion evidence and a fresh absent
  * receipt check, or a run held only on Greenhouse's emailed security code
- * (securityCodeHoldBlocker; no receipt check needed).
+ * (securityCodeHoldBlocker; no receipt check needed). Since Track 100 a
+ * CAPTCHA-blocked submit (CHALLENGE_NOT_SENT_KINDS, Dover's Turnstile
+ * included) is reopened at most once per posting, and a never-clicked submit
+ * needs no receipt check. `skipReceiptCheck` leaves out only the receipt
+ * check, so the command can tell whether that is all that is missing.
  */
-export function reopenUnsubmittedBlocker(database: DatabaseSync, dataDir: string, run: BrowserRun): string | null {
+export function reopenUnsubmittedBlocker(
+  database: DatabaseSync, dataDir: string, run: BrowserRun, options: { skipReceiptCheck?: boolean } = {}
+): string | null {
   const held = run.status === "paused-needs-input";
   if (run.status !== "failed" && !held) {
     return `it is ${run.status}; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code.`;
@@ -321,13 +350,24 @@ export function reopenUnsubmittedBlocker(database: DatabaseSync, dataDir: string
   if (held) return null;
   // Checked above for a failed run; repeated so the type narrows.
   if (!run.submissionApprovedAt) return "its submission was never approved, so its submit was never clicked; retry it without --reopen-unsubmitted.";
-  if (unsubmittedEvidence(database, dataDir, run) === null) {
+  const evidence = unsubmittedEvidence(database, dataDir, run);
+  if (evidence === null) {
     return `there is no evidence the site did not complete it (${unsubmittedEvidenceRefusal(database, dataDir, run)}); check the application on the site.`;
   }
-  if (!freshAbsentReceiptCheck(database, dataDir, run)) {
-    return `a completed receipt check for this attempt is required (pnpm mail:scan --receipt ${run.id.slice(0, 8)}).`;
+  if (CHALLENGE_NOT_SENT_KINDS.has(evidence.kind as NeverTakenKind)) {
+    const texts = [...CHALLENGE_NOT_SENT_KINDS].map((kind) => NEVER_TAKEN_TEXT[kind]);
+    const reopenedBefore = listApplicationEvents(database, run.jobId).some((event) => (event.detail ?? "").startsWith(REOPENED_UNSUBMITTED_PREFIX)
+      && texts.some((text) => event.detail!.includes(text)));
+    if (reopenedBefore) return CAPTCHA_REOPENED_ONCE;
   }
+  // Nothing was sent, so there is no receipt to check for.
+  if (evidence.kind === "never-clicked-evidence") return null;
+  if (!options.skipReceiptCheck && !freshAbsentReceiptCheck(database, dataDir, run)) return receiptCheckRequired(run);
   return null;
+}
+
+function receiptCheckRequired(run: BrowserRun): string {
+  return `a completed receipt check for this attempt is required (pnpm mail:scan --receipt ${run.id.slice(0, 8)}).`;
 }
 
 /**
@@ -450,11 +490,27 @@ export async function reopenOnCandidateVerdict(
   if (!run) throw new Error("The browser run is unknown.");
   const blocker = candidateVerdictBlocker(database, dataDir, run, possibleSubmissionRunIds(database, dataDir));
   if (blocker) return { kind: "refused", reason: blocker };
-  // The command already holds the database open, so the store reads and writes it directly (workspaceReceiptStore opens and closes it).
-  const store: ReceiptStore = options.dryRun
+  const store = retryReceiptStore(database, dataDir, run.id, options.dryRun);
+  const result = await catchUpSubmissionReceipt({
+    runId: run.id, store, connect: options.mailbox, ...(options.now ? { now: options.now } : {})
+  });
+  if (result === null) return { kind: "held", receipt: null, reason: "no pending possible-submission hold was found for its receipt check" };
+  if (result === "confirmed") return { kind: "receipt-found", recorded: !options.dryRun };
+  if (result !== "absent") return { kind: "held", receipt: result, reason: `its fresh receipt check is ${result}, so it stays held as a possible submission` };
+  if (options.dryRun) return { kind: "would-reopen" };
+  return { kind: "reopened", run: applyCandidateVerdictReopen(database, dataDir, run.id, reason, options.now ?? new Date()) };
+}
+
+/**
+ * The receipt store a retry command's fresh receipt check uses. The command already holds the database open, so the
+ * store reads and writes it directly (workspaceReceiptStore opens and closes it). A dry run refreshes no hold and
+ * records nothing, with the named run forced pending (the caller already checked that it is held); a live one refreshes
+ * the holds and records the result as `pnpm mail:scan --receipt` does.
+ */
+function retryReceiptStore(database: DatabaseSync, dataDir: string, runId: string, dryRun: boolean): ReceiptStore {
+  return dryRun
     ? {
-      // No hold refresh, so nothing is written; the observation above already holds this run as a possible submission.
-      attempts: () => listApplicationReceiptAttempts(database).map((attempt) => attempt.runId === run.id ? { ...attempt, pending: 1 } : attempt),
+      attempts: () => listApplicationReceiptAttempts(database).map((attempt) => attempt.runId === runId ? { ...attempt, pending: 1 } : attempt),
       record: () => {}
     }
     : {
@@ -464,14 +520,6 @@ export async function reopenOnCandidateVerdict(
       },
       record: (attempt, result, proofRef, at) => recordApplicationReceipt(database, attempt, result, proofRef, attempt.attemptedAt, at)
     };
-  const result = await catchUpSubmissionReceipt({
-    runId: run.id, store, connect: options.mailbox, ...(options.now ? { now: options.now } : {})
-  });
-  if (result === null) return { kind: "held", receipt: null, reason: "no pending possible-submission hold was found for its receipt check" };
-  if (result === "confirmed") return { kind: "receipt-found", recorded: !options.dryRun };
-  if (result !== "absent") return { kind: "held", receipt: result, reason: `its fresh receipt check is ${result}, so it stays held as a possible submission` };
-  if (options.dryRun) return { kind: "would-reopen" };
-  return { kind: "reopened", run: applyCandidateVerdictReopen(database, dataDir, run.id, reason, options.now ?? new Date()) };
 }
 
 /**
@@ -500,7 +548,7 @@ function applyCandidateVerdictReopen(database: DatabaseSync, dataDir: string, ru
 }
 
 /** The pipeline's timeline note when the auto-submit found no submit control (handshake-executor.ts throws before any click). */
-export const NEVER_CLICKED_EVENT = "Automatic submission failed: No submit control was found.";
+export const NEVER_CLICKED_EVENT = NO_SUBMIT_CONTROL_NOTE;
 export const CLOSED_UNSUBMITTED_PREFIX = "Closed as never submitted (";
 const CLOSED_EVIDENCE_TEXT = "the submit was never clicked: no submit control was found, and its post-submit evidence shows the posting closed";
 
@@ -986,7 +1034,12 @@ function resolveRef(database: DatabaseSync, typed: string): BrowserRun | string 
  * the lock. `--reopen-unsubmitted --reason "<text>"` (with `--run` only)
  * reopens failed submits instead, each only with evidence the site did not
  * complete it, and runs held on Greenhouse's emailed security code
- * (reopenUnsubmittedBlocker), printing `reopened` or `skipped`.
+ * (reopenUnsubmittedBlocker), printing `reopened` or `skipped`. When only the
+ * fresh receipt check is missing and the mailbox is set up, it runs that
+ * read-only check itself (Track 100): a receipt found prints `receipt found
+ * for` (recorded in a live run), an absent one lets the reopen go on (a dry
+ * run adds "fresh receipt check: absent, nothing recorded"), and anything
+ * else skips the run.
  * Adding `--candidate-verdict not-submitted` reopens named possible
  * submissions on the candidate's verdict instead of site evidence, each
  * after a fresh read-only receipt check (reopenOnCandidateVerdict), printing
@@ -1175,15 +1228,64 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
         }
         if (args.reopen) {
           const dataDir = io.dataDir(args.profile);
-          const blocker = reopenUnsubmittedBlocker(database, dataDir, target);
-          if (blocker) {
+          const others = reopenUnsubmittedBlocker(database, dataDir, target, { skipReceiptCheck: true });
+          if (others) {
             skipped += 1;
-            io.log(`skipped ${label} (${blocker})`);
+            io.log(`skipped ${label} (${others})`);
             continue;
+          }
+          let note = "";
+          const receiptBlocker = reopenUnsubmittedBlocker(database, dataDir, target);
+          if (receiptBlocker !== null) {
+            // Only the fresh receipt check is missing (Track 100): run it here when the mailbox is set up.
+            if (!io.mailbox) {
+              skipped += 1;
+              io.log(`skipped ${label} (${receiptBlocker})`);
+              continue;
+            }
+            let result: ReceiptResult | null;
+            try {
+              result = await catchUpSubmissionReceipt({
+                runId: target.id, store: retryReceiptStore(database, dataDir, target.id, args.dryRun), connect: io.mailbox
+              });
+            } catch (error) {
+              skipped += 1;
+              exit = 1;
+              io.log(`skipped ${label} (${clip(error instanceof Error ? error.message : String(error), 300)})`);
+              continue;
+            }
+            if (result === "confirmed") {
+              skipped += 1;
+              receipts += 1;
+              io.log(args.dryRun
+                ? `receipt found for ${label} (dry run, nothing recorded): a trusted receipt matches this attempt, so it went through and would not be reopened.`
+                : `receipt found for ${label}: a trusted receipt matches this attempt, so it went through; the receipt is recorded, the application is marked submitted, and it is not reopened.`);
+              continue;
+            }
+            if (result === null) {
+              skipped += 1;
+              io.log(`skipped ${label} (no pending receipt attempt was found for its fresh receipt check.)`);
+              continue;
+            }
+            if (result !== "absent") {
+              skipped += 1;
+              if (result === "unavailable") exit = 1;
+              io.log(`skipped ${label} (its fresh receipt check is ${result}, so it stays held.)`);
+              continue;
+            }
+            if (args.dryRun) note = "; fresh receipt check: absent, nothing recorded";
+            else {
+              const still = reopenUnsubmittedBlocker(database, dataDir, target);
+              if (still) {
+                skipped += 1;
+                io.log(`skipped ${label} (${still})`);
+                continue;
+              }
+            }
           }
           if (args.dryRun) {
             retried += 1;
-            io.log(`would reopen ${label} (${reopenEvidence(database, dataDir, target)!.text})`);
+            io.log(`would reopen ${label} (${reopenEvidence(database, dataDir, target)!.text}${note})`);
             continue;
           }
           try {

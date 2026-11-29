@@ -8,6 +8,7 @@ import { DiscordNotifyError, discordFailureStatus, sendDiscordDm, splitDiscordMe
 import { formatNotice, notifiedStatePath, notifyPass, passFailureItem, passNoticeItems, readNotifiedKeys, type NoticeItem,
   type NoticeLookup, type NoticePause } from "../../packages/agent/src/pass-notice";
 import type { PipelineReport } from "../../packages/agent/src/pipeline-orchestrator";
+import { CHALLENGE_NOT_SENT_NOTICE } from "../../packages/agent/src/application-holds";
 
 /**
  * Discord DM notices with an injected fetch and temporary data directories;
@@ -293,6 +294,18 @@ describe("pass notice items", () => {
     expect(text).toContain("It is never sent again.");
     expect(text).not.toContain("Errors:");
     expect(text.indexOf("Sent:")).toBeLessThan(text.indexOf("Sent, waiting for the receipt email:"));
+  });
+
+  it("tells the candidate to finish by hand a failed submit a CAPTCHA blocked after the click (Track 100)", () => {
+    const runs: Record<string, FakeRun> = { [JOB_HELD]: { id: RUN_HELD, status: "failed", pauses: [] } };
+    const hold = {
+      key: `run:${RUN_HELD}`, jobId: JOB_HELD, runId: RUN_HELD, owner: "candidate" as const, reason: "manual-challenge" as const,
+      identity: "a".repeat(64), evidenceRef: null, sourceEventId: null, revision: 1, active: 1, updatedAt: "2026-11-28T10:00:00.000Z"
+    };
+    const items = passNoticeItems(emptyReport(), { ...lookupFor(runs), holds: [hold] });
+    const held = items.filter((entry) => entry.section === "held");
+    expect(held).toHaveLength(1);
+    expect(held[0]!.lines).toEqual([`• Company ${JOB_HELD.slice(0, 4)} — Software Engineer Intern (run ${RUN_HELD.slice(0, 8)})`, `  ${CHALLENGE_NOT_SENT_NOTICE}`]);
   });
 
   it("says a sent item's record was saved locally, never its path or file", () => {
