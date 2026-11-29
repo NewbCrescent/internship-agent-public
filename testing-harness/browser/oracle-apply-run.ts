@@ -60,6 +60,20 @@
  * timeout); a box the site puts back unchecked pauses after that one click,
  * never clicked again (20).
  *
+ * Track 106 (oracle-ce-pills.html: question texts and layout captured
+ * 2026-11-29 from a refused submit's evidence, pill markup derived from
+ * Oracle's public CE bundle 2607.26; each fails on the old code): Oracle's
+ * single-choice pill questions are read as radio questions once their
+ * buttons are drawn (required from the label's class, Title optional), a
+ * choice clicks its pill once and reads it back, a chosen pill is never
+ * clicked, and a pill the site does not keep is unfillable after one click
+ * (21); a start run answers 18+, work authorization, and sponsorship from
+ * saved facts, leaves the current-employment and Covered DoD questions to
+ * the candidate, leaves Title empty, and pauses on a required multi-select
+ * pill it cannot read, so auto-submit is blocked (22); and Oracle's refused
+ * submit names the questions it marked as invalid fields, a field-errors
+ * hold, not a refusal (23).
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -78,7 +92,18 @@ import {
   type MailMessage,
   type VerificationMailboxFactory
 } from "@internship-agent/agent";
-import { applyDecisions, createApplicationPage, createPlaywrightPage, oracleApplySteps, recognizeForm } from "@internship-agent/browser";
+import {
+  applyDecisions,
+  choicesNotTaken,
+  createApplicationPage,
+  createPlaywrightPage,
+  invalidFieldPauses,
+  oracleApplySteps,
+  recognizeForm,
+  submitAndConfirm,
+  SubmissionNeedsInput,
+  type InvalidField
+} from "@internship-agent/browser";
 import {
   createDatabase,
   LOCAL_CANDIDATE_ID,
@@ -90,7 +115,7 @@ import {
   saveCandidateFact,
   seedDevelopmentData
 } from "@internship-agent/db";
-import { standingStatementDecision, type StandingConsentSettings } from "@internship-agent/domain";
+import { autoSubmitBlockers, standingStatementDecision, type FillDecision, type StandingConsentSettings } from "@internship-agent/domain";
 
 const PREFIX = "internship-agent-oracle-apply-";
 const EMAIL = "jordan@example.test";
@@ -111,13 +136,27 @@ const DEFAULT_TERMS = "I agree with the terms and conditions";
 const ODA = "oda-work-summary-text-area|input";
 const DATA: StandingConsentSettings = { acceptDataConsent: true, signAttestations: false };
 const STEP_WAIT = { timeoutMs: 8_000, pollMs: 100 };
+/** (Track 106) The pill questions' field ids in oracle-ce-pills.html and their (fictional) texts. */
+const PILL = {
+  title: "oracle-choice-title-25", q1: "oracle-choice-FIXQ1-41", q2: "oracle-choice-FIXQ2-42", q3: "oracle-choice-FIXQ3-43",
+  q4: "oracle-choice-FIXQ4-44", q5: "oracle-choice-FIXQ5-45"
+};
+const Q1 = "Are you currently employed by Examplar Group or one of Examplar Group’s operating companies?";
+const Q2 = "Are you, or have you been in the last 2 years, a “Covered DoD official”?";
+const Q3 = "Are you 18 years of age or older?";
+const Q4 = "Are you currently legally authorized to work in the United States?";
+const Q5 = "Do you now or will you in the future require sponsorship for a work visa?";
+const UNREAD_LABEL = "Which fixture teams interest you?";
 
 type Scenario = {
   flow: "new" | "pin" | "identity" | "already" | "stuck" | "captcha-after"; terms: string | null; captcha: boolean; pagination: "single" | "multi";
   route?: string; emailLabel?: string; nextMode?: "form" | "outside"; delay?: number; sessionEmail?: string;
   /** (Track 103) The section served: the base one (oracle-ce-section.html), the phone-and-address one (oracle-ce-address.html),
-   * or (Track 105) the one with Oracle's hidden-control checkboxes (oracle-ce-checkbox.html). */
-  section?: "base" | "address" | "checkbox"; popup?: "grid" | "listbox"; keep?: boolean;
+   * (Track 105) the one with Oracle's hidden-control checkboxes (oracle-ce-checkbox.html), or (Track 106) the one with
+   * Oracle's pill questions (oracle-ce-pills.html). */
+  section?: "base" | "address" | "checkbox" | "pills"; popup?: "grid" | "listbox"; keep?: boolean;
+  /** (Track 106) The pills section adds a required multi-select pill question. */
+  unread?: boolean;
   /** (Track 104) 1: a second place shares the ZIP; 2: a second row names the saved city with another county. */
   sharedZip?: 0 | 1 | 2;
   /** (Track 104) How long a typed geography search shows it is loading, and how long a parent list's loading placeholder stays (ms). */
@@ -125,7 +164,7 @@ type Scenario = {
 };
 type FixtureState = { email: string; terms: boolean; nextClicks: number; verifyClicks: number; resendClicks: number; codeRequests: number };
 
-function saveFact(database: DatabaseSync, key: "authorized_to_work" | "requires_sponsorship" | "available_start_date" | "county", scope: { kind: "country"; code: string } | { kind: "global" }, value: boolean | string) {
+function saveFact(database: DatabaseSync, key: "authorized_to_work" | "requires_sponsorship" | "available_start_date" | "county" | "age_18_or_older", scope: { kind: "country"; code: string } | { kind: "global" }, value: boolean | string) {
   saveCandidateFact(database, {
     candidateId: LOCAL_CANDIDATE_ID, key, scope, value, source: "user",
     sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-09-22T12:00:00.000Z"
@@ -191,6 +230,7 @@ async function main(): Promise<void> {
     const sectionTemplate = fixture("oracle-ce-section.html");
     const addressTemplate = fixture("oracle-ce-address.html");
     const checkboxTemplate = fixture("oracle-ce-checkbox.html");
+    const pillsTemplate = fixture("oracle-ce-pills.html");
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
     const emailDocument = () => {
       let html = emailTemplate
@@ -204,7 +244,10 @@ async function main(): Promise<void> {
       else html = html.replaceAll("__TERMS__", scenario.terms);
       return html;
     };
-    const sectionDocument = () => scenario.section === "checkbox" ? checkboxTemplate.replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
+    const sectionDocument = () => scenario.section === "pills" ? pillsTemplate
+      .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
+      .replaceAll("__UNREAD__", scenario.unread ? "1" : "0")
+      : scenario.section === "checkbox" ? checkboxTemplate.replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
       : scenario.section === "address" ? addressTemplate
       .replaceAll("__POPUP__", scenario.popup ?? "grid")
       .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
@@ -387,11 +430,12 @@ async function main(): Promise<void> {
       };
     });
     /** A start run from `url` in a fresh database; the report, or the error it stopped with. */
-    const startRun = async (name: string, url: string, next: Scenario, place = false) => {
+    const startRun = async (name: string, url: string, next: Scenario, place = false, extra?: (database: DatabaseSync) => void) => {
       scenario = next;
       codeRequestedAt = null;
       const database = createDatabase(join(temp, `${name}.sqlite`));
       const jobId = approvedJob(database, place);
+      extra?.(database);
       try {
         const report = await startBrowserRun(jobId, url, {
           database, dataDir: join(temp, `data-${name}`), openPage, renderPdf, voiceDrafter: null,
@@ -703,6 +747,149 @@ async function main(): Promise<void> {
       }
       check(JSON.stringify(record.labelClicks) === JSON.stringify({ "dq-option-101": 1 }) && record.changes === 1, `${name}: clicks ${JSON.stringify(record.labelClicks)}, changes ${record.changes}`);
       check(elapsed < 8_000, `${name}: the fill took ${elapsed} ms`);
+      await tab.close();
+    }
+
+    // Track 106: the pills section's record (localStorage "fixture-oracle-pills").
+    type PillRecord = { values: Record<string, string>; clicks: Record<string, number>; submitClicks: number };
+    const pillRecord = (tab: Page) => tab.evaluate(() => JSON.parse(localStorage.getItem("fixture-oracle-pills") || "{}") as PillRecord);
+    const decide = (fieldId: string, action: FillDecision["action"], value: string | null): FillDecision =>
+      ({ fieldId, action, value, basis: null, reason: "Fixture answer", pause: null });
+    const pillsScenario = (extra: Partial<Scenario> = {}): Scenario => ({
+      flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single", section: "pills", ...extra
+    });
+
+    // (21) Track 106: Oracle's single-choice pill questions are read as radio questions once Preact drew their buttons; a
+    // choice clicks its pill once and reads it back, a chosen pill is never clicked, a pill the site does not keep is
+    // unfillable after one click; a required multi-select pill question is an unread question.
+    scenarios += 1;
+    for (const keep of [true, false]) {
+      const name = keep ? "pills" : "pills not kept";
+      const tab = await open({ section: "pills", keep }, `https://${HOST}${SECTION_PATH}`);
+      check(await oracleApplySteps(tab).formReady(STEP_WAIT), `${name}: the section never read as drawn`);
+      const page = createPlaywrightPage(tab);
+      const form = recognizeForm(tab.url(), await tab.title(), await page.collectControls());
+      const fieldLine = JSON.stringify(form.fields.map((field) => [field.id, field.kind, field.label, field.required, field.options, field.currentValue]));
+      const expected: Array<[string, string, boolean, string[], string | undefined]> = [
+        [PILL.title, "Title", false, ["Doctor", "Miss", "Mr.", "Mrs.", "Ms."], undefined],
+        [PILL.q1, Q1, true, ["Yes", "No"], undefined],
+        [PILL.q2, Q2, true, ["Yes", "No"], undefined],
+        [PILL.q3, Q3, true, ["Yes", "No"], undefined],
+        [PILL.q4, Q4, true, ["Yes", "No"], "Yes"],
+        [PILL.q5, Q5, true, ["Yes", "No"], undefined]
+      ];
+      for (const [id, label, required, options, current] of expected) {
+        const field = form.fields.find((candidate) => candidate.id === id);
+        check(field?.kind === "radio" && field.label === label && field.required === required
+          && JSON.stringify(field.options) === JSON.stringify(options) && field.currentValue === current, `${name}: ${id} read as ${JSON.stringify(field)} (fields ${fieldLine})`);
+      }
+      check(!form.fields.some((field) => ["Yes", "No", "Doctor"].includes(field.label)), `${name}: a pill read as its own field (${fieldLine})`);
+      check(!form.fields.some((field) => field.id.startsWith("unread-question-")), `${name}: an unread question was read (${fieldLine})`);
+      const decisions = [
+        decide(PILL.q3, "choose", "Yes"), decide(PILL.q4, "choose", "Yes"), decide(PILL.q5, "choose", "No"),
+        decide(PILL.title, "skip", null), decide(PILL.q1, "choose", "Maybe")
+      ];
+      const started = Date.now();
+      const result = await applyDecisions(page, form, decisions);
+      const elapsed = Date.now() - started;
+      await tab.waitForTimeout(300);
+      const record = await pillRecord(tab);
+      const q1Unfilled = { fieldId: PILL.q1, reason: "the option was not found" };
+      if (keep) {
+        check(result.applied === 3 && result.skipped === 1 && JSON.stringify(result.unfilled) === JSON.stringify([q1Unfilled]), `${name}: ${JSON.stringify(result)}`);
+        check(record.values.q3 === "Yes" && record.values.q4 === "Yes" && record.values.q5 === "No" && record.values.q1 === undefined && record.values.title === undefined,
+          `${name}: model ${JSON.stringify(record.values)}`);
+        const notTaken = await choicesNotTaken(page, form, decisions.filter((decision) => decision.fieldId !== PILL.q1));
+        check(notTaken.length === 0, `${name}: choices not taken ${JSON.stringify(notTaken)}`);
+      } else {
+        check(result.unfilled.some((entry) => entry.fieldId === PILL.q3 && entry.reason === "the site did not keep the choice")
+          && result.unfilled.some((entry) => entry.fieldId === PILL.q1 && entry.reason === q1Unfilled.reason), `${name}: ${JSON.stringify(result)}`);
+        check(record.values.q3 === undefined, `${name}: model ${JSON.stringify(record.values)}`);
+      }
+      check(JSON.stringify(record.clicks) === JSON.stringify({ q3: 1, q5: 1 }), `${name}: clicks ${JSON.stringify(record.clicks)}`);
+      check(elapsed < 8_000, `${name}: the fill took ${elapsed} ms`);
+      await tab.close();
+    }
+    {
+      const name = "pills unread";
+      const tab = await open({ section: "pills", unread: true }, `https://${HOST}${SECTION_PATH}`);
+      check(await oracleApplySteps(tab).formReady(STEP_WAIT), `${name}: the section never read as drawn`);
+      const form = recognizeForm(tab.url(), await tab.title(), await createPlaywrightPage(tab).collectControls());
+      const fieldLine = JSON.stringify(form.fields.map((field) => [field.id, field.kind, field.label, field.required]));
+      const unread = form.fields.filter((field) => field.id.startsWith("unread-question-"));
+      check(unread.length === 1 && unread[0]!.kind === "unknown" && unread[0]!.required && unread[0]!.label === UNREAD_LABEL, `${name}: unread ${fieldLine}`);
+      check(!form.fields.some((field) => field.kind === "radio" && field.label === UNREAD_LABEL), `${name}: the multi-select read as a radio (${fieldLine})`);
+      check(form.fields.filter((field) => field.id.startsWith("oracle-choice-")).length === 6, `${name}: pill questions ${fieldLine}`);
+      await tab.close();
+    }
+
+    // (22) Track 106: a start run answers 18+, work authorization, and sponsorship from saved facts, leaves the
+    // current-employment and Covered DoD questions to the candidate and Title empty, so auto-submit is blocked; a required
+    // multi-select pill question it cannot read pauses too.
+    for (const unread of [false, true]) {
+      scenarios += 1;
+      const name = unread ? "pills-unread" : "pills";
+      const { database, report, error } = await startRun(name, JOB, pillsScenario({ unread }), false,
+        (db) => saveFact(db, "age_18_or_older", { kind: "global" }, true));
+      check(error === null, `${name} run: stopped: ${error?.message ?? ""}`);
+      const pauses = (report?.run.pauses ?? []).filter((pause) => pause.status === "open");
+      const pillIds = new Set(Object.values(PILL));
+      const pillPauses = pauses.filter((pause) => pillIds.has(pause.fieldId));
+      check(JSON.stringify(pillPauses.map((pause) => [pause.fieldId, pause.label])) === JSON.stringify([[PILL.q1, Q1], [PILL.q2, Q2]]),
+        `${name} run: pill pauses ${pauseLine(pillPauses)}`);
+      const expectedLabels = unread ? [Q1, Q2, UNREAD_LABEL] : [Q1, Q2];
+      check(JSON.stringify(pauses.map((pause) => pause.label).sort()) === JSON.stringify([...expectedLabels].sort()), `${name} run: pauses ${pauseLine(pauses)}`);
+      if (unread) {
+        const unreadPause = pauses.find((pause) => pause.label === UNREAD_LABEL);
+        check(unreadPause !== undefined && unreadPause.fieldId.startsWith("unread-question-")
+          && unreadPause.question.startsWith(`The agent could not fill "${UNREAD_LABEL}"`), `${name} run: unread pause ${pauseLine(unreadPause ? [unreadPause] : [])}`);
+      }
+      const decisions = report?.run.decisions ?? [];
+      const decisionOf = (id: string) => decisions.find((decision) => decision.fieldId === id);
+      check(decisionOf(PILL.q3)?.action === "choose" && decisionOf(PILL.q3)?.value === "Yes", `${name} run: 18+ ${JSON.stringify(decisionOf(PILL.q3))}`);
+      check(decisionOf(PILL.q4)?.action === "choose" && decisionOf(PILL.q4)?.value === "Yes", `${name} run: work authorization ${JSON.stringify(decisionOf(PILL.q4))}`);
+      check(decisionOf(PILL.q5)?.action === "choose" && decisionOf(PILL.q5)?.value === "No", `${name} run: sponsorship ${JSON.stringify(decisionOf(PILL.q5))}`);
+      check(decisionOf(PILL.title)?.action === "skip", `${name} run: Title ${JSON.stringify(decisionOf(PILL.title))}`);
+      check(!decisions.some((decision) => (decision.fieldId === PILL.q1 || decision.fieldId === PILL.q2) && (decision.action === "choose" || decision.action === "fill")),
+        `${name} run: a statement of fact was answered ${JSON.stringify(decisions.filter((decision) => decision.fieldId === PILL.q1 || decision.fieldId === PILL.q2))}`);
+      const tab = tabs.at(-1);
+      const record = tab ? await pillRecord(tab) : null;
+      check(record?.values.q3 === "Yes" && record.values.q4 === "Yes" && record.values.q5 === "No" && record.values.q1 === undefined && record.values.q2 === undefined
+        && record.values.title === undefined, `${name} run: model ${JSON.stringify(record?.values)}`);
+      check(JSON.stringify(record?.clicks) === JSON.stringify({ q3: 1, q5: 1 }) && record?.submitClicks === 0, `${name} run: clicks ${JSON.stringify(record)}`);
+      const blockers = report ? autoSubmitBlockers(report.run) : [];
+      check(blockers.includes("The form has unanswered questions waiting for you."), `${name} run: auto-submit blockers ${JSON.stringify(blockers)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (23) Track 106: Oracle's refused submit (its validation summary and the rows it marks invalid) names the pill
+    // questions as invalid fields: a field-errors hold with a pause per question, never a refusal.
+    scenarios += 1;
+    {
+      const name = "pills refused";
+      const tab = await open({ section: "pills" }, `https://${HOST}${SECTION_PATH}`);
+      check(await oracleApplySteps(tab).formReady(STEP_WAIT), `${name}: the section never read as drawn`);
+      const page = createPlaywrightPage(tab);
+      const form = recognizeForm(tab.url(), await tab.title(), await page.collectControls());
+      const decisions = [decide("lastName-23", "fill", "Rivera"), decide("firstName-24", "fill", "Jordan"), decide(PILL.q3, "choose", "Yes")];
+      await applyDecisions(page, form, decisions);
+      let caught: unknown = null;
+      try {
+        await submitAndConfirm(page, { timeoutMs: 1_500, pollMs: 100 });
+      } catch (error) {
+        caught = error;
+      }
+      check(caught instanceof SubmissionNeedsInput, `${name}: the submit threw ${caught instanceof Error ? `${caught.constructor.name}: ${caught.message}` : String(caught)}`);
+      if (caught instanceof SubmissionNeedsInput) {
+        const invalid: InvalidField[] = caught.invalidFields;
+        check(caught.evidence.outcome === "field-errors", `${name}: outcome ${caught.evidence.outcome}`);
+        check(JSON.stringify(invalid.map((field) => [field.ref, field.label])) === JSON.stringify([[PILL.q1, Q1], [PILL.q2, Q2], [PILL.q5, Q5]])
+          && invalid.every((field) => field.error.startsWith("This info is required.")), `${name}: invalid fields ${JSON.stringify(invalid)}`);
+        const held = invalidFieldPauses(form, decisions, [], invalid);
+        check(JSON.stringify(held.pauses.map((pause) => pause.fieldId)) === JSON.stringify([PILL.q1, PILL.q2, PILL.q5]), `${name}: pauses ${pauseLine(held.pauses)}`);
+      }
+      check((await pillRecord(tab)).submitClicks === 1, `${name}: submit clicks ${(await pillRecord(tab)).submitClicks}`);
       await tab.close();
     }
 

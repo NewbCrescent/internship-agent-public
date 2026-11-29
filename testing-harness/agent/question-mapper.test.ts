@@ -861,6 +861,20 @@ describe("held-question wordings (Track 79; wordings from held runs, fictional c
     expect(await mapper.map("How did you first hear about us?")).toMatchObject({ status: "MAPPED", key: "how_heard" });
   });
 
+  it("(Track 106) Oracle's Yes/No pill questions map as before", async () => {
+    expect(await mapper.map("Are you 18 years of age or older?")).toMatchObject({ status: "MAPPED", key: "age_18_or_older", scope: { kind: "global" } });
+    expect(await mapper.map("Are you currently legally authorized to work in the United States?")).toMatchObject({
+      status: "MAPPED", key: "authorized_to_work", scope: { kind: "country", code: "US" }
+    });
+    expect(await mapper.map("Do you now or will you in the future require sponsorship for a work visa?", { postingCountryCode: "us" })).toMatchObject({
+      status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" }
+    });
+    // Statements of fact about the candidate stay with the candidate: never widened here.
+    expect(await mapper.map("Are you, or have you been in the last 2 years, a “Covered DoD official”?")).toMatchObject({ status: "AMBIGUOUS" });
+    const employed = await mapper.map("Are you currently employed by Examplar Group or one of Examplar Group’s operating companies?", { companyName: "Fixture Robotics" });
+    expect(employed.status).not.toBe("MAPPED");
+  });
+
   it("reads the posting title's one country when its locations give none", () => {
     const base = { companyName: "Fixture Co", compensation: null };
     expect(postingQuestionContext({ ...base, locations: [], title: "Software Engineering Intern (US) - Summer 2027" }).postingCountryCode).toBe("US");

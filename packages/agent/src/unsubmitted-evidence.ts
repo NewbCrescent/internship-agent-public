@@ -4,6 +4,7 @@ import {
   ASHBY_RECAPTCHA_REJECTED,
   isAshbyApplicationUrl,
   isAshbySpamCheck,
+  isOracleCandidateExperienceUrl,
   readConfirmationFromText
 } from "@internship-agent/browser";
 import { isPossibleSubmissionNote, type BrowserRun } from "@internship-agent/domain";
@@ -30,7 +31,12 @@ import type { StoredSubmitEvidence } from "./submit-evidence";
  *   nothing was posted (Lever's public apply page script, read 2026-11-28);
  * - an older capture (outcome "unknown", no detail) on an Ashby or Dover
  *   application page that still shows the filled form (the uploaded resume
- *   above the submit control), with, on Dover, a Turnstile marker in its text.
+ *   above the submit control), with, on Dover, a Turnstile marker in its text;
+ * - Oracle Candidate Experience's own validation summary ("You have N issues
+ *   that need to be fixed before you can submit your application.") after the
+ *   click, on the run's own job's section page with its Submit control still
+ *   shown (Track 106): Oracle checks the form before it sends anything
+ *   (judgeOracleCapture).
  * Every capture must be on the run's own application page and show no
  * confirmation, failure, correction, invalid field, or other challenge, and
  * still show the submit control (on Lever, its form heading). Anything else
@@ -63,14 +69,16 @@ export const HCAPTCHA_CHALLENGE_DETAIL = "an hCaptcha challenge";
 export const DOVER_CAPTCHA_ALERT = /^please complete the captcha verification\.?$/i;
 
 export type NeverTakenKind =
-  | "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence" | "ashby-captcha-evidence" | "lever-hcaptcha-evidence";
+  | "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence" | "ashby-captcha-evidence" | "lever-hcaptcha-evidence"
+  | "oracle-validation-evidence";
 
 export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "ashby-busy-evidence": "its post-submit evidence shows Ashby's \"We're updating your application\" notice at the last submit click, with the form still shown",
   "dover-turnstile-evidence": "its post-submit evidence shows Dover's unchecked Cloudflare Turnstile with the form still shown",
   "intact-form-evidence": "its post-submit evidence shows the filled form still on the application page with its submit control, and no confirmation, error, or challenge",
   "ashby-captcha-evidence": "its post-submit evidence shows a reCAPTCHA image challenge after the submit click, and Ashby's network record shows no submit request was sent",
-  "lever-hcaptcha-evidence": "its post-submit evidence shows Lever's hCaptcha challenge after the submit click, still on the application page; Lever sends the form only once hCaptcha returns a token"
+  "lever-hcaptcha-evidence": "its post-submit evidence shows Lever's hCaptcha challenge after the submit click, still on the application page; Lever sends the form only once hCaptcha returns a token",
+  "oracle-validation-evidence": "its post-submit evidence shows Oracle's own validation summary (\"You have N issues that need to be fixed before you can submit your application.\") with its Submit control still on the form; Oracle checks the form before it sends anything"
 };
 
 /** The kinds that are a CAPTCHA shown after the submit click with proof the form was not sent (Track 100). */
@@ -128,13 +136,26 @@ function isLeverApplicationPage(url: string): boolean {
   return (host === "jobs.lever.co" || host === "jobs.eu.lever.co") && LEVER_APPLY_PATH.test(parsed.pathname.replace(/\/+$/, ""));
 }
 
+/** (Track 106) Oracle CE's validation summary after a submit click it refused before sending (captured 2026-11-29, run <run id>). */
+export const ORACLE_VALIDATION_SUMMARY = /^You have \d+ issues? that needs? to be fixed before you can submit your application\./i;
+
+/** (Track 106) An Oracle CE job's key: host and path up to `/job/<id>`, so the run's email-step address and its section page are one application. Null otherwise. */
+function oracleJobKey(url: string): string | null {
+  if (!isOracleCandidateExperienceUrl(url)) return null;
+  const parsed = URL.parse(url);
+  const job = parsed ? /^(.*\/job\/[^/]+)(?:\/|$)/.exec(parsed.pathname) : null;
+  return parsed && job ? `${parsed.hostname.toLowerCase()}${job[1]}` : null;
+}
+
 /** The site whose never-taken rules apply, by both URLs; null for any other site. */
-export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | "lever" | null {
+export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | "lever" | "oracle" | null {
   if (isAshbyApplicationUrl(runUrl) && isAshbyApplicationUrl(evidenceUrl)) return "ashby";
   const run = applicationPageKey(runUrl);
   const evidence = applicationPageKey(evidenceUrl);
   if (run?.startsWith("dover:") && evidence?.startsWith("dover:")) return "dover";
   if (isLeverApplicationPage(runUrl) && isLeverApplicationPage(evidenceUrl)) return "lever";
+  // (Track 106) The same job is checked in judgeOracleCapture.
+  if (oracleJobKey(runUrl) !== null && oracleJobKey(evidenceUrl) !== null) return "oracle";
   return null;
 }
 
@@ -164,11 +185,12 @@ function clip(text: string, max: number): string {
 /** Whether one capture shows the site never took the run's submit; the first missing signal otherwise. */
 export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Capture): CaptureVerdict {
   const site = captureSite(run.applicationUrl, capture.url);
-  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, or on Lever's with its hCaptcha challenge" };
+  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, on Lever's with its hCaptcha challenge, or on Oracle's with its validation summary" };
+  if (site === "oracle") return judgeOracleCapture(run, capture);
 
   // Ashby's network record (Track 22): what its server answered outranks what the page showed.
   const network = capture.ashbyNetwork ?? null;
-  // Only an Ashby page's record counts; site is "ashby", "dover", or "lever" here.
+  // Only an Ashby page's record counts; site is "ashby", "dover", or "lever" here (Oracle is judged above).
   const noSubmitSent = site === "ashby" && network !== null && network.submits.length === 0;
   if (network !== null) {
     const submits = network.submits;
@@ -256,6 +278,32 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
     }
   }
   return { kind, text: NEVER_TAKEN_TEXT[kind] };
+}
+
+/**
+ * (Track 106) An Oracle CE capture reads as never taken only when it shows Oracle's own validation summary after the click
+ * (`ORACLE_VALIDATION_SUMMARY` at the start of its alert text, outcome "refused" or "field-errors"): Oracle checks the form
+ * before it sends anything. It must be on the run's own job, on a section page (`/apply/section/<n>`), show no challenge
+ * and no confirmation, and still show its Submit control (a "Submit" line). Its required-field notes and invalid fields
+ * are the summary's own, so they do not refuse it.
+ */
+function judgeOracleCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Capture): CaptureVerdict {
+  if (capture.outcome !== "refused" && capture.outcome !== "field-errors") {
+    return { refusal: `records the outcome "${capture.outcome}"; on Oracle only its validation summary after the click shows the submit was not taken` };
+  }
+  if (!ORACLE_VALIDATION_SUMMARY.test(capture.alertText.trim())) {
+    return { refusal: "does not show Oracle's validation summary (\"You have N issues that need to be fixed before you can submit your application.\")" };
+  }
+  const runJob = oracleJobKey(run.applicationUrl);
+  if (runJob === null || runJob !== oracleJobKey(capture.url)) return { refusal: "was captured at another address than the run's application page" };
+  if (!/\/apply\/section\/\d+\/?$/.test(URL.parse(capture.url)?.pathname ?? "")) return { refusal: "was not captured on the application form's section page" };
+  if (capture.challenge !== null) return { refusal: "shows a challenge" };
+  const confirmation = readConfirmationFromText(capture.text);
+  if (confirmation !== null) return { refusal: `shows confirmation text ("${clip(confirmation, 60)}")` };
+  if (!capture.text.split("\n").some((line) => /^submit$/i.test(line.trim()))) {
+    return { refusal: "does not show the submit control (\"Submit\") still on the form" };
+  }
+  return { kind: "oracle-validation-evidence", text: NEVER_TAKEN_TEXT["oracle-validation-evidence"] };
 }
 
 type TimedCapture = Capture & Pick<StoredSubmitEvidence, "capturedAt">;

@@ -231,17 +231,25 @@ async function read(page: Page): Promise<{ screen: OracleApplyScreen; inspection
 
 /**
  * The visible form controls of an Oracle section (inputs other than hidden and
- * file inputs, text areas, and lists) inside its application form, outside the
- * "Import your profile" box and Oracle Digital Assistant's chatbot. Runs in
- * the page; self-contained.
+ * file inputs, text areas, lists, and Oracle's pill buttons, Track 106) inside
+ * its application form, outside the "Import your profile" box and Oracle
+ * Digital Assistant's chatbot. (Track 106) Zero while a visible pill list
+ * (`ul.cx-select-pills-container`) holds no button yet: Preact draws the list
+ * empty and fills its buttons a moment later, so the section is not drawn
+ * until then (a list that never fills only costs formReady its timeout, and
+ * then collectControlsIn's unread-question pass pauses on it). Runs in the
+ * page; self-contained.
  */
 export function countOracleFormControlsIn(root: Element): number {
   const scope = root.querySelector("form.apply-flow__content-form") ?? root.querySelector("form.apply-flow") ?? root.querySelector("main") ?? root;
-  return Array.from(scope.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, select')).filter((element) => {
+  const counted = (element: Element): boolean => {
     if (element.closest('.apply-flow-block--profile-import, .apply-flow-profile-import, [id^="oda-"], .oda-chat-wrapper')) return false;
     if (element.getClientRects().length === 0) return false;
     return getComputedStyle(element).visibility !== "hidden";
-  }).length;
+  };
+  const drawing = Array.from(scope.querySelectorAll("ul.cx-select-pills-container")).some((list) => counted(list) && !list.querySelector("button"));
+  if (drawing) return 0;
+  return Array.from(scope.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, select, ul.cx-select-pills-container button')).filter(counted).length;
 }
 
 /** The visible validation or alert text inside the email box's form, collapsed. Runs in the page. */

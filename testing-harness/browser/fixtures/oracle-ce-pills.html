@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <title>Robotics Software Intern - Fixture Robotics Careers</title>
+  <style>
+    /* Pill rules reduced from the tenant's public CE stylesheet (static.oracle.com oj-hcm-ce 2607.26 main-minimal.css), read 2026-11-29. */
+    .cx-select-pills-container { display: flex; gap: 5px; justify-content: flex-start; flex-wrap: wrap; list-style: none; margin: 0; padding: 0 }
+    .cx-select-pill-section { color: #5a6c77; min-height: 39px; min-width: fit-content; max-width: 100%; display: flex; justify-content: center; gap: 10px; font-weight: 600; padding: 8px 10px 9px 10px; border-radius: 20px; background-color: #fff; border: 1px solid #ccc; margin: 0 5px 5px 0; cursor: pointer }
+    .cx-select-pill-section--selected { color: #345; border: 1px solid #345 }
+    /* Modelled: the live capture's text shows no "*", so the star is drawn by CSS. */
+    .input-row__label--required-star::after { content: "*"; color: #b00 }
+    .input-row__validation { color: #b00 }
+  </style>
+</head>
+<body>
+  <!--
+    A fictional Oracle Cloud HCM Candidate Experience application section ("Fixture Robotics", served at
+    .../job/<id>/apply/section/1) holding Oracle's single-choice pill questions (Track 106). Every label is fictional.
+    The question texts and the layout are CAPTURED from the 2026-11-29 submit evidence and screenshot of an Oracle CE
+    grid-release tenant (run <run id>), with the company names replaced by fictional ones. The row, label, and pill
+    markup is DERIVED from Oracle's public CE bundle 2607.26: `cx-select-form-element` with at most ten options and no LOV
+    draws the Preact component `cx-select-pills` (ul.cx-select-pills-container[role=radiogroup] > li[role=presentation] >
+    button.cx-select-pill-section[role=radio][aria-checked] > span.cx-select-pill-name, no input), `form-element-label`
+    draws the label (its required class and a CSS-drawn star), and `cx-multiselectlist-form-element` draws the
+    multi-select variant (ul[role=list] > li[role=listitem] > button[aria-pressed]). Preact draws each list empty first and
+    fills its buttons a moment later (here 400 ms after load). A small script stands in for Preact and Knockout.
+    __KEEP__ "1" | "0" (0: the "18 years" question's model refuses a change, so its pill stays unchosen).
+    __UNREAD__ "1" | "0" (1 adds a required multi-select pill question).
+    localStorage "fixture-oracle-pills" records { values: { q: text }, clicks: { q: n }, submitClicks: n }.
+  -->
+  <div id="fixture" data-keep="__KEEP__" data-unread="__UNREAD__"></div>
+  <div id="fixture-summary" class="notifications__item" role="alert" hidden></div>
+  <main class="app-main">
+    <form novalidate class="apply-flow standard-apply-flow" id="section-form">
+      <h1 class="apply-flow-header">Job application form</h1>
+      <div class="apply-flow-block">
+        <h2 class="apply-flow-block__title">Contact Information</h2>
+        <div class="apply-flow-block__form-list">
+          <div class="input-row input-row--text"><form-element-label><label class="input-row__label input-row__label--required" for="lastName-23" aria-labelledby="labelText-lastName-23"><span class="input-row__linebreak" id="labelText-lastName-23">Last Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container"><input class="input-row__control" id="lastName-23" name="lastName" type="text" data-question="lastName"></div></div>
+          <div class="input-row input-row--text"><form-element-label><label class="input-row__label input-row__label--required" for="firstName-24" aria-labelledby="labelText-firstName-24"><span class="input-row__linebreak" id="labelText-firstName-24">First Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container"><input class="input-row__control" id="firstName-24" name="firstName" type="text" data-question="firstName"></div></div>
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label" for="title-25" aria-labelledby="labelText-title-25 instructionsText-title-25"><span class="input-row__linebreak" id="labelText-title-25">Title</span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="title"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Title" data-question="title" data-options="Doctor|Miss|Mr.|Mrs.|Ms."></ul></div><div class="input-row__control-decorator"></div></div></div>
+        </div>
+      </div>
+      <div class="apply-flow-block">
+        <h2 class="apply-flow-block__title">Application Questions</h2>
+        <div class="apply-flow-block__form-list">
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label input-row__label--required" for="FIXQ1-41" aria-labelledby="labelText-FIXQ1-41 instructionsText-FIXQ1-41"><span class="input-row__linebreak" id="labelText-FIXQ1-41">Are you currently employed by Examplar Group or one of Examplar Group’s operating companies?</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ1"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Are you currently employed by Examplar Group or one of Examplar Group’s operating companies?" data-question="q1" data-options="Yes|No"></ul></div><div class="input-row__control-decorator"></div></div></div>
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label input-row__label--required" for="FIXQ2-42" aria-labelledby="labelText-FIXQ2-42 instructionsText-FIXQ2-42"><span class="input-row__linebreak" id="labelText-FIXQ2-42">Are you, or have you been in the last 2 years, a “Covered DoD official”?</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ2"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Are you, or have you been in the last 2 years, a “Covered DoD official”?" data-question="q2" data-options="Yes|No"></ul></div><div class="input-row__control-decorator"></div></div></div>
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label input-row__label--required" for="FIXQ3-43" aria-labelledby="labelText-FIXQ3-43 instructionsText-FIXQ3-43"><span class="input-row__linebreak" id="labelText-FIXQ3-43">Are you 18 years of age or older?</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ3"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Are you 18 years of age or older?" data-question="q3" data-options="Yes|No"></ul></div><div class="input-row__control-decorator"></div></div></div>
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label input-row__label--required" for="FIXQ4-44" aria-labelledby="labelText-FIXQ4-44 instructionsText-FIXQ4-44"><span class="input-row__linebreak" id="labelText-FIXQ4-44">Are you currently legally authorized to work in the United States?</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ4"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Are you currently legally authorized to work in the United States?" data-question="q4" data-options="Yes|No" data-selected="Yes"></ul></div><div class="input-row__control-decorator"></div></div></div>
+          <div class="input-row input-row--has-picker"><form-element-label><label class="input-row__label input-row__label--required" for="FIXQ5-45" aria-labelledby="labelText-FIXQ5-45 instructionsText-FIXQ5-45"><span class="input-row__linebreak" id="labelText-FIXQ5-45">Do you now or will you in the future require sponsorship for a work visa?</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ5"><div><ul class="cx-select-pills-container" role="radiogroup" aria-label="Do you now or will you in the future require sponsorship for a work visa?" data-question="q5" data-options="Yes|No"></ul></div><div class="input-row__control-decorator"></div></div></div>
+          <div id="fixture-unread-slot"></div>
+        </div>
+      </div>
+    </form>
+    <footer class="apply-flow-pagination__buttons">
+      <button type="button" class="button apply-flow-pagination__submit-button" id="fixture-submit">Submit</button>
+    </footer>
+  </main>
+  <script>
+    (() => {
+      const fixture = document.getElementById("fixture");
+      const keep = fixture.dataset.keep !== "0";
+      const record = { values: {}, clicks: {}, submitClicks: 0 };
+      const save = () => localStorage.setItem("fixture-oracle-pills", JSON.stringify(record));
+      save();
+      // The unread variant: a required multi-select pill question (cx-multiselectlist-form-element), drawn at once.
+      if (fixture.dataset.unread === "1") {
+        const row = document.createElement("div");
+        row.className = "input-row input-row--has-picker";
+        const question = "Which fixture teams interest you?";
+        row.innerHTML = `<form-element-label><label class="input-row__label input-row__label--required" for="FIXQ6-46" aria-labelledby="labelText-FIXQ6-46 instructionsText-FIXQ6-46"><span class="input-row__linebreak" id="labelText-FIXQ6-46">${question}</span><span class="input-row__label--required-star" aria-hidden="true"></span></label></form-element-label><div class="input-row__control-container reset-z-index" data-qa="FIXQ6"><div><ul class="cx-select-pills-container" role="list" aria-label="${question}" data-question="q6">`
+          + ["Robotics", "Platform"].map((option) => `<li role="listitem"><button type="button" class="cx-select-pill-section" aria-pressed="false" tabindex="0"><span class="cx-select-pill-name"> ${option}</span><span class="cx-select-pill__plus-icon"></span></button></li>`).join("")
+          + `</ul></div><div class="input-row__control-decorator"></div></div>`;
+        document.getElementById("fixture-unread-slot").replaceWith(row);
+      }
+      const pillName = (button) => (button.querySelector(".cx-select-pill-name")?.textContent ?? "").trim();
+      // Preact's cx-select-pills: the list is drawn empty, then its buttons are filled in an effect.
+      setTimeout(() => {
+        for (const list of document.querySelectorAll('ul.cx-select-pills-container[role="radiogroup"]')) {
+          const selected = list.dataset.selected ?? null;
+          list.innerHTML = list.dataset.options.split("|").map((option, index) => {
+            const chosen = option === selected;
+            return `<li role="presentation"><button type="button" class="cx-select-pill-section${chosen ? " cx-select-pill-section--selected" : ""}" role="radio" aria-checked="${chosen}" aria-disabled="false" tabindex="${index === 0 ? 0 : -1}"><span class="cx-select-pill-name"> ${option}</span></button></li>`;
+          }).join("");
+          if (selected !== null) record.values[list.dataset.question] = selected;
+        }
+        save();
+      }, 400);
+      document.addEventListener("click", (event) => {
+        const button = event.target instanceof Element ? event.target.closest("button.cx-select-pill-section") : null;
+        if (!button) return;
+        const list = button.closest("ul.cx-select-pills-container");
+        const question = list.dataset.question;
+        if (list.getAttribute("role") === "radiogroup") {
+          record.clicks[question] = (record.clicks[question] || 0) + 1;
+          // The model refuses a change: the pill stays as it was.
+          if (!keep && question === "q3") { save(); return; }
+          for (const other of list.querySelectorAll("button.cx-select-pill-section")) {
+            const chosen = other === button;
+            other.setAttribute("aria-checked", String(chosen));
+            other.classList.toggle("cx-select-pill-section--selected", chosen);
+          }
+          record.values[question] = pillName(button);
+        } else {
+          button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
+          record.values[question] = Array.from(list.querySelectorAll('button[aria-pressed="true"]')).map(pillName).join(", ");
+        }
+        save();
+      });
+      document.getElementById("fixture-submit").addEventListener("click", () => {
+        record.submitClicks += 1;
+        const unanswered = [];
+        for (const label of document.querySelectorAll("label.input-row__label.input-row__label--required")) {
+          const row = label.closest(".input-row");
+          const input = row.querySelector("input");
+          const radios = row.querySelector('ul[role="radiogroup"]');
+          const list = row.querySelector('ul[role="list"]');
+          const empty = input ? input.value.trim() === ""
+            : radios ? !radios.querySelector('[aria-checked="true"]')
+              : list ? !list.querySelector('[aria-pressed="true"]') : false;
+          if (empty) unanswered.push(row);
+        }
+        const total = unanswered.length;
+        if (total > 0) {
+          unanswered.forEach((row, index) => {
+            row.classList.add("input-row--invalid");
+            const container = row.querySelector(".input-row__control-container");
+            if (!container.querySelector(".input-row__validation")) {
+              const note = document.createElement("p");
+              note.className = "input-row__validation";
+              note.setAttribute("role", "alert");
+              note.textContent = `This info is required. (${index + 1} out of ${total} issues)`;
+              container.append(note);
+            }
+          });
+          const summary = document.getElementById("fixture-summary");
+          summary.textContent = `You have ${total} issues that need to be fixed before you can submit your application.`;
+          summary.hidden = false;
+        } else {
+          document.querySelector("main").innerHTML = "<h1>Thank you for applying</h1>";
+        }
+        save();
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -46,7 +46,7 @@ import {
 import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
 import { matchSuggestion } from "./autofill-planner";
 import { findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
-import { isSubmitControl, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
+import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
 import {
   capturePostSubmitEvidence,
   classifyUnconfirmed,
@@ -946,6 +946,12 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       await control.fill(value, { timeout: 10_000 });
     },
     chooseOption: async (field, option) => {
+      // (Track 106) Oracle's single-choice pill list: never the generic radio paths below (their last fallback checks the first
+      // radio named like the option anywhere on the page).
+      if (field.kind === "radio" && field.id.startsWith(ORACLE_CHOICE_ID_PREFIX)) {
+        await chooseOraclePill(page, within(), root(), field, option);
+        return;
+      }
       if (field.widget === "autocomplete") {
         await chooseSuggestion(page, await locateField(field), field, option);
         return;
@@ -1521,6 +1527,50 @@ async function checkGroupOption(page: Page, group: Locator, option: string): Pro
   throw new FieldUnfillable("the site did not keep the choice");
 }
 
+/**
+ * (Track 106) Picks `option` in Oracle CE's single-choice pill list (collectControlsIn tags it `data-ia-pill-group`): the
+ * one button whose text is the option (an option not there, or two, is unfillable); a button already chosen is left
+ * alone (never clicked), a disabled one is unfillable, otherwise it is clicked once and read back until two reads 200 ms
+ * apart show it chosen (`aria-checked`/`aria-pressed` "true" or the selected class); a choice the site does not keep is
+ * unfillable after that one click, never clicked again. A list whose tag a redraw dropped is collected again once (tags only).
+ */
+async function chooseOraclePill(page: Page, scope: Page | Locator, rootLocator: Locator, field: BrowserField, option: string): Promise<void> {
+  const selector = `ul[data-ia-pill-group="${cssValue(field.id)}"]`;
+  let group = scope.locator(selector);
+  if ((await group.count().catch(() => 0)) !== 1) {
+    await ensureNameShim(page);
+    await rootLocator.evaluate(collectControlsIn).catch(() => []);
+    group = scope.locator(selector);
+    if ((await group.count().catch(() => 0)) !== 1) throw new FieldUnfillable("the question is no longer on the page");
+  }
+  const buttons = group.locator("button.cx-select-pill-section");
+  await ensureNameShim(page);
+  const states = await buttons.evaluateAll((elements) => elements.map((element) => ({
+    text: element.querySelector(".cx-select-pill-name")?.textContent ?? element.textContent ?? "",
+    chosen: element.getAttribute("aria-checked") === "true" || element.getAttribute("aria-pressed") === "true" || element.classList.contains("cx-select-pill-section--selected"),
+    disabled: (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true"
+  })));
+  const wanted = choiceText(option);
+  const matches = states.flatMap((state, index) => (choiceText(state.text) === wanted ? [index] : []));
+  if (matches.length === 0) throw new FieldUnfillable("the option was not found");
+  if (matches.length > 1) throw new FieldUnfillable("more than one option matched");
+  const index = matches[0]!;
+  if (states[index]!.chosen) return;
+  if (states[index]!.disabled) throw new FieldUnfillable("the site does not let this choice be changed");
+  const target = buttons.nth(index);
+  await target.click({ timeout: 10_000 });
+  const kept = () => target.evaluate((element) => element.getAttribute("aria-checked") === "true" || element.getAttribute("aria-pressed") === "true"
+    || element.classList.contains("cx-select-pill-section--selected"), undefined, { timeout: 2_000 }).catch(() => false);
+  let seen = false;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const now = await kept();
+    if (now && seen) return;
+    seen = now;
+    await page.waitForTimeout(200);
+  }
+  throw new FieldUnfillable("the site did not keep the choice");
+}
+
 /** A tag collectControlsIn gives a control with neither id nor name (refOf). */
 const TAGGED_CONTROL = /^ia-control-\d+$/;
 
@@ -2041,12 +2091,12 @@ function readInvalidFieldsIn(root: Element): InvalidField[] {
     const input = element as HTMLInputElement;
     return !(TOKEN.test(input.name ?? "") || TOKEN.test(input.id ?? ""));
   };
+  const unstar = (text: string): string => {
+    let value = text;
+    for (let guard = 0; guard < 3 && MARKER.test(value); guard += 1) value = value.replace(MARKER, "").trim();
+    return value.slice(0, 200);
+  };
   const labelOf = (control: Element): string => {
-    const unstar = (text: string): string => {
-      let value = text;
-      for (let guard = 0; guard < 3 && MARKER.test(value); guard += 1) value = value.replace(MARKER, "").trim();
-      return value.slice(0, 200);
-    };
     const labelledBy = collapse((control.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
       .map((id) => textOf(document.getElementById(id))).join(" "));
     if (labelledBy) return unstar(labelledBy);
@@ -2119,6 +2169,29 @@ function readInvalidFieldsIn(root: Element): InvalidField[] {
       control = Array.from(element.closest(CONTAINER)?.querySelectorAll(CONTROL) ?? []).find((candidate) => isField(candidate)) ?? null;
     }
     if (isField(control)) add(control, text.slice(0, 200));
+  }
+  // (Track 106) Oracle CE marks a question it refused with `input-row--invalid` and a `.input-row__validation` note ("This
+  // info is required. (1 out of 5 issues)"); a pill question has no control, so it is named by its row's label and the
+  // field id collectControlsIn gave it (its list's data-ia-pill-group, or the row's unread-question tag).
+  for (const row of Array.from(root.querySelectorAll(".input-row.input-row--invalid"))) {
+    if (!shown(row)) continue;
+    const note = Array.from(row.querySelectorAll(".input-row__validation")).find((element) => shown(element) && textOf(element));
+    if (!note) continue;
+    const error = textOf(note).slice(0, 200);
+    const control = Array.from(row.querySelectorAll(CONTROL)).find((candidate) => isField(candidate));
+    if (control) {
+      add(control, error);
+      continue;
+    }
+    const label = Array.from(row.querySelectorAll("label.input-row__label")).find((candidate) => candidate.closest(".input-row") === row);
+    const tag = row.getAttribute("data-ia-control");
+    // "unread-question-" is a copy of form-recognition.ts UNREAD_QUESTION_ID_PREFIX (this runs in the page).
+    const ref = row.querySelector("[data-ia-pill-group]")?.getAttribute("data-ia-pill-group") || (tag ? `unread-question-${tag}` : null);
+    const text = unstar(textOf(label ?? null)) || "Unnamed field";
+    const key = ref ?? text;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    found.push({ ref, label: text, error, element: row });
   }
   found.sort((a, b) => (a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   return found.slice(0, 30).map(({ ref, label, error }) => ({ ref, label, error }));
@@ -2266,7 +2339,11 @@ export function attachedNamesFromText(text: string): string[] {
  * controls on Oracle Cloud hosts, and a newsletter, subscribe, mailing-list,
  * job-alert, or talent-community box (a container within six ancestors whose
  * id or class says so, holding no file upload and at most four controls) are
- * never fields.
+ * never fields. (Track 106) Oracle CE's single-choice pill list
+ * (`ul.cx-select-pills-container[role=radiogroup]` of `button[role=radio]`) is
+ * one radio question, its buttons never button controls, and a required Oracle
+ * question whose row holds no control read here becomes an
+ * `unread-question-<tag>` control.
  */
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
@@ -2625,6 +2702,49 @@ export function collectControlsIn(root: Element): RawControl[] {
     element.setAttribute("data-ia-control", ref);
     return ref;
   };
+  // (Track 106) Copies of form-recognition.ts ORACLE_CHOICE_ID_PREFIX and UNREAD_QUESTION_ID_PREFIX (this runs in the page).
+  const ORACLE_CHOICE = "oracle-choice-";
+  const UNREAD_QUESTION = "unread-question-";
+  const ORACLE_PILLS = 'ul.cx-select-pills-container[role="radiogroup"]';
+  /** (Track 106) An Oracle CE question label marked required: Oracle draws the asterisk with CSS, so the class or the star span says it. */
+  const oracleRequired = (label: Element | null | undefined): boolean => Boolean(label
+    && (label.classList.contains("input-row__label--required") || label.querySelector(".input-row__label--required-star")));
+  /** (Track 106) The `label.input-row__label` that belongs to an Oracle CE row (not one of a nested row). */
+  const oracleRowLabel = (row: Element | null): Element | null => row
+    ? Array.from(row.querySelectorAll("label.input-row__label")).find((candidate) => candidate.closest(".input-row") === row) ?? null
+    : null;
+  const pillText = (button: Element): string => collapse(button.querySelector(".cx-select-pill-name")?.textContent ?? button.textContent);
+  const pillChosen = (button: Element): boolean => button.getAttribute("aria-checked") === "true"
+    || button.getAttribute("aria-pressed") === "true" || button.classList.contains("cx-select-pill-section--selected");
+  /**
+   * (Track 106) Oracle CE's single-choice pill list (`cx-select-form-element` with at most ten options draws `cx-select-pills`,
+   * public CE bundle 2607.26): `ul.cx-select-pills-container[role=radiogroup] > li > button.cx-select-pill-section[role=radio]
+   * [aria-checked]`, no native input. One radio question: its row's label (else the list's aria-label), required from the
+   * label's required class or star, the buttons' texts as options, the chosen one as its value. The list is tagged
+   * `data-ia-pill-group="<field id>"`; the id is ORACLE_CHOICE + the label's `for` (Oracle's element id), else the row's
+   * `data-qa`, else the list's data-ia-control tag. Null for a list with no option text yet (Preact fills it after drawing).
+   */
+  const oraclePillQuestion = (group: Element): RawControl | null => {
+    const buttons = Array.from(group.querySelectorAll("button")).filter((button) => button.closest("ul.cx-select-pills-container") === group);
+    const options = buttons.map(pillText).filter(Boolean);
+    if (options.length === 0) return null;
+    const row = group.closest(".input-row");
+    const label = oracleRowLabel(row);
+    const rawLabel = textOf(label) || collapse(group.getAttribute("aria-label"));
+    const key = collapse(label?.getAttribute("for")) || collapse(group.closest("[data-qa]")?.getAttribute("data-qa")) || refOf(group);
+    const id = `${ORACLE_CHOICE}${key}`;
+    group.setAttribute("data-ia-pill-group", id);
+    const chosen = buttons.find(pillChosen);
+    return {
+      tag: "input",
+      type: "radio",
+      id,
+      label: unstar(rawLabel) || undefined,
+      required: oracleRequired(label) || group.getAttribute("aria-required") === "true" || MARKER.test(rawLabel),
+      options,
+      value: chosen ? pillText(chosen) || undefined : undefined
+    };
+  };
   /**
    * Workable draws each file input as `input_files_input_<random>`, a new id on every page load (Digital Control's runs
    * <run id>, <run id>, and <run id> each stored another; Track 94), so the approved upload was "no longer on the form"
@@ -2672,6 +2792,17 @@ export function collectControlsIn(root: Element): RawControl[] {
     // A cookie-consent manager's buttons and toggles are never the application's.
     if (element.closest(CONSENT_ROOTS)) continue;
     if (element instanceof HTMLButtonElement) {
+      // (Track 106) A button of Oracle's single-choice pill list: the list is read once, as one radio question, at its first
+      // button; its buttons are never button controls.
+      const pills = element.closest(ORACLE_PILLS);
+      if (pills && root.contains(pills)) {
+        if (!groupsDone.has(pills)) {
+          groupsDone.add(pills);
+          const question = oraclePillQuestion(pills);
+          if (question) controls.push(question);
+        }
+        continue;
+      }
       controls.push({
         tag: "button",
         label: element.innerText?.trim() || element.textContent?.trim() || undefined
@@ -2867,6 +2998,22 @@ export function collectControlsIn(root: Element): RawControl[] {
       ref: input.id || input.name ? undefined : refOf(input),
       listbox
     });
+  }
+  // (Track 106) A required Oracle CE question whose row holds no control the agent reads (a native input, text area, list,
+  // or a single-choice pill list with options; e.g. a multi-select pill list or a widget drawn without an input) becomes
+  // one `unread-question` control, so planAutofill pauses on it instead of the site refusing the submit. Rows in the
+  // profile-import box, the chatbot, or a cookie manager, hidden rows, and a row showing Oracle's loading placeholder
+  // (`.cx-select--loading`, Track 104) are left out.
+  const rowsDone = new Set<Element>();
+  for (const label of Array.from(root.querySelectorAll("label.input-row__label"))) {
+    const row = label.closest(".input-row");
+    if (!row || !root.contains(row) || rowsDone.has(row) || oracleRowLabel(row) !== label) continue;
+    rowsDone.add(row);
+    if (!oracleRequired(label)) continue;
+    if (row.closest(CONSENT_ROOTS) || row.closest('.apply-flow-block--profile-import, .apply-flow-profile-import, [id^="oda-"], .oda-chat-wrapper')) continue;
+    if (row.getClientRects().length === 0 || getComputedStyle(row).visibility === "hidden") continue;
+    if (row.querySelector(`input:not([type="hidden"]), textarea, select, .cx-select--loading, ${ORACLE_PILLS} button`)) continue;
+    controls.push({ tag: "input", type: "unread-question", id: `${UNREAD_QUESTION}${refOf(row)}`, label: unstar(textOf(label)) || undefined, required: true });
   }
   return controls;
 }

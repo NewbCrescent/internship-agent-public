@@ -14,7 +14,7 @@ import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensiti
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
 import { isHearAboutQuestion, pickHearAboutOption } from "./ats/hear-about";
 import { US_STATE_NAMES_BY_CODE, usStateAlternate } from "./ats/us-states";
-import { isListSearchBox, isSafeguardField, isSignupField, stripRequiredMarker } from "./form-recognition";
+import { isListSearchBox, isSafeguardField, isSignupField, isUnreadQuestion, stripRequiredMarker } from "./form-recognition";
 import { standingFieldDecision, textMessageConsentDecision, type StandingInputs } from "./standing-fields";
 
 export type FieldResolution =
@@ -127,6 +127,13 @@ export function planAutofill(form: RecognizedForm, planned: PlannerInputs): Auto
         safeguard: true
       }));
       pauses.push(pauseRecord(field, decisions[decisions.length - 1], false));
+      continue;
+    }
+    // (Track 106) A required question the agent could not read the answer control of always pauses, whatever is saved:
+    // nothing can be put on the page for it, and a submit past it would be refused by the site.
+    if (isUnreadQuestion(field)) {
+      decisions.push(pauseDecision(field, { question: unreadQuestionPause(field.label), key: null, scope: null, safeguard: false }));
+      pauses.push(pauseRecord(field, decisions[decisions.length - 1], isSensitiveRole(classifyFieldRole(field))));
       continue;
     }
     if (isSignupField(field)) {
@@ -1788,6 +1795,11 @@ function pauseRecord(field: BrowserField, decision: FillDecision, sensitive: boo
 }
 
 export type { RecognizedForm };
+
+/** (Track 106) The pause of a required question whose answer control the agent could not read (isUnreadQuestion). */
+export function unreadQuestionPause(label: string): string {
+  return `The agent could not fill "${label}": it could not read this required question's answer choices on the page, so the run is held rather than submitted. Fill it in the browser.`;
+}
 
 /** The plain reason a data-retention or processing consent checkbox waits for the candidate. */
 export const CONSENT_QUESTION = "consent checkbox: needs your OK";

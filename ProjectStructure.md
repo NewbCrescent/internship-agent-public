@@ -68,6 +68,8 @@ Workable application forms (`apply.workable.com`, Track 77) are the `workable` k
 
 `testing-harness/browser/fixtures/oracle-ce-checkbox.html` (Track 105; question markup captured 2026-11-29, CSS from the tenant's public CE stylesheet, Knockout behaviour derived from Oracle's public CE bundle) is an Oracle section with three one-option checkbox questions drawn over zero-size hidden inputs, driven by `oracle-apply-run.ts`.
 
+`testing-harness/browser/fixtures/oracle-ce-pills.html` (Track 106; question texts and layout captured 2026-11-29 from a refused submit's evidence, pill markup derived from Oracle's public CE bundle 2607.26) is an Oracle section with single-choice pill questions (`cx-select-pills`), an optional Title list, an optional required multi-select pill question, and Oracle's validation summary on Submit, driven by `oracle-apply-run.ts`.
+
 `testing-harness/browser/fixtures/cookieyes-posting.html` (Track 102, reduced from a read-only capture of 2026-11-28) is a careers page under CookieYes's opt-out banner and hidden opt-out center that embeds a Greenhouse application, driven by `site-navigation-run.ts`; CookieYes's containers are in every copy of the cookie-consent list (`packages/browser/src/cookie-consent.ts`).
 
 Employer publication metadata is typed in `packages/domain/src/posting-publication.ts`, stored by `packages/db/src/job-posting-repository.ts` (migration 0022), and carried through discovery and ingestion. `packages/jobs/src/job-list.ts` combines rolling publication-age, category, sort, and pagination with expiry-aware caching. The Jobs toolbar exposes the age control; `packages/agent/scripts/backfill-posting-dates.ts` performs bounded public metadata refreshes without advancing applications.

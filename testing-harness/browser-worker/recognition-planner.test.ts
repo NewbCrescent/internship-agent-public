@@ -60,6 +60,8 @@ import {
   waitForStableControls,
   isHearAboutQuestion,
   isSafeguardField,
+  isUnreadQuestion,
+  unreadQuestionPause,
   matchCountryOption,
   chooseAnnouncementClose,
   type AnnouncementCandidate,
@@ -3123,5 +3125,39 @@ describe("Oracle phone code and geography lists (Track 103, fictional values)", 
     // (Track 104) "<ZIP>, <City>": the one row naming the saved city; two naming it are never guessed between.
     expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Otherplace, Example, CA"])).toBe("95999, Fixtureville, Example, CA");
     expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Fixtureville, Other, CA"])).toBeNull();
+  });
+});
+
+describe("Oracle pill questions and unread required questions (Track 106, fictional labels)", () => {
+  const ORACLE_URL = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1/apply/section/1";
+  const adult: FieldResolution = { status: "RESOLVED", key: "age_18_or_older", scope: "global", display: "Yes", value: true };
+  const plan = (controls: RawControl[], resolutions = new Map<string, FieldResolution>()) =>
+    planAutofill(recognizeForm(ORACLE_URL, "Apply", controls), { profile: {}, resolutions, packageAnswers: [], variantId: null });
+
+  it("pauses on a required question whose answer control was not read, even when a saved fact would answer its label", () => {
+    const label = "Are you 18 years of age or older?";
+    const form = recognizeForm(ORACLE_URL, "Apply", [control({ tag: "input", type: "unread-question", id: "unread-question-ia-control-7", label, required: true })]);
+    expect(form.fields).toHaveLength(1);
+    expect(isUnreadQuestion(form.fields[0]!)).toBe(true);
+    const result = plan([control({ tag: "input", type: "unread-question", id: "unread-question-ia-control-7", label, required: true })],
+      new Map([["unread-question-ia-control-7", adult]]));
+    expect(result.decisions).toHaveLength(1);
+    expect(result.decisions[0]).toMatchObject({ fieldId: "unread-question-ia-control-7", action: "pause" });
+    expect(result.pauses).toHaveLength(1);
+    expect(result.pauses[0]!.question).toBe(unreadQuestionPause(label));
+    expect(result.pauses[0]!.question.startsWith("The agent could not fill \"")).toBe(true);
+    const textField = recognizeForm(ORACLE_URL, "Apply", [control({ tag: "input", type: "text", id: "unread-question-x", label: "Name" })]).fields[0]!;
+    const unknownField = recognizeForm(ORACLE_URL, "Apply", [control({ tag: "input", type: "unread-question", id: "q", label: "Question" })]).fields[0]!;
+    expect(textField.kind).toBe("text");
+    expect(isUnreadQuestion(textField)).toBe(false);
+    expect(unknownField.kind).toBe("unknown");
+    expect(isUnreadQuestion(unknownField)).toBe(false);
+  });
+
+  it("answers a Yes/No pill question from the saved fact and leaves an optional Title list empty", () => {
+    const adultPill = control({ tag: "input", type: "radio", id: "oracle-choice-FIXQ3-43", label: "Are you 18 years of age or older?", required: true, options: ["Yes", "No"] });
+    expect(plan([adultPill], new Map([["oracle-choice-FIXQ3-43", adult]])).decisions[0]).toMatchObject({ action: "choose", value: "Yes" });
+    const title = control({ tag: "input", type: "radio", id: "oracle-choice-title-25", label: "Title", options: ["Doctor", "Miss", "Mr.", "Mrs.", "Ms."] });
+    expect(plan([title]).decisions[0]).toMatchObject({ action: "skip" });
   });
 });

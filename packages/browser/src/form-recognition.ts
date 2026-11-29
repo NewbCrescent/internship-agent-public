@@ -183,6 +183,15 @@ const SAFEGUARD_PATTERN = /\b(?:captcha|recaptcha|hcaptcha|bot check|prove you.?
 /** The label recognizeFields gives a control with no label, placeholder, or name. */
 export const UNLABELED_CONTROL_LABEL = /^Unlabeled (?:input|textarea|select|button) control \d+$/;
 
+/** (Track 106) Field-id prefix of an Oracle CE single-choice pill question (`cx-select-pills`), read by collectControlsIn (which keeps its own copy). */
+export const ORACLE_CHOICE_ID_PREFIX = "oracle-choice-";
+/** (Track 106) Field-id prefix of a required Oracle CE question whose answer control the agent does not read (collectControlsIn keeps its own copy). */
+export const UNREAD_QUESTION_ID_PREFIX = "unread-question-";
+/** (Track 106) A required question the agent saw but could not read the answer control of: it always pauses (planAutofill). Pure. */
+export function isUnreadQuestion(field: BrowserField): boolean {
+  return field.kind === "unknown" && field.id.startsWith(UNREAD_QUESTION_ID_PREFIX);
+}
+
 /** Labels that must pause the run instead of being filled or submitted past. */
 export function isSafeguardField(field: BrowserField): boolean {
   return SAFEGUARD_PATTERN.test(field.label);

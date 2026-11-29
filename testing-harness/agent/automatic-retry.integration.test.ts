@@ -101,7 +101,7 @@ import { mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
 import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
-import { NEVER_TAKEN_TEXT, WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
+import { judgeSubmitCapture, NEVER_TAKEN_TEXT, WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { runPipelinePass } from "../../packages/agent/scripts/pipeline-pass";
 
 /**
@@ -1384,6 +1384,16 @@ const DOVER_FORM = [
   "First Name *", "Email *", "Resume *", "Resume: resume-fixture.pdf", "Are you based in the United States?", "Yes", "No",
   "Apply", "Jobs powered by"
 ].join("\n");
+/** (Track 106) A fictional Oracle CE job: the run's email-step address and its section page, and Oracle's validation summary after a refused click (shaped like run <run id>'s capture, scrubbed). */
+const ORACLE_RUN_URL = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email";
+const ORACLE_EVIDENCE_URL = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/section/1";
+const ORACLE_SUMMARY = "You have 2 issues that need to be fixed before you can submit your application. This info is required. (1 out of 2 issues) This info is required. (2 out of 2 issues)";
+const ORACLE_FORM = [
+  "Skip to main content.", "You have 2 issues that need to be fixed before you can submit your application.", "Fixture Intern application, step 1 of 3",
+  "Application Questions", "Are you 18 years of age or older?", "Yes", "No", "This info is required. (1 out of 2 issues)",
+  "Are you currently legally authorized to work in the United States?", "Yes", "No", "This info is required. (2 out of 2 issues)",
+  "E-Signature", "Full Name", "SUBMIT", "You need to add or modify some info before submitting your job application."
+].join("\n");
 const REOPENED = "Automatic run retried after a fix: reopened as not submitted (";
 
 /** A pipeline-started run whose approved submit failed with no confirmation, approved a minute ago. */
@@ -1438,7 +1448,7 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
   const REASON = "The site never took the click; the saved evidence shows the form.";
 
   type Case = {
-    site: "ashby" | "dover" | "lever"; outcome: "unknown" | "challenged"; detail?: string | null; challenge?: string | null; text: string; kind: string;
+    site: "ashby" | "dover" | "lever" | "oracle"; outcome: "unknown" | "challenged" | "refused" | "field-errors"; detail?: string | null; challenge?: string | null; text: string; kind: string;
     ashbyNetwork?: AshbySubmitNetwork; alertText?: string;
   };
   const ACCEPTED: Array<[string, Case]> = [
@@ -1462,15 +1472,20 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     ["Dover's Turnstile challenge with Dover's CAPTCHA alert", {
       site: "dover", outcome: "challenged", challenge: TURNSTILE, alertText: DOVER_CAPTCHA_ALERT, text: `${DOVER_CAPTCHA_ALERT}\n${DOVER_FORM}`,
       kind: "dover-turnstile-evidence"
-    }]
+    }],
+    // Track 106: Oracle checks its form before it sends anything.
+    ["Oracle's validation summary after the click", { site: "oracle", outcome: "refused", alertText: ORACLE_SUMMARY, text: ORACLE_FORM, kind: "oracle-validation-evidence" }]
   ];
 
   const siteRun = (site: Case["site"]) => site === "ashby"
     ? { company: "Fixture Robotics", applicationUrl: ASHBY_RUN_URL, atsKind: "ashby" as const }
     : site === "lever"
       ? { company: "Fixture Rigs", applicationUrl: LEVER_RUN_URL, atsKind: "lever" as const }
-      : { company: "Fixture Labs", applicationUrl: DOVER_RUN_URL, atsKind: "dover" as const };
-  const siteEvidenceUrl = (site: Case["site"]) => site === "ashby" ? ASHBY_RUN_URL : site === "lever" ? LEVER_RUN_URL : DOVER_EVIDENCE_URL;
+      : site === "oracle"
+        ? { company: "Fixture Systems", applicationUrl: ORACLE_RUN_URL, atsKind: "oracle" as const }
+        : { company: "Fixture Labs", applicationUrl: DOVER_RUN_URL, atsKind: "dover" as const };
+  const siteEvidenceUrl = (site: Case["site"]) => site === "ashby" ? ASHBY_RUN_URL : site === "lever" ? LEVER_RUN_URL
+    : site === "oracle" ? ORACLE_EVIDENCE_URL : DOVER_EVIDENCE_URL;
 
   async function failedWith(database: DatabaseSync, dataDir: string, item: Case): Promise<BrowserRun> {
     const run = failedSubmit(database, siteRun(item.site));
@@ -1527,7 +1542,15 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     database.close();
   });
 
+  it("(Track 106) reads Oracle's validation summary on a field-errors capture as never taken", () => {
+    expect(judgeSubmitCapture({ applicationUrl: ORACLE_RUN_URL }, {
+      outcome: "field-errors", url: ORACLE_EVIDENCE_URL, alertText: ORACLE_SUMMARY, text: ORACLE_FORM, challenge: null, detail: null,
+      invalidFields: [{ ref: "oracle-choice-FIXQ3-43", label: "Are you 18 years of age or older?", error: "This info is required. (1 out of 2 issues)" }]
+    })).toMatchObject({ kind: "oracle-validation-evidence" });
+  });
+
   const ashby: Case = ACCEPTED[2]![1];
+  const oracle: Case = { site: "oracle", outcome: "refused", alertText: ORACLE_SUMMARY, text: ORACLE_FORM, kind: "" };
   const REFUSED: Array<[string, Case & { setup?: (database: DatabaseSync, dataDir: string, run: BrowserRun) => Promise<void> | void; url?: string; alertText?: string; invalid?: boolean; receipt?: "none" | "confirmed" }, RegExp | string]> = [
     ["an older Dover capture without a Turnstile marker", { site: "dover", outcome: "unknown", text: DOVER_FORM, kind: "" }, /no Turnstile marker/],
     ["a capture without the submit control", { ...ashby, text: ASHBY_FORM.replace("\nSubmit Application", "") }, /does not show the submit control \("Submit Application"\)/],
@@ -1574,7 +1597,16 @@ describe("pnpm pipeline:retry --reopen-unsubmitted with evidence the site never 
     ["an intact Lever capture with no challenge", { site: "lever", outcome: "unknown", text: LEVER_FORM, kind: "" }, /only with its hCaptcha/],
     ["Dover's Turnstile with another alert text", {
       site: "dover", outcome: "challenged", challenge: TURNSTILE, text: DOVER_FORM, kind: "", alertText: "Something went wrong"
-    }, /shows the site's error text/]
+    }, /shows the site's error text/],
+    // Track 106: Oracle's validation summary reads as never taken only on the run's own job's section page, with its Submit still shown.
+    ["an Oracle refusal without its validation summary", { ...oracle, alertText: "Something went wrong" }, /Oracle's validation summary/],
+    ["Oracle's summary captured on another Oracle job", {
+      ...oracle, url: "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10002/apply/section/1"
+    }, /another address/],
+    ["Oracle's summary with confirmation text", { ...oracle, text: `${ORACLE_FORM}\nThank you for applying` }, /confirmation text/],
+    ["Oracle's summary on an unknown outcome", { ...oracle, outcome: "unknown" }, /on Oracle only its validation summary/],
+    ["Oracle's summary without its Submit control", { ...oracle, text: ORACLE_FORM.replace("\nSUBMIT", "") }, /submit control \("Submit"\)/],
+    ["Oracle's summary captured on its email step", { ...oracle, url: ORACLE_RUN_URL }, /section page/]
   ];
 
   it.each(REFUSED)("refuses %s and writes nothing", async (_name, item, reason) => {
