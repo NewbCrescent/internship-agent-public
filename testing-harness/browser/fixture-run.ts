@@ -600,9 +600,10 @@ async function main(): Promise<void> {
 
   // Workday's job page (Track 28, markers seen live 2026-11-25): Apply through the chooser,
   // Workday's closed-posting page, an unrelated error box, Workday's security check, and a signed-in
-  // candidate's saved draft, whose job page shows Continue Application in Apply's place (Track 70, seen live 2026-11-26).
+  // candidate's saved draft, whose job page shows Continue Application in Apply's place (Track 70, seen live 2026-11-26),
+  // and Workday's planned-maintenance page, read as unavailable rather than missing (Track 97, seen live 2026-11-28).
   const entryUrl = pathToFileURL(join(process.cwd(), "testing-harness/browser/fixtures/workday-entry.html")).href;
-  for (const [mode, expected] of [["open", "flow"], ["closed", "closed"], ["other-error", "flow"], ["security", "challenge"], ["security-page", "challenge"], ["continue", "flow"]] as const) {
+  for (const [mode, expected] of [["open", "flow"], ["closed", "closed"], ["other-error", "flow"], ["security", "challenge"], ["security-page", "challenge"], ["continue", "flow"], ["maintenance", "unavailable"]] as const) {
     const tab = await launched.newPage();
     await tab.goto(`${entryUrl}?entry=${mode}`);
     const entryPage = createWorkdayPage(tab);

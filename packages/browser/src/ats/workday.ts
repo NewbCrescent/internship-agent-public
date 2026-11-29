@@ -48,10 +48,10 @@ export type WorkdayStep = { index: number; total: number; name: string };
 export type WorkdayPage = BrowserPage & {
   /**
    * Opens the application (Apply → Apply Manually, or Continue Application for a saved draft) unless it is already open: `closed` when Workday shows its
-   * closed-posting page, `challenge` when a security check shows instead (never solved), `missing` when neither the
-   * application nor either page appeared.
+   * closed-posting page, `challenge` when a security check shows instead (never solved), `unavailable` when Workday
+   * shows its planned-maintenance page, `missing` when neither the application nor any of those pages appeared.
    */
-  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge">;
+  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge" | "unavailable">;
   activeStep(): Promise<WorkdayStep | null>;
   /** A sign-in or create-account form is showing instead of the application. */
   signInRequired(): Promise<boolean>;
@@ -115,6 +115,17 @@ export function isWorkdayClosedPostingText(text: string): boolean {
   return /\bthe page you are looking for doesn['’]t exist\b|\bjob posting is no longer available\b/i.test(text.replace(/\s+/g, " "));
 }
 
+/** Workday's planned-maintenance page: community.workday.com/maintenance-page, or its words (seen live 2026-11-28 on five tenants during Workday's 07:00–10:00 UTC window, Track 97). Pure. */
+export function isWorkdayMaintenancePage(url: string, text: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "https:" && parsed.hostname.toLowerCase() === "community.workday.com" && /^\/maintenance-page\/?$/i.test(parsed.pathname)) return true;
+  } catch {
+    // Not an address: the words alone decide.
+  }
+  return /\bworkday is (?:currently unavailable|performing planned maintenance)\b/i.test(text.replace(/\s+/g, " "));
+}
+
 /**
  * Workday's own "Create Account/Sign In" step met inside the walk: the
  * account wall, never questions. A password field is never planned, filled,
@@ -159,6 +170,11 @@ async function workdayClosedPage(page: Page): Promise<boolean> {
   const box = page.locator(CLOSED_PAGE).filter({ visible: true }).first();
   if (!(await box.count().catch(() => 0))) return false;
   return isWorkdayClosedPostingText(await box.innerText({ timeout: 1_000 }).catch(() => ""));
+}
+
+/** Workday's planned-maintenance page in place of the job page (read only). */
+async function workdayMaintenancePage(page: Page): Promise<boolean> {
+  return isWorkdayMaintenancePage(page.url(), await page.locator("body").innerText({ timeout: 1_000 }).catch(() => ""));
 }
 
 /** Reads one step's fields, in the page, from Workday's field containers. */
@@ -584,13 +600,14 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         .or(page.getByRole("link", { name: "Continue Application", exact: true }))
         .filter({ visible: true }).first();
       let entry = apply;
-      // The job page: Apply (or Continue Application for a saved draft), Workday's closed-posting page (read twice in a row), or a security check, within 15 s.
+      // The job page: Apply (or Continue Application for a saved draft), Workday's closed-posting page (read twice in a row), a security check, or Workday's planned-maintenance page, within 15 s.
       const landingDeadline = Date.now() + 15_000;
       let closedSightings = 0;
       for (;;) {
         if (await apply.isVisible().catch(() => false)) break;
         if (await resume.isVisible().catch(() => false)) { entry = resume; break; }
         if (await workdaySecurityCheck(page, base)) return "challenge";
+        if (await workdayMaintenancePage(page)) return "unavailable";
         if (await workdayClosedPage(page)) {
           closedSightings += 1;
           if (closedSightings >= 2) return "closed";

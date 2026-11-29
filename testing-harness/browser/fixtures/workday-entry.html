@@ -5,7 +5,7 @@
   <!--
     A fictional Workday-style job page (Track 28). Markers mirror Workday's data-automation-id
     attributes as seen live on 2026-11-25; every name, id, and address here is synthetic.
-    ?entry=open|closed|other-error|security|security-page|continue
+    ?entry=open|closed|other-error|security|security-page|continue|maintenance
       open (default): the job page with a cookie banner; Apply opens the chooser (Autofill with Resume,
         Apply Manually, Use My Last Application, Apply with LinkedIn); Apply Manually opens the application.
       closed: Workday's own closed-posting page (errorContainer, "The page you are looking for doesn't exist.").
@@ -15,6 +15,8 @@
       continue: a signed-in candidate's job page with a saved draft: "Continue Application" in Apply's place
         (no adventureButton; the live control's markup was not captured, only its name and place, 2026-11-26);
         it opens the application at its saved step.
+      maintenance: Workday's planned-maintenance page: its visible text as captured 2026-11-28 at
+        community.workday.com/maintenance-page (the markup was not captured); dates fictional (Track 97).
     The page is drawn by script after ~400 ms (Workday renders on the client); clicks redraw after ~300 ms.
   -->
   <header>
@@ -76,6 +78,11 @@
         <h2 data-automation-id="errorMessage">The page you are looking for doesn't exist.</h2>
         <button data-automation-id="searchForJobsButton">Search for Jobs</button>
       </div>`;
+    const maintenancePage = `
+      <div><p>English</p><h1>Workday is currently unavailable.</h1>
+      <p>Workday is performing planned maintenance during the following period:</p>
+      <p>January 1, 2030 at 11:00 PM PST - January 2, 2030 at 2:00 AM PST</p>
+      <p>We apologize for the inconvenience. If you are a Workday customer and require additional assistance please contact the Workday Administrator within your organization. Otherwise, please check back later.</p></div>`;
     const otherError = `
       <div data-automation-id="errorContainer">
         <h2 data-automation-id="errorMessage">Something went wrong. Please try again.</h2>
@@ -108,6 +115,7 @@
         draw(otherError);
         setTimeout(() => draw(jobPage), 1_000);
       } else if (mode === "continue") draw(draftJobPage);
+      else if (mode === "maintenance") draw(maintenancePage);
       else draw(jobPage);
     }, 400);
   </script>

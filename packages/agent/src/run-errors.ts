@@ -7,6 +7,12 @@ export class PostingClosed extends AutomaticRunStopped {}
 /** The Workday application did not open (a security check, or neither the application nor a closed-posting page); evidence is saved. */
 export class WorkdayEntryStopped extends AutomaticRunStopped {}
 
+/**
+ * The site showed a maintenance or outage page instead of the application (Workday's planned maintenance, Track 97).
+ * Not a stop: an automatic run logs a wait, holds nothing, and the next pass tries again.
+ */
+export class SiteUnavailable extends Error {}
+
 /** Thrown when the site shows a sign-in form: the session is marked signed out and the pipeline waits. */
 export class WorkdaySignInRequired extends Error {}
 

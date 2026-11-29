@@ -301,6 +301,27 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
       .toBe("https://job-boards.eu.greenhouse.io/embed/job_app?for=fixturehealth&token=7000004");
   });
 
+  it("counts one Greenhouse job embedded at two Greenhouse hosts once (Track 97)", () => {
+    // Zipline's shape (2026-11-28): the iframe's src on boards.greenhouse.io, the live frame redirected to job-boards.greenhouse.io.
+    const page = "https://careers.fixturedrones.example/open-roles/7000005?gh_jid=7000005";
+    const back = "&b=https%3A%2F%2Fcareers.fixturedrones.example%2Fopen-roles%2F7000005";
+    expect(greenhouseEmbedTarget(page, [
+      page,
+      "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005" + back,
+      "https://boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005" + back
+    ])).toBe("https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005");
+    // Two different jobs at the two hosts are still two applications.
+    expect(greenhouseEmbedTarget("https://careers.fixturedrones.example/open-roles", [
+      "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005",
+      "https://boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000006"
+    ])).toBeNull();
+    // Two regions are two applications.
+    expect(greenhouseEmbedTarget(page, [
+      "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005",
+      "https://job-boards.eu.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005"
+    ])).toBeNull();
+  });
+
   it("follows a new tab only to the same site, the company domain, or a known ATS host", () => {
     const POSTING = "https://jobs.fixturechips.example/careers/job/900001";
     const WORKDAY = "https://fixturechips.wd5.myworkdayjobs.com/External/job/US-CA-Santa-Clara/Robotics-Intern_JR1000001?source=Eightfold";

@@ -36,7 +36,10 @@
  * controls are a Subscribe block and a footer newsletter form (reduced from
  * the 2026-11-27 Lucid Motors and Amperity fetches) has no application field
  * and is followed, and walked, to its Greenhouse embed, while an application
- * section in a "subscription" container that holds an upload is still read.
+ * section in a "subscription" container that holds an upload is still read;
+ * a careers page whose iframe src is on boards.greenhouse.io while Greenhouse
+ * redirects the frame to job-boards.greenhouse.io (Zipline's shape, 2026-11-28,
+ * Track 97) is one application, followed and walked to the live frame's address.
  * (vi) a closed iCIMS job whose notice
  * sits only in its same-host content frame is read as closed
  * (readClosedPostingNotice and the application page's postingClosedNotice)
@@ -97,6 +100,13 @@ const CROSS_HOST_FRAME = "<!doctype html><html><body><p>This job is no longer av
 /** A careers page whose only Greenhouse trace is the embed script (aborted here; its src stays in the page). */
 const SCRIPT_EMBED_PAGE = `<!doctype html><html><head><title>Robotics Intern - Fixture Health</title></head><body><h1>Robotics Intern</h1>
   <script src="https://boards.greenhouse.io/embed/job_board/js?for=fixturehealth"></script><div id="grnhse_app"></div></body></html>`;
+/** A careers page embedding Greenhouse with an iframe src on boards.greenhouse.io, which Greenhouse redirects to job-boards.greenhouse.io (Zipline's shape, Track 97). */
+const TWO_HOST_EMBED_POSTING = "https://careers.fixturedrones.example/open-roles/7000005?gh_jid=7000005";
+const TWO_HOST_EMBED_APPLICATION = "https://job-boards.greenhouse.io/embed/job_app?for=fixturedrones&token=7000005";
+const TWO_HOST_EMBED_PAGE = `<!doctype html><html><head><title>Drone Software Intern</title></head><body>
+  <main><div class="greenhouse-embed"><iframe id="grnhse_iframe" title="Greenhouse Job Application" width="100%" height="900" src="https://boards.greenhouse.io/embed/job_app?for=fixturedrones&amp;token=7000005&amp;b=https%3A%2F%2Fcareers.fixturedrones.example%2Fopen-roles%2F7000005"></iframe></div></main></body></html>`;
+/** A client-side stand-in for Greenhouse's redirect of the legacy embed host (a fulfilled 302 in a cross-origin iframe ends at chrome-error). */
+const LEGACY_EMBED_REDIRECT = `<!doctype html><script>location.replace("https://job-boards.greenhouse.io/embed/job_app" + location.search)</script>`;
 /** A minimal Workday posting page behind the Eightfold-style posting. */
 const WORKDAY_PAGE = `<!doctype html><html><head><title>Robotics Intern</title></head><body><h1>Robotics Intern</h1>
   <a data-automation-id="adventureButton" href="#" role="button">Apply</a></body></html>`;
@@ -131,6 +141,8 @@ async function main(): Promise<void> {
       "careers.fixturehealth.example/careers/jobs/7000004-robotics-intern": fixture("newsletter-footer-posting.html"),
       "careers.fixturerobotics.example/jobs/6001/apply": fixture("subscription-application.html"),
       "job-boards.greenhouse.io/embed/job_app": fixture("greenhouse-embed-application.html"),
+      "careers.fixturedrones.example/open-roles/7000005": TWO_HOST_EMBED_PAGE,
+      "boards.greenhouse.io/embed/job_app": LEGACY_EMBED_REDIRECT,
       "jobs.fixturechips.example/careers/job/900001": fixture("eightfold-posting.html"),
       "fixturechips.wd5.myworkdayjobs.com/External/job/US-CA-Santa-Clara/Robotics-Intern_JR1000001": WORKDAY_PAGE,
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c1/application": fixture("ashby-not-found.html"),
@@ -317,6 +329,23 @@ async function main(): Promise<void> {
       const fromScript = await createPlaywrightPage(scripted).followApplyEntry!();
       check(fromScript === "https://job-boards.greenhouse.io/embed/job_app?for=fixturehealth&token=7000003", `Greenhouse embed script followed to: ${fromScript}`);
       await scripted.close();
+
+      // One job embedded at two Greenhouse hosts (the iframe's src and the redirected frame) is one application (Track 97).
+      const openTwoHost = async (): Promise<Page> => {
+        const tab = await open(TWO_HOST_EMBED_POSTING);
+        const deadline = Date.now() + 5_000;
+        while (!tab.frames().some((frame) => frame.url().startsWith("https://job-boards.greenhouse.io/embed/job_app")) && Date.now() < deadline) await tab.waitForTimeout(100);
+        return tab;
+      };
+      const twoHost = await openTwoHost();
+      const fromTwoHosts = await createPlaywrightPage(twoHost).followApplyEntry!();
+      check(fromTwoHosts === TWO_HOST_EMBED_APPLICATION, `Greenhouse embed at two hosts followed to: ${fromTwoHosts}`);
+      await twoHost.close();
+      const twoHostWalked = await openTwoHost();
+      const twoHostOutcome = await createApplicationPage(twoHostWalked).advanceToApplicationForm();
+      check(twoHostOutcome.stop === "form" && twoHostOutcome.url === TWO_HOST_EMBED_APPLICATION, `Greenhouse embed at two hosts walk: ${twoHostOutcome.stop} at ${twoHostOutcome.url}`);
+      check(JSON.stringify(twoHostOutcome.hops.map((hop) => hop.kind)) === JSON.stringify(["embed"]), `Greenhouse embed at two hosts hops: ${JSON.stringify(twoHostOutcome.hops)}`);
+      await twoHostWalked.close();
     }
 
     // (v) Newsletter and subscribe boxes (Lucid's Subscribe block, Amperity's footer newsletter form; Track 77) are
@@ -412,7 +441,7 @@ async function main(): Promise<void> {
       return ![
         "careers.fixturerobotics.example", "recruiting.paylocity.com", "jobs.smartrecruiters.com", "fixture.fa.ocs.oraclecloud.com",
         "careers.fixturehealth.example", "job-boards.greenhouse.io", "jobs.fixturechips.example", "fixturechips.wd5.myworkdayjobs.com",
-        "careers-fixture.icims.com", "jobs.ashbyhq.com"
+        "careers-fixture.icims.com", "jobs.ashbyhq.com", "careers.fixturedrones.example"
       ].includes(host);
     });
     check(thirdParty.length === 0, `a followed entry reached another site: ${thirdParty.join(", ")}`);

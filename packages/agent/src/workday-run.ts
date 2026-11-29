@@ -30,7 +30,7 @@ import { reusableAvailabilityWindow } from "./candidate-service";
 import { yearHoldMessage } from "./company-policy";
 import { logAliasHits, settleAliasHits, type AliasHit } from "./pause-recheck";
 import { answeredPauseDecision } from "./question-answers";
-import { AutomaticRunStopped, PostingClosed, WorkdayAccountHeld, WorkdayEntryStopped, WorkdaySignInRequired } from "./run-errors";
+import { AutomaticRunStopped, PostingClosed, SiteUnavailable, WorkdayAccountHeld, WorkdayEntryStopped, WorkdaySignInRequired } from "./run-errors";
 import { ensureWorkdayAccount, type WorkdayAccountRuntime } from "./workday-account-service";
 import type { PauseReviewer } from "./pause-review";
 import { postingLocationNames, postingQuestionContext } from "./saved-answers";
@@ -120,6 +120,8 @@ export async function walkWorkday(
   let entered = await page.enterApplication();
   // Workday's own closed-posting page: the job is closed, not waiting for the candidate.
   if (entered === "closed") throw new PostingClosed(`${company}'s Workday says this posting no longer exists at ${applicationUrl}.`);
+  // Workday's planned-maintenance page: the site is down for a while, not the posting; the next pass tries again.
+  if (entered === "unavailable") throw new SiteUnavailable(`Workday showed its planned-maintenance page ("Workday is currently unavailable") instead of ${company}'s application at ${applicationUrl}; the next pass tries again.`);
   if (entered === "challenge") {
     throw new WorkdayEntryStopped(`${company}'s Workday showed a security check instead of the application at ${applicationUrl}; the agent never solves or bypasses CAPTCHAs or bot checks. Open the posting in your own browser to apply.`);
   }

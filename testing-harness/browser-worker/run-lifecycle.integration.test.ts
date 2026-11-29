@@ -17,6 +17,7 @@ import {
   getJobPosting,
   getRequirementLabelHold,
   holdRequirementLabels,
+  listApplicationHolds,
   logApplicationEvent,
   persistNormalizedPosting,
   saveSemanticFit,
@@ -99,6 +100,7 @@ import {
 } from "@internship-agent/agent";
 import { baseResumeFilePath, baseResumeUploadPath, candidateDocumentFilePath } from "@internship-agent/browser";
 import { formatNotice, passNoticeItems, type NoticeLookup } from "../../packages/agent/src/pass-notice";
+import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
 
 const temporaryDirectories: string[] = [];
 
@@ -2859,7 +2861,7 @@ describe("retrying a browser run", () => {
         expect(folders).toHaveLength(1);
         return { folder: folders[0]!, stored: JSON.parse(readFileSync(join(root, folders[0]!, "evidence.json"), "utf8")) as Record<string, unknown> };
       };
-      const entering = (entered: "closed" | "challenge" | "missing") => async () => ({ ...fakeWorkday(), enterApplication: async () => entered });
+      const entering = (entered: "closed" | "challenge" | "missing" | "unavailable") => async () => ({ ...fakeWorkday(), enterApplication: async () => entered });
 
       it("skips a posting Workday shows closed as \"Posting closed\", saves workday-entry evidence, and never runs it again", async () => {
         const database = disposableDatabase();
@@ -2921,6 +2923,36 @@ describe("retrying a browser run", () => {
         expect(reason).not.toContain("may be closed");
         expect(entryEvidence(dataDir, jobId).stored).toMatchObject({ runId: null, jobId, outcome: "workday-entry" });
         expect(getDiscoverySkip(database, jobId)).toBeNull();
+        database.close();
+      });
+
+      it("waits through Workday's planned maintenance with no hold and starts the run again on the next pass (Track 97)", async () => {
+        const database = disposableDatabase();
+        const dataDir = disposableDataDir();
+        const jobId = workdayJob(database);
+        const report = await advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: entering("unavailable") });
+        expect(report.stopped).toEqual([]);
+        expect(report.errors).toEqual([]);
+        expect(report.skipped.filter((entry) => entry.jobId === jobId)).toEqual([]);
+        expect(report.waiting).toEqual([{ jobId, siteKey, reason: "site-unavailable", detail: expect.stringContaining("planned-maintenance") }]);
+        const details = eventDetails(database, jobId);
+        expect(details.some((detail) => detail.startsWith("Automatic browser run waiting: ") && detail.includes("planned-maintenance"))).toBe(true);
+        expect(details.some((detail) => detail.startsWith("Automatic browser run needs you: "))).toBe(false);
+        expect(getDiscoverySkip(database, jobId)).toBeNull();
+        refreshApplicationHolds(database, dataDir);
+        expect(listApplicationHolds(database).filter((hold) => hold.jobId === jobId && hold.active === 1)).toEqual([]);
+        // A maintenance attempt saves no workday-entry evidence.
+        const root = submitEvidenceRoot(dataDir, jobId);
+        expect(existsSync(root) ? readdirSync(root) : []).toEqual([]);
+
+        let opened = 0;
+        const second = await advancePipeline({
+          database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null,
+          openPage: async () => { opened += 1; return fakeWorkday(); }
+        });
+        expect(opened).toBeGreaterThanOrEqual(1);
+        expect(second.started.map((entry) => entry.jobId)).toContain(jobId);
+        expect(second.waiting).toEqual([]);
         database.close();
       });
     });
@@ -3280,6 +3312,34 @@ describe("retrying a browser run", () => {
           expect(opened).toBe(0);
           expect(third.continued).toEqual([]);
           expect(continueFailures(database, jobId)).toHaveLength(1);
+          database.close();
+        });
+
+        it("waits through Workday's planned maintenance on an answered run's continue and continues it on the next pass (Track 97)", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const site = fakeSite("create", { accounts: new Map([[email, saved]]) });
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, site);
+          const second = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => ({ ...fakeWorkday({ account: { site, signedIn: true } }), enterApplication: async () => "unavailable" as const })
+          });
+          expect(second.continued).toEqual([]);
+          expect(second.stopped).toEqual([]);
+          expect(second.waiting).toEqual([{ jobId, siteKey, reason: "site-unavailable", detail: expect.stringContaining("planned-maintenance") }]);
+          expect(continueFailures(database, jobId)).toEqual([]);
+          expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Automatic browser run waiting: ") && detail.includes("planned-maintenance"))).toBe(true);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("paused-needs-input");
+
+          let opened = 0;
+          const third = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => { opened += 1; return fakeWorkday({ account: { site, signedIn: true } }); }
+          });
+          expect(opened).toBeGreaterThanOrEqual(1);
+          expect(third.waiting).toEqual([]);
+          expect(continueFailures(database, jobId)).toEqual([]);
           database.close();
         });
       });

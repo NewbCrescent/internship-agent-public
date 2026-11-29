@@ -143,14 +143,18 @@ const GREENHOUSE_JOB_ID = /^\d{1,20}$/;
  * (`/embed/job_board/js?for=<board>`), the application Greenhouse's embed
  * script itself builds: `job-boards.greenhouse.io/embed/job_app?for=<board>&token=<gh_jid>`.
  * The embed address, not the board's job page, because the board's own job
- * page redirects back to the company's careers page. Several distinct
- * applications or boards give null. Pure.
+ * page redirects back to the company's careers page. One job listed at both
+ * Greenhouse hosts (boards. and job-boards.) is one application. Several
+ * distinct applications or boards give null. Pure.
  */
 export function greenhouseEmbedTarget(pageUrl: string, sources: readonly string[]): string | null {
   const page = parsedUrl(pageUrl);
   const ghJid = page?.searchParams.get("gh_jid") ?? null;
   const pageJob = ghJid !== null && GREENHOUSE_JOB_ID.test(ghJid) ? ghJid : null;
-  const applications = new Set<string>();
+  // Greenhouse serves one embed at two hosts: an iframe whose src is on boards.greenhouse.io is redirected to
+  // job-boards.greenhouse.io, so the page lists the same job at both (Zipline, 2026-11-28, Track 97). Counted once,
+  // by region, board, and job; the first address read is kept (embedSourcesOf lists the live frames first).
+  const applications = new Map<string, string>();
   const boards = new Set<string>();
   for (const source of sources) {
     const url = parsedUrl(source);
@@ -164,13 +168,14 @@ export function greenhouseEmbedTarget(pageUrl: string, sources: readonly string[
       const token = url.searchParams.get("token");
       if (token === null || !GREENHOUSE_JOB_ID.test(token)) continue;
       if (pageJob !== null && token !== pageJob) continue;
-      applications.add("https://" + host + "/embed/job_app?for=" + board + "&token=" + token);
+      const key = (host.includes(".eu.") ? "eu" : "us") + "\n" + board + "\n" + token;
+      if (!applications.has(key)) applications.set(key, "https://" + host + "/embed/job_app?for=" + board + "&token=" + token);
     } else if (path === "/embed/job_board/js" || path === "/embed/job_board") {
       const boardHost = host.includes(".eu.") ? "job-boards.eu.greenhouse.io" : "job-boards.greenhouse.io";
       boards.add(boardHost + "\n" + board);
     }
   }
-  if (applications.size === 1) return [...applications][0]!;
+  if (applications.size === 1) return [...applications.values()][0]!;
   if (applications.size > 1) return null;
   if (pageJob !== null && boards.size === 1) {
     const [boardHost, board] = [...boards][0]!.split("\n") as [string, string];

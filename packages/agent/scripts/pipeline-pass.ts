@@ -149,6 +149,7 @@ export async function runPipelinePass(options: {
     if (icimsWaiting.length) {
       log(`iCIMS: ${icimsWaiting.length} applications wait on ${new Set(icimsWaiting.map((entry) => entry.siteKey)).size} sites.`);
     }
+    for (const entry of report.waiting) if (entry.reason === "site-unavailable") log(`  waiting ${name(entry.jobId)}: ${(entry.detail ?? "").replace(/\s+/g, " ").slice(0, 300)}`);
     for (const error of report.errors) log(`  ${error}`);
     writeStatus(dataDir, {
       startedAt, finishedAt: new Date().toISOString(), sources: [...lists.map((source) => source.label), ...checked],
@@ -157,7 +158,7 @@ export async function runPipelinePass(options: {
       ruledOut: report.skipped.map((entry) => ({ job: name(entry.jobId), jobId: entry.jobId, reasons: entry.reasons })),
       stopped: report.stopped.map((entry) => ({ job: name(entry.jobId), jobId: entry.jobId, reason: entry.reason.slice(0, 500) })),
       possibleSubmissions: (report.possibleSubmissions ?? []).map((entry) => ({ job: name(entry.jobId), jobId: entry.jobId, runId: entry.runId, reason: entry.reason.slice(0, 500) })),
-      waitingForSignIn: report.waiting.map((entry) => ({ job: name(entry.jobId), jobId: entry.jobId, site: entry.siteKey })),
+      waitingForSignIn: report.waiting.filter((entry) => entry.reason !== "site-unavailable").map((entry) => ({ job: name(entry.jobId), jobId: entry.jobId, site: entry.siteKey })),
       pursuedOnFit: report.prepared.flatMap((entry) => entry.pursuedOnFit
         ? [{ job: name(entry.jobId), jobId: entry.jobId, fit: entry.pursuedOnFit.score, unverified: entry.pursuedOnFit.unverified }]
         : []),

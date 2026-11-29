@@ -215,7 +215,7 @@ import type { VerificationMailboxFactory } from "./workday-verification-mail";
 export type PageFactory = (url: string) => Promise<BrowserPage>;
 
 export { AutomaticRunStopped } from "./run-errors";
-export { PostingClosed, WorkdayEntryStopped } from "./run-errors";
+export { PostingClosed, SiteUnavailable, WorkdayEntryStopped } from "./run-errors";
 export { WorkdayAccountHeld } from "./run-errors";
 export { IcimsAccountHeld } from "./run-errors";
 

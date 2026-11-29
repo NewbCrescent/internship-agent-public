@@ -27,7 +27,7 @@ import { prepareApplication } from "./application-orchestrator";
 import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
-import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, continueBrowserRun, IcimsAccountHeld, PostingClosed, startBrowserRun, submitBrowserRun,
+import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, continueBrowserRun, IcimsAccountHeld, PostingClosed, SiteUnavailable, startBrowserRun, submitBrowserRun,
   WorkdayAccountHeld, WorkdaySignInRequired, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
 import { resolveWorkdayAccounts, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
 import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type IcimsAccountSettings } from "./icims-account-service";
@@ -171,7 +171,7 @@ export type PipelineReport = {
    * answered held Workday runs held the same way before or during their continue (Track 93);
    * iCIMS applications held by their account step (siteKey `icims:<host>`).
    */
-  waiting: Array<{ jobId: string; siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account"; detail?: string }>;
+  waiting: Array<{ jobId: string; siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account" | "site-unavailable"; detail?: string }>;
   /**
    * Submitted by the auto-submit policy with the confirmation the site showed, or (added by the pass, Track 85)
    * confirmed by the employer's receipt email.
@@ -352,6 +352,12 @@ export async function advancePipeline(options: {
       const reason = messageOf(error).replace(/\s+/g, " ").trim();
       // Track 93: an account hold or a sign-in wall is a wait, not a failed continue: the hold lives in the accounts file or the
       // site's session, the next pass's gate above waits without a browser, and the run is continued once the hold allows.
+      // Track 97: Workday's planned maintenance is a wait, not a failed continue; the next pass continues the run again.
+      if (workday && error instanceof SiteUnavailable) {
+        report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: "site-unavailable", detail: reason });
+        logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTOMATIC_WAIT + reason.slice(0, 500) });
+        continue;
+      }
       if (workday && error instanceof WorkdaySignInRequired) {
         const accountHeld = error instanceof WorkdayAccountHeld;
         report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: accountHeld ? "workday-account" : "workday-sign-in", ...(accountHeld ? { detail: reason } : {}) });
@@ -443,7 +449,8 @@ export async function advancePipeline(options: {
       const reason = messageOf(error);
       const closed = error instanceof PostingClosed;
       const icimsHeld = error instanceof IcimsAccountHeld;
-      const waiting = error instanceof WorkdayAccountHeld || icimsHeld;
+      const unavailable = error instanceof SiteUnavailable;
+      const waiting = error instanceof WorkdayAccountHeld || icimsHeld || unavailable;
       if (closed) {
         // The site says the posting is closed: the candidate's "Posting closed" Quick Skip, reported as ruled out, never retried.
         const detail = (AUTOMATIC_CLOSED + reason.replace(/\s+/g, " ").trim() + ' It is skipped as "Posting closed" and not retried.').slice(0, 600);
@@ -457,7 +464,8 @@ export async function advancePipeline(options: {
         report.skipped.push({ jobId: job.id, reasons: [`${QUICK_SKIP_REASONS.closed}: ${reason}`] });
         continue;
       }
-      if (waiting && workday && !icimsHeld) report.waiting.push({ jobId: job.id, siteKey: workdaySiteKey(workday), reason: "workday-account", detail: reason });
+      if (unavailable) report.waiting.push({ jobId: job.id, siteKey: workday ? workdaySiteKey(workday) : url, reason: "site-unavailable", detail: reason });
+      else if (waiting && workday && !icimsHeld) report.waiting.push({ jobId: job.id, siteKey: workdaySiteKey(workday), reason: "workday-account", detail: reason });
       else if (icimsHeld) report.waiting.push({ jobId: job.id, siteKey: `icims:${icimsHost ?? lastIcimsWaitHost([{ detail: AUTOMATIC_WAIT + reason }]) ?? "unknown"}`, reason: "icims-account", detail: reason });
       else report.stopped.push({ jobId: job.id, reason });
       // Keep enough of the error to diagnose it (validation errors span lines).

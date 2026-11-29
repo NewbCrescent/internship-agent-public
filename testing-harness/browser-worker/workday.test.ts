@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyWorkdayAccountMessage,
   isWorkdayClosedPostingText,
+  isWorkdayMaintenancePage,
   isWorkdayUploadStatus,
   markWorkdayResumeUpload,
   newWorkdayVerifyNotice,
@@ -160,6 +161,17 @@ describe("Workday career sites", () => {
     expect(isWorkdayClosedPostingText("Something went wrong. Please try again.")).toBe(false);
     expect(isWorkdayClosedPostingText("Search for Jobs")).toBe(false);
     expect(isWorkdayClosedPostingText("")).toBe(false);
+  });
+
+  it("reads Workday's planned-maintenance page by its address or its words (Track 97)", () => {
+    expect(isWorkdayMaintenancePage("https://community.workday.com/maintenance-page", "")).toBe(true);
+    expect(isWorkdayMaintenancePage(
+      "https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Intern_R1",
+      "English\nWorkday is currently unavailable.\nWorkday is performing planned maintenance during the following period:"
+    )).toBe(true);
+    expect(isWorkdayMaintenancePage("https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Maintenance-Technician-Intern_R2", "Maintenance Technician Intern\nApply")).toBe(false);
+    expect(isWorkdayMaintenancePage("https://community.workday.com/s/article/123", "")).toBe(false);
+    expect(isWorkdayMaintenancePage("not a url", "The page you are looking for doesn't exist.")).toBe(false);
   });
 });
 
