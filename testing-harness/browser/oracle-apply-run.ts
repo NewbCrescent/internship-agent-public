@@ -51,6 +51,15 @@
  * and the City row then fills County and State (17b); and a geography search
  * slower than 6 s is waited for (19, fails on the old code).
  *
+ * Track 105 (oracle-ce-checkbox.html: the question markup captured from the
+ * 2026-11-29 stop capture and the CSS from the tenant's public stylesheet, the
+ * Knockout binding derived from Oracle's public CE bundle 2607.26): a check
+ * decision on Oracle's zero-size hidden-control checkbox clicks its own label
+ * once and reads the box back, while a skipped box and a box already checked
+ * are never clicked (fails on the old code, which waited out the 10 s
+ * timeout); a box the site puts back unchecked pauses after that one click,
+ * never clicked again (20).
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -69,7 +78,7 @@ import {
   type MailMessage,
   type VerificationMailboxFactory
 } from "@internship-agent/agent";
-import { createApplicationPage, createPlaywrightPage, oracleApplySteps, recognizeForm } from "@internship-agent/browser";
+import { applyDecisions, createApplicationPage, createPlaywrightPage, oracleApplySteps, recognizeForm } from "@internship-agent/browser";
 import {
   createDatabase,
   LOCAL_CANDIDATE_ID,
@@ -106,8 +115,9 @@ const STEP_WAIT = { timeoutMs: 8_000, pollMs: 100 };
 type Scenario = {
   flow: "new" | "pin" | "identity" | "already" | "stuck" | "captcha-after"; terms: string | null; captcha: boolean; pagination: "single" | "multi";
   route?: string; emailLabel?: string; nextMode?: "form" | "outside"; delay?: number; sessionEmail?: string;
-  /** (Track 103) The section served: the base one (oracle-ce-section.html) or the phone-and-address one (oracle-ce-address.html). */
-  section?: "base" | "address"; popup?: "grid" | "listbox"; keep?: boolean;
+  /** (Track 103) The section served: the base one (oracle-ce-section.html), the phone-and-address one (oracle-ce-address.html),
+   * or (Track 105) the one with Oracle's hidden-control checkboxes (oracle-ce-checkbox.html). */
+  section?: "base" | "address" | "checkbox"; popup?: "grid" | "listbox"; keep?: boolean;
   /** (Track 104) 1: a second place shares the ZIP; 2: a second row names the saved city with another county. */
   sharedZip?: 0 | 1 | 2;
   /** (Track 104) How long a typed geography search shows it is loading, and how long a parent list's loading placeholder stays (ms). */
@@ -180,6 +190,7 @@ async function main(): Promise<void> {
     const emailTemplate = fixture("oracle-ce-email.html");
     const sectionTemplate = fixture("oracle-ce-section.html");
     const addressTemplate = fixture("oracle-ce-address.html");
+    const checkboxTemplate = fixture("oracle-ce-checkbox.html");
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
     const emailDocument = () => {
       let html = emailTemplate
@@ -193,7 +204,8 @@ async function main(): Promise<void> {
       else html = html.replaceAll("__TERMS__", scenario.terms);
       return html;
     };
-    const sectionDocument = () => scenario.section === "address" ? addressTemplate
+    const sectionDocument = () => scenario.section === "checkbox" ? checkboxTemplate.replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
+      : scenario.section === "address" ? addressTemplate
       .replaceAll("__POPUP__", scenario.popup ?? "grid")
       .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
       .replaceAll("__SHAREDZIP__", String(scenario.sharedZip ?? 0))
@@ -656,6 +668,42 @@ async function main(): Promise<void> {
       check(dom?.choices["postalCode-1"] === "95999, Fixtureville, Example, CA", `slow search: ZIP ${JSON.stringify(dom?.choices["postalCode-1"])}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
+    }
+
+    // (20) Track 105: Oracle's zero-size hidden-control checkboxes are set through their own label, clicked once, and read
+    // back; a box left unchecked and a box already checked are never clicked; a box the site puts back pauses after one click.
+    scenarios += 1;
+    for (const keep of [true, false]) {
+      const name = keep ? "hidden checkbox" : "hidden checkbox not kept";
+      const tab = await open({ section: "checkbox", keep }, `https://${HOST}${SECTION_PATH}`);
+      const page = createPlaywrightPage(tab);
+      const form = recognizeForm(tab.url(), await tab.title(), await page.collectControls());
+      const ids = ["dq-option-101", "dq-option-102", "dq-option-103"];
+      const fields = ids.map((id) => form.fields.find((field) => field.id === id));
+      check(fields.every((field) => field?.kind === "checkbox"), `${name}: fields ${JSON.stringify(form.fields.map((field) => [field.id, field.kind, field.label]))}`);
+      const started = Date.now();
+      const result = await applyDecisions(page, form, [
+        { fieldId: "dq-option-101", action: "check", value: "true", basis: null, reason: "Fixture answer", pause: null },
+        { fieldId: "dq-option-102", action: "skip", value: null, basis: null, reason: "Fixture answer", pause: null },
+        { fieldId: "dq-option-103", action: "check", value: "true", basis: null, reason: "Fixture answer", pause: null }
+      ]);
+      const elapsed = Date.now() - started;
+      await tab.waitForTimeout(300);
+      const record = await tab.evaluate(() => JSON.parse(localStorage.getItem("fixture-oracle-checkbox") || "{}") as
+        { values: Record<string, string[]>; changes: number; labelClicks: Record<string, number> });
+      const boxes = await tab.evaluate((list) => list.map((id) => (document.getElementById(id) as HTMLInputElement).checked), ids);
+      if (keep) {
+        check(result.unfilled.length === 0 && result.applied === 2 && result.skipped === 1, `${name}: ${JSON.stringify(result)}`);
+        check(JSON.stringify(boxes) === "[true,false,true]", `${name}: boxes ${JSON.stringify(boxes)}`);
+        check(JSON.stringify(record.values) === JSON.stringify({ one: ["101"], two: [], three: ["103"] }), `${name}: model ${JSON.stringify(record.values)}`);
+      } else {
+        check(result.applied === 1 && JSON.stringify(result.unfilled) === JSON.stringify([{ fieldId: "dq-option-101", reason: "the site did not keep the choice" }]),
+          `${name}: ${JSON.stringify(result)}`);
+        check(JSON.stringify(boxes) === "[false,false,true]", `${name}: boxes ${JSON.stringify(boxes)}`);
+      }
+      check(JSON.stringify(record.labelClicks) === JSON.stringify({ "dq-option-101": 1 }) && record.changes === 1, `${name}: clicks ${JSON.stringify(record.labelClicks)}, changes ${record.changes}`);
+      check(elapsed < 8_000, `${name}: the fill took ${elapsed} ms`);
+      await tab.close();
     }
 
     if (captured.some((line) => line.includes(CODE))) failures.push("the code reached the console");

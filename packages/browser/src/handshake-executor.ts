@@ -1079,7 +1079,34 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       }
     },
     setChecked: async (field, checked) => {
-      await (await locateField(field)).setChecked(checked, { timeout: 10_000 });
+      const box = await locateField(field);
+      // (Track 105) Oracle draws each checkbox as a zero-size native input (`input-row__hidden-control`: width and height 0,
+      // clipped, transparent) beside the styled `<label for>` that Knockout's `checked` binding answers to, so Playwright never
+      // finds the input visible and setChecked waited out its timeout. A checkbox or radio with no size is set through its own
+      // label, clicked once only when the box is not already as wanted (never twice), then read back from the input.
+      const shape = await box.evaluate((element) => {
+        if (!(element instanceof HTMLInputElement) || (element.type !== "checkbox" && element.type !== "radio")) return null;
+        const rect = element.getBoundingClientRect();
+        return { checked: element.checked, sized: rect.width > 0 && rect.height > 0, id: element.id };
+      }, undefined, { timeout: 10_000 });
+      if (!shape || shape.sized) {
+        await box.setChecked(checked, { timeout: 10_000 });
+        return;
+      }
+      if (shape.checked === checked) return;
+      const byFor = shape.id ? within().locator(`label[for="${cssValue(shape.id)}"]`).filter({ visible: true }) : null;
+      const label = byFor && (await byFor.count()) === 1 ? byFor : box.locator("xpath=ancestor::label[1]").filter({ visible: true });
+      if ((await label.count()) !== 1) throw new FieldUnfillable("its box is hidden and has no label to click");
+      await label.click({ timeout: 10_000 });
+      // Kept once two reads 200 ms apart show it (a site that puts the box back does so after the click).
+      let seen = false;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        const now = (await box.isChecked({ timeout: 2_000 }).catch(() => !checked)) === checked;
+        if (now && seen) return;
+        seen = now;
+        await page.waitForTimeout(200);
+      }
+      throw new FieldUnfillable("the site did not keep the choice");
     },
     uploadFile: async (field, path) => {
       await (await locateField(field)).setInputFiles(path, { timeout: 10_000 });

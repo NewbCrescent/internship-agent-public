@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <title>Robotics Software Intern - Fixture Robotics Careers</title>
+  <style>
+    /* Captured 2026-11-29 from the tenant's public CE stylesheet (static.oracle.com oj-hcm-ce 2607.26 main-minimal.css). */
+    .input-row__hidden-control { width: 0; height: 0; opacity: 0; clip: rect(0, 0, 0, 0); position: absolute }
+    .apply-flow-input-checkbox { display: inline-flex; align-items: center }
+    .apply-flow-input-checkbox__button { position: relative; width: 20px; height: 20px; flex: 0 0 auto; background-color: #fff; border: 1px solid #ccc; border-radius: 5px; cursor: pointer; margin: 0 6px 0 0 }
+    :checked ~ .apply-flow-input-checkbox .apply-flow-input-checkbox__button { background-color: #345 }
+    .apply-flow-input-checkbox__label { cursor: pointer }
+  </style>
+</head>
+<body>
+  <!--
+    A fictional Oracle Cloud HCM Candidate Experience application section ("Fixture Robotics", served at
+    .../job/<id>/apply/section/1) holding three one-option checkbox questions (Track 105). Every label is fictional.
+    The question markup is CAPTURED from the 2026-11-29 stop capture of an Oracle CE grid-release tenant (a one-option
+    multiselect question): div.input-row.input-row--radiogroup[role=group] > form-element-label > label.input-row__label,
+    then div.input-row__control-container > div.input-row__control-item > input[type=checkbox].input-row__hidden-control
+    #dq-option-<code>[aria-labelledby=label-dq-option-<code>] beside label.apply-flow-input-checkbox[for=dq-option-<code>]
+    (span.apply-flow-input-checkbox__button, span.apply-flow-input-checkbox__label). The CSS above is CAPTURED from the
+    tenant's public stylesheet: the native input has no size, so Playwright never finds it visible.
+    The behaviour is DERIVED from Oracle's public CE bundle 2607.26 (multiselect-form-element): the input's Knockout
+    `checked` binding keeps the question's value array, and the label has no click handler of its own, so a click on the
+    label toggles the input natively and the binding reads its change event. A small script stands in for Knockout.
+    The third box starts checked. __KEEP__ "1" | "0" (0: the first question's model refuses the change and puts the box
+    back unchecked). Every change and every label click is recorded in localStorage "fixture-oracle-checkbox".
+  -->
+  <div id="fixture" data-keep="__KEEP__"></div>
+  <main class="app-main">
+    <form novalidate class="apply-flow standard-apply-flow" id="section-form">
+      <h1 class="apply-flow-header">Job application form</h1>
+      <div class="apply-flow-block">
+        <h2 class="apply-flow-block__title">Fixture Information</h2>
+        <div class="apply-flow-block__form-list">
+          <div class="input-row input-row--radiogroup" role="group" aria-labelledby="FIXTURE-ONE-label"><form-element-label><label class="input-row__label" id="FIXTURE-ONE-label" aria-labelledby="labelText-FIXTURE-ONE" aria-hidden="false"><span class="input-row__linebreak" id="labelText-FIXTURE-ONE">Fixture Question One</span></label></form-element-label><div class="input-row__control-container"><div class="input-row__control-item"><input type="checkbox" class="input-row__hidden-control" id="dq-option-101" value="101" data-question="one" aria-labelledby="label-dq-option-101"><label class="apply-flow-input-checkbox" for="dq-option-101"><span class="apply-flow-input-checkbox__button"></span><span class="apply-flow-input-checkbox__label">I am a fixture option.</span></label></div></div></div>
+          <div class="input-row input-row--radiogroup" role="group" aria-labelledby="FIXTURE-TWO-label"><form-element-label><label class="input-row__label" id="FIXTURE-TWO-label" aria-labelledby="labelText-FIXTURE-TWO" aria-hidden="false"><span class="input-row__linebreak" id="labelText-FIXTURE-TWO">Fixture Question Two</span></label></form-element-label><div class="input-row__control-container"><div class="input-row__control-item"><input type="checkbox" class="input-row__hidden-control" id="dq-option-102" value="102" data-question="two" aria-labelledby="label-dq-option-102"><label class="apply-flow-input-checkbox" for="dq-option-102"><span class="apply-flow-input-checkbox__button"></span><span class="apply-flow-input-checkbox__label">I am another fixture option.</span></label></div></div></div>
+          <div class="input-row input-row--radiogroup" role="group" aria-labelledby="FIXTURE-THREE-label"><form-element-label><label class="input-row__label" id="FIXTURE-THREE-label" aria-labelledby="labelText-FIXTURE-THREE" aria-hidden="false"><span class="input-row__linebreak" id="labelText-FIXTURE-THREE">Fixture Question Three</span></label></form-element-label><div class="input-row__control-container"><div class="input-row__control-item"><input type="checkbox" class="input-row__hidden-control" id="dq-option-103" value="103" data-question="three" aria-labelledby="label-dq-option-103" checked><label class="apply-flow-input-checkbox" for="dq-option-103"><span class="apply-flow-input-checkbox__button"></span><span class="apply-flow-input-checkbox__label">I am a third fixture option.</span></label></div></div></div>
+        </div>
+      </div>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const keep = document.getElementById("fixture").dataset.keep !== "0";
+      const record = { values: { one: [], two: [], three: ["103"] }, changes: 0, labelClicks: {} };
+      const save = () => localStorage.setItem("fixture-oracle-checkbox", JSON.stringify(record));
+      save();
+      for (const input of document.querySelectorAll("input.input-row__hidden-control")) {
+        // Knockout's `checked` binding on an array: the box's value joins or leaves the question's value.
+        input.addEventListener("change", () => {
+          record.changes += 1;
+          const question = input.dataset.question;
+          if (!keep && question === "one") {
+            setTimeout(() => { input.checked = record.values.one.includes(input.value); }, 0);
+          } else {
+            record.values[question] = input.checked ? [input.value] : [];
+          }
+          save();
+        });
+      }
+      for (const label of document.querySelectorAll("label.apply-flow-input-checkbox")) {
+        label.addEventListener("click", (event) => {
+          // The label's own click, not the click it forwards to its input.
+          if (event.target instanceof HTMLInputElement) return;
+          const id = label.getAttribute("for");
+          record.labelClicks[id] = (record.labelClicks[id] || 0) + 1;
+          save();
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
