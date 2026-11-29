@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Robotics Software Intern - Fixture Robotics Careers</title>
+  <style>
+    .oda-dialog { border: 1px solid #ccc; margin-top: 24px; }
+    .cx-select__listbox { list-style: none; margin: 0; padding: 0; border: 1px solid #ccc; max-height: 160px; overflow: auto; }
+    .cx-select__listbox[hidden] { display: none; }
+    .cx-select__list-item, .cx-select__listbox li { padding: 2px 4px; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <!--
+    A fictional Oracle Cloud HCM Candidate Experience one-page application section ("Fixture Robotics",
+    served at .../job/<id>/apply/section/1) for Track 103: its phone row and its address block.
+    Every value is fictional.
+    The phone row's markup is CAPTURED from the 2026-11-29 stop captures (Carnival run <run id>, Stantec run
+    <run id>): its ids, classes, and aria attributes, no values. The grid popup is DERIVED from Oracle's public
+    CE bundle 2607.26 (cx-select: div.cx-select__listbox#<id>-listbox-container > div.cx-select__list[role=grid]
+    #<id>-listbox > div[role=row] > div[role=gridcell]#<id>-listitem-<n> > div.cx-select__list-item-container >
+    span.cx-select__list-item--content, and a .cx-select__list-item--no-results item when empty); the listbox
+    popup (ul[role=listbox] > li[role=option]) is MODELLED on the older release whose options were read on INL and
+    Stantec. The geography lists' behaviour is MODELLED from the bundle (a 500-row limit, a server-side search by
+    the typed text, the box showing a row's first piece once chosen) and the 2026-11-28/29 pause records.
+    Placeholders: __POPUP__ "grid" | "listbox" (the release drawn); __KEEP__ "1" | "0" (0: the Country code box
+    starts empty, a click on its option does nothing, and its list closes only on Escape, never on blur);
+    __SHAREDZIP__ "0" | "1" (1: a second place shares the ZIP); __SESSION_EMAIL__ as in oracle-ce-section.html.
+    The phone picker's box starts with "+1" (Oracle's local-country default) and shows only "+<code>" once an
+    option "+<code> (<territory>)" is chosen; its reset button is drawn only while the box holds a value.
+    Every choice is recorded, with the option's full text, in localStorage "fixture-oracle-address".
+  -->
+  <div id="fixture" data-popup="__POPUP__" data-keep="__KEEP__" data-shared-zip="__SHAREDZIP__" data-session-email="__SESSION_EMAIL__"></div>
+  <main class="app-main">
+    <form novalidate class="apply-flow" id="section-form" data-pagination="single">
+      <h1 class="apply-flow-header">Job application form</h1>
+      <div class="apply-flow-block apply-flow-block--profile-import">
+        <h2 class="apply-flow-block__title">Import your profile</h2>
+        <div class="apply-flow-profile-import">
+          <input type="file" class="apply-flow-profile-import-awli__file-upload" id="profile-import-upload" aria-label="Import your profile from resume" accept=".pdf,.doc,.docx">
+        </div>
+      </div>
+      <div class="apply-flow-block" id="contact-host">
+        <h2 class="apply-flow-block__title">Contact Information</h2>
+        <div class="apply-flow-block__form-list">
+          <div class="input-row input-row--text">
+            <label class="input-row__label input-row__label--required" for="firstName-1">First Name</label>
+            <input class="input-row__control" id="firstName-1" name="firstName" type="text" aria-required="true" required>
+          </div>
+          <div class="input-row input-row--text">
+            <label class="input-row__label input-row__label--required" for="lastName-2">Last Name</label>
+            <input class="input-row__control" id="lastName-2" name="lastName" type="text" aria-required="true" required>
+          </div>
+          <div class="input-row input-row--text">
+            <label class="input-row__label input-row__label--required" for="email-3">Email Address</label>
+            <input class="input-row__control" id="email-3" name="email" type="email" aria-required="true" required readonly>
+            <button type="button" class="button button--link" id="edit-email">Edit email address</button>
+          </div>
+          <div class="input-row input-row--composite">
+            <span class="input-row__label" id="phoneNumberGroupLabel">Phone</span>
+            <div class="input-row-composite__inputs phone-row" role="group" aria-labelledby="phoneNumberGroupLabel">
+              <div class="input-field phone-row__country-code">
+                <span class="input-field__label" id="inputFieldLabel-country-codes-dropdownphoneNumber">Country code</span>
+                <div class="cx-select-container" data-list="country-codes-dropdownphoneNumber">
+                  <input class="cx-select-input" id="country-codes-dropdownphoneNumber" name="phoneNumber" type="text" role="combobox" autocomplete="none"
+                    aria-haspopup="__POPUP__" aria-controls="country-codes-dropdownphoneNumber-listbox" aria-expanded="false"
+                    aria-labelledby="labelText-undefined inputFieldLabel-country-codes-dropdownphoneNumber">
+                  <button type="button" class="cx-select-toggle" tabindex="-1" aria-label="Open the Country code list">&#9662;</button>
+                  <button type="button" class="cx-select-reset" id="country-codes-dropdownphoneNumber-reset-button" tabindex="-1" aria-label="Remove value for the Country code field." hidden>&times;</button>
+                </div>
+              </div>
+              <div class="input-field phone-row__number">
+                <input class="phone-row__input" type="tel" aria-label="Phone Number" autocomplete="tel-national">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="apply-flow-block" id="address-host">
+        <h2 class="apply-flow-block__title">Address</h2>
+        <div class="apply-flow-block__form-list">
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="country-1">Country</label>
+            <div class="cx-select-container" data-list="country-1">
+              <input class="cx-select-input" id="country-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="country-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="addressLine1-1">Address Line 1</label>
+            <div class="cx-select-container" data-list="addressLine1-1">
+              <input class="cx-select-input" id="addressLine1-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="addressLine1-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="postalCode-1">ZIP Code</label>
+            <div class="cx-select-container" data-list="postalCode-1">
+              <input class="cx-select-input" id="postalCode-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="postalCode-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="city-1">City</label>
+            <div class="cx-select-container" data-list="city-1">
+              <input class="cx-select-input" id="city-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="city-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="region1-1">County</label>
+            <div class="cx-select-container" data-list="region1-1">
+              <input class="cx-select-input" id="region1-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="region1-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+          <div class="input-row">
+            <label class="input-row__label input-row__label--required" for="region2-1">State</label>
+            <div class="cx-select-container" data-list="region2-1">
+              <input class="cx-select-input" id="region2-1" type="text" role="combobox" autocomplete="none" aria-haspopup="__POPUP__" aria-controls="region2-1-listbox" aria-expanded="false" aria-required="true">
+            </div>
+          </div>
+        </div>
+      </div>
+      <footer class="apply-flow-pagination">
+        <button type="button" class="button apply-flow-pagination__button" disabled><span class="button__label">Previous</span></button>
+        <button type="button" class="button apply-flow-pagination__submit-button" id="submit-application"><span class="button__label">Submit</span></button>
+      </footer>
+    </form>
+  </main>
+
+  <section class="oda-dialog">
+    <p class="oda-dialog__hint">Summarize your work experience for the digital assistant.</p>
+    <oj-text-area id="oda-work-summary-text-area" class="oda-dialog-text-area__content" required="true">
+      <textarea class="oj-textarea-input" aria-required="true" required id="oda-work-summary-text-area|input"></textarea>
+    </oj-text-area>
+  </section>
+
+  <script>
+    (() => {
+      const fixture = document.getElementById("fixture");
+      const grid = fixture.dataset.popup === "grid";
+      const keep = fixture.dataset.keep !== "0";
+      const sharedZip = fixture.dataset.sharedZip === "1";
+      const state = JSON.parse(localStorage.getItem("fixture-oracle") || "{}");
+      const choices = {};
+      const saveChoices = () => localStorage.setItem("fixture-oracle-address", JSON.stringify(choices));
+      saveChoices();
+      const section = { imported: 0 };
+      localStorage.setItem("fixture-oracle-section", JSON.stringify(section));
+      const email = state.email || fixture.dataset.sessionEmail;
+      if (email && !email.startsWith("__")) document.getElementById("email-3").value = email;
+
+      // The geography catalogue: 600 filler rows sorting before the fixture's own, so the first 500 never hold them.
+      const cityRows = [];
+      const zipRows = [];
+      for (let index = 0; index < 600; index += 1) {
+        cityRows.push(`Aaplace${index}, Fillercounty, AL`);
+        zipRows.push(`0${String(index).padStart(4, "0")}, Aaplace${index}, Fillercounty, AL`);
+      }
+      cityRows.push("Fixtureville, Example, CA", "Fixtureville, Other, MO", "Fixtureville Heights, Example, CA");
+      zipRows.push("95999, Fixtureville, Example, CA");
+      if (sharedZip) zipRows.push("95999, Otherplace, Example, CA");
+      const byText = (a, b) => a.localeCompare(b, "en-US");
+      cityRows.sort(byText);
+      zipRows.sort(byText);
+      const countyRows = [];
+      for (let index = 0; index < 28; index += 1) countyRows.push(`Fillercounty${index}, AL`);
+      countyRows.push("Example, CA", "Example, MO");
+      countyRows.sort(byText);
+
+      /**
+       * One cx-select list: its popup drawn after the box (grid or listbox release), opened on click or focus.
+       * `local` lists show every option and filter by "contains" as you type; `server` lists show the first 500
+       * rows and, about 300 ms after the typing stops, up to 500 rows starting with the typed text.
+       */
+      const cxSelect = (id, { rows, server = false, shownOf = (row) => row, closeOnBlur = true, takesClick = true }) => {
+        const input = document.getElementById(id);
+        const host = input.closest(".cx-select-container");
+        let popup;
+        let list;
+        if (grid) {
+          popup = document.createElement("div");
+          popup.className = "cx-select__listbox";
+          popup.id = `${id}-listbox-container`;
+          list = document.createElement("div");
+          list.className = "cx-select__list";
+          list.setAttribute("role", "grid");
+          list.id = `${id}-listbox`;
+          popup.append(list);
+        } else {
+          popup = document.createElement("ul");
+          popup.className = "cx-select__listbox";
+          popup.setAttribute("role", "listbox");
+          popup.id = `${id}-listbox`;
+          list = popup;
+        }
+        popup.hidden = true;
+        host.append(popup);
+        const render = (shown) => {
+          list.replaceChildren();
+          if (shown.length === 0) {
+            const empty = document.createElement(grid ? "div" : "li");
+            empty.className = "cx-select__list-item--no-results";
+            empty.textContent = "No results found";
+            list.append(empty);
+            return;
+          }
+          shown.forEach((text, index) => {
+            if (grid) {
+              const row = document.createElement("div");
+              row.setAttribute("role", "row");
+              const cell = document.createElement("div");
+              cell.setAttribute("role", "gridcell");
+              cell.tabIndex = -1;
+              cell.id = `${id}-listitem-${index}`;
+              cell.className = "cx-select__list-item";
+              cell.setAttribute("aria-selected", "false");
+              cell.dataset.text = text;
+              const container = document.createElement("div");
+              container.className = "cx-select__list-item-container";
+              const content = document.createElement("span");
+              content.className = "cx-select__list-item--content";
+              content.textContent = text;
+              container.append(content);
+              cell.append(container);
+              row.append(cell);
+              list.append(row);
+            } else {
+              const item = document.createElement("li");
+              item.setAttribute("role", "option");
+              item.id = `${id}-listitem-${index}`;
+              item.setAttribute("aria-selected", "false");
+              item.dataset.text = text;
+              item.textContent = text;
+              list.append(item);
+            }
+          });
+        };
+        const first = () => rows.slice(0, 500);
+        const open = () => {
+          if (!popup.hidden) return;
+          render(first());
+          popup.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+        };
+        const close = () => { popup.hidden = true; input.setAttribute("aria-expanded", "false"); };
+        let timer = null;
+        input.addEventListener("click", open);
+        input.addEventListener("focus", open);
+        input.addEventListener("input", () => {
+          const typed = input.value.trim().toLowerCase();
+          popup.hidden = false;
+          input.setAttribute("aria-expanded", "true");
+          if (server) {
+            clearTimeout(timer);
+            timer = setTimeout(() => render(typed === "" ? first() : rows.filter((row) => row.toLowerCase().startsWith(typed)).slice(0, 500)), 300);
+          } else {
+            render(typed === "" ? rows : rows.filter((row) => row.toLowerCase().includes(typed)));
+          }
+          syncReset();
+        });
+        input.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+        if (closeOnBlur) input.addEventListener("blur", () => setTimeout(close, 100));
+        // A press on the list keeps the focus in the box, so its click lands.
+        popup.addEventListener("mousedown", (event) => event.preventDefault());
+        popup.addEventListener("click", (event) => {
+          const item = event.target.closest('[role="gridcell"], [role="option"]');
+          if (!item || !takesClick) return;
+          const text = item.dataset.text;
+          input.value = shownOf(text);
+          choices[id] = text;
+          saveChoices();
+          syncReset();
+          close();
+        });
+        return input;
+      };
+      const reset = document.getElementById("country-codes-dropdownphoneNumber-reset-button");
+      const code = document.getElementById("country-codes-dropdownphoneNumber");
+      // Oracle draws the reset button only while the box holds a value.
+      const syncReset = () => { reset.hidden = code.value.trim() === ""; };
+      reset.addEventListener("click", () => { code.value = ""; syncReset(); });
+
+      cxSelect("country-codes-dropdownphoneNumber", {
+        rows: ["+1 (United States)", "+93 (Afghanistan)", "+358 (Aland Islands)", "+1 (American Samoa)", "+1 (United States Minor Outlying Islands)", "+44 (United Kingdom)"],
+        shownOf: (row) => row.slice(0, row.indexOf(" (")),
+        closeOnBlur: keep,
+        takesClick: keep
+      });
+      // Oracle's local-country default.
+      if (keep) code.value = "+1";
+      syncReset();
+      cxSelect("country-1", { rows: ["United States", "Canada"] }).value = "United States";
+      cxSelect("addressLine1-1", { rows: [] });
+      const firstPiece = (row) => row.split(",")[0].trim();
+      cxSelect("postalCode-1", { rows: zipRows, server: true, shownOf: firstPiece });
+      cxSelect("city-1", { rows: cityRows, server: true, shownOf: firstPiece });
+      cxSelect("region1-1", { rows: countyRows, shownOf: firstPiece });
+      cxSelect("region2-1", { rows: ["AL", "CA", "MO", "NY", "TX"] });
+
+      document.getElementById("submit-application").addEventListener("click", () => {
+        state.submitted = (state.submitted || 0) + 1;
+        localStorage.setItem("fixture-oracle", JSON.stringify(state));
+      });
+    })();
+  </script>
+</body>
+</html>

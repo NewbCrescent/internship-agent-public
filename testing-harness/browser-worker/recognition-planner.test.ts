@@ -5,6 +5,7 @@ import { promptSearchTerms, type EducationRow, type FillDecision } from "@intern
 import {
   absentDecisionFields,
   ashbyFieldPath,
+  bareListShowsOption,
   choicesNotTaken,
   formChangedPause,
   FORM_CHANGED_FIELD,
@@ -3068,5 +3069,53 @@ describe("held-question wordings and option shapes (Track 79, fictional profile 
     expect(typed.action).toBe("pause");
     expect(typed.pause?.question).not.toContain("1350");
     expect(only(plan([text("s", "SAT Score")], { resolutions: new Map([["s", sat]]) }))).toMatchObject({ action: "fill", value: "1350" });
+  });
+});
+
+describe("Oracle phone code and geography lists (Track 103, fictional values)", () => {
+  type Inputs = Parameters<typeof planAutofill>[1];
+  const profile = { addressCity: "Fixtureville", addressRegion: "CA", addressPostalCode: "95999", addressCountry: "United States" };
+  const plan = (controls: RawControl[], extra: Partial<Inputs> = {}) =>
+    planAutofill(recognizeForm("https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1/apply/section/1", "Apply", controls), {
+      profile, resolutions: new Map(), packageAnswers: [], variantId: null, ...extra
+    });
+  const only = (result: ReturnType<typeof planAutofill>) => result.decisions[0]!;
+  const typeAhead = (id: string, label: string, options: string[]) => control({ tag: "select", widget: "autocomplete", id, label, required: true, options });
+  const fillers = (shape: (index: number) => string) => Array.from({ length: 500 }, (_, index) => shape(index));
+
+  it("counts a bare dialing code or a geography row's first piece as the kept option, and nothing else", () => {
+    expect(bareListShowsOption("+1", "+1 (United States)")).toBe(true);
+    expect(bareListShowsOption("+1", "United States (+1)")).toBe(true);
+    expect(bareListShowsOption("+1", "United States +1")).toBe(true);
+    expect(bareListShowsOption("+1", "+44 (United Kingdom)")).toBe(false);
+    expect(bareListShowsOption("+1", "+12 (X)")).toBe(false);
+    expect(bareListShowsOption("Example", "Example, CA")).toBe(true);
+    expect(bareListShowsOption("95999", "95999, Fixtureville, Example, CA")).toBe(true);
+    expect(bareListShowsOption("Example", "Examples, CA")).toBe(false);
+    expect(bareListShowsOption("Canada", "Canada")).toBe(true);
+    expect(bareListShowsOption("A very long option that the reco", "A very long option that the reco…")).toBe(true);
+    expect(bareListShowsOption("", "Example, CA")).toBe(false);
+    expect(bareListShowsOption(null, "+1 (United States)")).toBe(false);
+  });
+
+  it("types a geography City list with the profile state, and any other City type-ahead with the city alone", () => {
+    const geography = typeAhead("city-1", "City", fillers((index) => `Aaplace${index}, Fillercounty, AL`));
+    expect(only(plan([geography]))).toMatchObject({ action: "choose", value: "Fixtureville, CA", basis: { kind: "profile", field: "addressCity" } });
+    expect(only(plan([typeAhead("city-2", "City", [])]))).toMatchObject({ action: "choose", value: "Fixtureville" });
+    expect(only(plan([typeAhead("city-3", "City", ["Otherville", "Someplace"])]))).toMatchObject({ action: "choose", value: "Fixtureville" });
+    const zip = typeAhead("postalCode-1", "ZIP Code", fillers((index) => `0${String(index).padStart(4, "0")}, Aaplace${index}, Fillercounty, AL`));
+    expect(only(plan([zip]))).toMatchObject({ action: "choose", value: "95999", basis: { kind: "profile", field: "addressPostalCode" } });
+  });
+
+  it("types a saved county not among the rows read as \"<County>, <ST>\"", () => {
+    const county = typeAhead("region1-1", "County", fillers((index) => `Fillercounty${index}, AL`));
+    const resolutions = new Map<string, FieldResolution>([["region1-1", { status: "RESOLVED", key: "county", scope: "global", display: "Example County", value: "Example County" }]]);
+    expect(only(plan([county], { resolutions }))).toMatchObject({ action: "choose", value: "Example, CA", basis: { kind: "fact", key: "county", scope: "global" } });
+  });
+
+  it("matches the one City row naming the state and the one ZIP row, never a guess", () => {
+    expect(matchSuggestion("Fixtureville, CA", ["Fixtureville Heights, Example, CA", "Fixtureville, Other, MO", "Fixtureville, Example, CA"])).toBe("Fixtureville, Example, CA");
+    expect(matchSuggestion("95999", ["95999, Fixtureville, Example, CA"])).toBe("95999, Fixtureville, Example, CA");
+    expect(matchSuggestion("95999", ["95999, Fixtureville, Example, CA", "95999, Otherplace, Example, CA"])).toBeNull();
   });
 });

@@ -352,7 +352,13 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     }
     if (field.widget === "autocomplete") {
       // A Country type-ahead searches by the country's name: a "US" / "USA" profile value types "United States".
-      const typed = contact.key === "addressCountry" && US_COUNTRY_KEYS.has(countryKey(contact.value)) ? "United States" : typeAheadText(contact, field.options);
+      // (Track 103) A City list whose rows read "<City>, <County>, <ST>" (Oracle's 500-row geography list, searched by the
+      // typed text) is typed with the profile state, so the one row naming both is picked; any other City type-ahead types the city alone.
+      const region = inputs.profile.addressRegion?.trim();
+      const geographyCity = contact.key === "addressCity" && field.kind === "select" && Boolean(region)
+        && Boolean(field.options?.some((option) => option.split(",").length >= 3));
+      const typed = contact.key === "addressCountry" && US_COUNTRY_KEYS.has(countryKey(contact.value)) ? "United States"
+        : geographyCity ? `${contact.value}, ${region}` : typeAheadText(contact, field.options);
       return suggest(field, typed, { kind: "profile", field: contact.key });
     }
     if (TEXT_KINDS.has(field.kind) || contactArea) return fill(field, contact.value, { kind: "profile", field: contact.key }, "Contact details from your profile.");
@@ -609,6 +615,12 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
           ?? (resolution.key === "pronouns" ? matchPronounOption(resolution.display, field.options) : undefined)
           ?? (standardAnswerOption(resolution.key, resolution.value, field.options) ?? undefined)
         : undefined;
+      if (offered === undefined && resolution.key === "county" && typeof resolution.value === "string") {
+        // (Track 103) A saved county not among the rows read (Oracle's geography list searched by the typed text) is typed "<County>, <ST>".
+        const region = profileRegionCode(inputs.profile.addressRegion);
+        const name = resolution.value.trim().replace(/\s+(?:county|parish)$/i, "").trim();
+        if (region && name) return suggest(field, `${name}, ${region}`, { kind: "fact", key: resolution.key, scope: resolution.scope });
+      }
       if (offered === undefined) {
         const citizen = citizenOption(field, resolution);
         if (citizen) return suggest(field, citizen, CITIZEN_BASIS);

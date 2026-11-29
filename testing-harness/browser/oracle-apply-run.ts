@@ -2,7 +2,7 @@
  * Oracle Cloud HCM Candidate Experience's email and one-time-code step in
  * real Chromium against routed fictional pages (testing-harness/browser/
  * fixtures: oracle-candidate-experience.html, oracle-ce-email.html,
- * oracle-ce-section.html). Every host resolves to nothing
+ * oracle-ce-section.html, oracle-ce-address.html). Every host resolves to nothing
  * (`--host-resolver-rules=MAP * ~NOTFOUND`), every document is served by
  * `context.route`, and every other request is aborted, so no network is
  * used. Never reads process.env for Gmail; the mailbox is a fake.
@@ -28,6 +28,17 @@
  * its Next in the form or a disabled round icon button outside it; and a
  * section page drawn late, after the email step or opened directly, is
  * read once its form is drawn.
+ *
+ * Track 103 (oracle-ce-address.html: the phone row captured, the popups
+ * derived from Oracle's public CE bundle, the geography lists modelled):
+ * in the grid release (15) and the listbox release (16) the "+1 (United
+ * States)" country code is chosen though the box then shows only "+1", the
+ * 500-row ZIP Code and City lists are searched by typing and their one
+ * matching row picked, the saved county's "<County>, <ST>" row and the state
+ * are chosen, and the run holds no pause (each fails on the old code); a ZIP
+ * two places share pauses, never guessed (17); and a country code the site
+ * does not keep pauses with its list closed, so Address Line 1 still keeps
+ * the typed address (18, fails on the old code).
  *
  * Usage: pnpm test:browser:oracle-apply
  */
@@ -84,18 +95,20 @@ const STEP_WAIT = { timeoutMs: 8_000, pollMs: 100 };
 type Scenario = {
   flow: "new" | "pin" | "identity" | "already" | "stuck" | "captcha-after"; terms: string | null; captcha: boolean; pagination: "single" | "multi";
   route?: string; emailLabel?: string; nextMode?: "form" | "outside"; delay?: number; sessionEmail?: string;
+  /** (Track 103) The section served: the base one (oracle-ce-section.html) or the phone-and-address one (oracle-ce-address.html). */
+  section?: "base" | "address"; popup?: "grid" | "listbox"; keep?: boolean; sharedZip?: boolean;
 };
 type FixtureState = { email: string; terms: boolean; nextClicks: number; verifyClicks: number; resendClicks: number; codeRequests: number };
 
-function saveFact(database: DatabaseSync, key: "authorized_to_work" | "requires_sponsorship" | "available_start_date", scope: { kind: "country"; code: string } | { kind: "global" }, value: boolean | string) {
+function saveFact(database: DatabaseSync, key: "authorized_to_work" | "requires_sponsorship" | "available_start_date" | "county", scope: { kind: "country"; code: string } | { kind: "global" }, value: boolean | string) {
   saveCandidateFact(database, {
     candidateId: LOCAL_CANDIDATE_ID, key, scope, value, source: "user",
     sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-09-22T12:00:00.000Z"
   });
 }
 
-/** The seeded posting as an approved external application (fictional evidence and profile). */
-function approvedJob(database: DatabaseSync): string {
+/** The seeded posting as an approved external application (fictional evidence and profile); `place` adds a fictional city, state, ZIP, and county (Track 103). */
+function approvedJob(database: DatabaseSync, place = false): string {
   seedDevelopmentData(database);
   database.prepare("UPDATE job_requirements SET extraction = 'MODEL'").run();
   saveFact(database, "authorized_to_work", { kind: "country", code: "US" }, true);
@@ -126,8 +139,9 @@ function approvedJob(database: DatabaseSync): string {
   approveApplication(row.id, { database });
   saveCandidate(database, LOCAL_CANDIDATE_ID, {
     fullName: "Jordan Rivera", email: EMAIL, legalFirstName: "Jordan", legalLastName: "Rivera", phone: "+1 555 0100", addressCountry: "United States",
-    addressLine1: ADDRESS
+    addressLine1: ADDRESS, ...(place ? { addressCity: "Fixtureville", addressRegion: "CA", addressPostalCode: "95999" } : {})
   });
+  if (place) saveFact(database, "county", { kind: "global" }, "Example County");
   return row.id;
 }
 
@@ -150,6 +164,7 @@ async function main(): Promise<void> {
     const posting = fixture("oracle-candidate-experience.html");
     const emailTemplate = fixture("oracle-ce-email.html");
     const sectionTemplate = fixture("oracle-ce-section.html");
+    const addressTemplate = fixture("oracle-ce-address.html");
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
     const emailDocument = () => {
       let html = emailTemplate
@@ -163,7 +178,11 @@ async function main(): Promise<void> {
       else html = html.replaceAll("__TERMS__", scenario.terms);
       return html;
     };
-    const sectionDocument = () => sectionTemplate
+    const sectionDocument = () => scenario.section === "address" ? addressTemplate
+      .replaceAll("__POPUP__", scenario.popup ?? "grid")
+      .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
+      .replaceAll("__SHAREDZIP__", scenario.sharedZip ? "1" : "0")
+      .replaceAll("__SESSION_EMAIL__", scenario.sessionEmail ?? "") : sectionTemplate
       .replaceAll("__PAGINATION__", scenario.pagination)
       .replaceAll("__DELAY__", String(scenario.delay ?? 0))
       .replaceAll("__SESSION_EMAIL__", scenario.sessionEmail ?? "");
@@ -339,11 +358,11 @@ async function main(): Promise<void> {
       };
     });
     /** A start run from `url` in a fresh database; the report, or the error it stopped with. */
-    const startRun = async (name: string, url: string, next: Scenario) => {
+    const startRun = async (name: string, url: string, next: Scenario, place = false) => {
       scenario = next;
       codeRequestedAt = null;
       const database = createDatabase(join(temp, `${name}.sqlite`));
-      const jobId = approvedJob(database);
+      const jobId = approvedJob(database, place);
       try {
         const report = await startBrowserRun(jobId, url, {
           database, dataDir: join(temp, `data-${name}`), openPage, renderPdf, voiceDrafter: null,
@@ -509,6 +528,77 @@ async function main(): Promise<void> {
       const tab = tabs.at(-1);
       const dom = tab ? await sectionValues(tab) : null;
       check(dom?.first === "Jordan" && dom.resume === 1 && dom.importFiles === 0, `direct section: section values ${JSON.stringify(dom)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // Track 103: the phone-and-address section's boxes, the full option each list recorded, and whether the country-code list is open.
+    const addressValues = (tab: Page) => tab.evaluate(() => {
+      const read = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value ?? null;
+      const popup = document.getElementById("country-codes-dropdownphoneNumber-listbox");
+      return {
+        code: read("country-codes-dropdownphoneNumber"), zip: read("postalCode-1"), city: read("city-1"), county: read("region1-1"),
+        state: read("region2-1"), address: read("addressLine1-1"),
+        codeListOpen: (popup !== null && popup.getClientRects().length > 0)
+          || document.getElementById("country-codes-dropdownphoneNumber")?.getAttribute("aria-expanded") !== "false",
+        choices: JSON.parse(localStorage.getItem("fixture-oracle-address") || "{}") as Record<string, string>
+      };
+    });
+    const addressScenario = (popup: "grid" | "listbox", extra: Partial<Scenario> = {}): Scenario => ({
+      flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single", section: "address", popup, ...extra
+    });
+    const pauseLine = (pauses: Array<{ label: string; question: string }> | undefined) => (pauses ?? []).map((pause) => `${pause.label}: ${pause.question}`).join(" | ");
+    const CODE_LIST = "country-codes-dropdownphoneNumber";
+
+    // (15)–(16) Track 103: the grid and listbox releases: the country code, ZIP, City, County, and State chosen, no pause.
+    for (const popup of ["grid", "listbox"] as const) {
+      scenarios += 1;
+      const name = `address-${popup}`;
+      const { database, report, error } = await startRun(name, JOB, addressScenario(popup), true);
+      check(error === null, `${name}: stopped: ${error?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval" && report.run.pauses.length === 0,
+        `${name}: run status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom?.choices[CODE_LIST] === "+1 (United States)" && dom.code === "+1", `${name}: country code ${JSON.stringify(dom?.choices[CODE_LIST])} shown ${JSON.stringify(dom?.code)}`);
+      check(dom?.choices["postalCode-1"] === "95999, Fixtureville, Example, CA" && dom.zip === "95999", `${name}: ZIP ${JSON.stringify(dom?.choices["postalCode-1"])}`);
+      check(dom?.choices["city-1"] === "Fixtureville, Example, CA" && dom.city === "Fixtureville", `${name}: City ${JSON.stringify(dom?.choices["city-1"])}`);
+      check(dom?.choices["region1-1"] === "Example, CA" && dom.county === "Example", `${name}: County ${JSON.stringify(dom?.choices["region1-1"])}`);
+      check(dom?.choices["region2-1"] === "CA" && dom.state === "CA", `${name}: State ${JSON.stringify(dom?.choices["region2-1"])}`);
+      check(dom?.address === ADDRESS, `${name}: Address Line 1 holds ${JSON.stringify(dom?.address)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (17) A ZIP two places share pauses, never guessed; the other lists are still chosen.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-shared-zip", JOB, addressScenario("listbox", { sharedZip: true }), true);
+      check(error === null, `shared ZIP: stopped: ${error?.message ?? ""}`);
+      const zipPause = report?.run.pauses.find((pause) => pause.label === "ZIP Code");
+      check(zipPause !== undefined && zipPause.question.includes("no suggestion matched"), `shared ZIP: pauses ${pauseLine(report?.run.pauses)}`);
+      check((report?.run.pauses.length ?? 0) === 1, `shared ZIP: other pauses ${pauseLine(report?.run.pauses)}`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom !== null && dom.choices["postalCode-1"] === undefined, `shared ZIP: a ZIP was chosen: ${JSON.stringify(dom?.choices["postalCode-1"])}`);
+      check(dom?.choices[CODE_LIST] === "+1 (United States)" && dom.choices["city-1"] === "Fixtureville, Example, CA"
+        && dom.choices["region1-1"] === "Example, CA" && dom.choices["region2-1"] === "CA", `shared ZIP: choices ${JSON.stringify(dom?.choices)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (18) A country code the site does not keep pauses with its list closed; Address Line 1 still keeps the typed address.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-not-kept", JOB, addressScenario("listbox", { keep: false }), true);
+      check(error === null, `code not kept: stopped: ${error?.message ?? ""}`);
+      const codePause = report?.run.pauses.find((pause) => pause.label === "Country code");
+      check(codePause !== undefined && codePause.question.includes("the site did not keep the choice"), `code not kept: pauses ${pauseLine(report?.run.pauses)}`);
+      check(!report?.run.pauses.some((pause) => pause.label === "Address Line 1"), `code not kept: Address Line 1 paused (${pauseLine(report?.run.pauses)})`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom !== null && !dom.codeListOpen, "code not kept: the country-code list was left open");
+      check(dom?.address === ADDRESS, `code not kept: Address Line 1 holds ${JSON.stringify(dom?.address)}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }

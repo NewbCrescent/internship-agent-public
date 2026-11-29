@@ -1,7 +1,10 @@
 **Lists and signup boxes on sites with no adapter.**
 A bare ARIA combobox input (`input role="combobox"` that is not react-select's, a datalist, Lever's location box, or a "Start typing..." box; Eightfold's Octuple Select draws its lists this way) is opened once while the form is read (`readAriaListOptions`, `packages/browser/src/handshake-executor.ts`), sharing react-select's limit of 40 list openings per read.
 Its options are the visible `role="option"` items of the listbox its `aria-controls` or `aria-owns` names (on the input or up to three ancestors), else of the one visible `role="listbox"` on the page; the list is then closed with Escape and a blur, and opening it saves nothing.
+The options of a listbox drawn as `role="grid"` are its `role="gridcell"` items (Oracle Candidate Experience, Track 103).
+An editable Oracle `cx-select-input` list that shows 500 options on opening is a type-ahead whose read options are kept: it searches its catalogue by the typed text (Track 103).
 Any bare ARIA list that shows options on opening, readonly or editable, becomes a plain list, chosen by clicking its option in the listbox it names and kept when the input shows the option's text, or its dialing code on a phone-country picker ("+1" for "United States (+1)").
+A bare list's box showing only an option's dialing code or the first comma-separated piece of the option counts as having kept it, and such a list already showing the option (not a bare dialing code) is not chosen again (Track 103).
 An editable list is typed into only when the option is not shown on opening, and a list that shows no options on opening stays a type-ahead (Track 37, `076-live-eightfold-phenom-and-rippling-forms.md`).
 A searched list whose options were read types the option as the site shows it for a saved answer: the exact option, the one pronoun option the saved pronouns start, or the standard-answer option for a legal or background answer (`planAutofill`, `packages/browser/src/autofill-planner.ts`).
 A "Country code picker" (or "Phone country code") list takes the profile country, the same rule as Greenhouse's phone Country list.

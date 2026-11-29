@@ -286,6 +286,27 @@ function choiceText(value: string | null | undefined): string {
 }
 
 /**
+ * (Track 103) Whether a bare ARIA list's box, showing `shown`, has kept `option`: the same text; a "…"-clipped option
+ * by its prefix; a bare dialing code ("+1") for the option naming it at either end ("United States (+1)",
+ * "United States +1", or Oracle's "+1 (United States)": Oracle Candidate Experience's phone picker labels its options
+ * "+<code> (<territory>)" and shows only "+<code>" once chosen, public CE bundle 2607.26 `cx-phone-form-element`);
+ * otherwise the first comma-separated piece of an option with two or more pieces (Oracle's geography lists show only
+ * "Example" for "Example, CA" and "95999" for "95999, Fixtureville, Example, CA"). An empty box never shows an option.
+ */
+export function bareListShowsOption(shown: string | null | undefined, option: string): boolean {
+  const current = choiceText(shown);
+  const wanted = choiceText(option);
+  if (!current) return false;
+  if (current === wanted) return true;
+  if (wanted.endsWith("…") && current.startsWith(wanted.slice(0, -1).trimEnd())) return true;
+  if (/^\+\d{1,4}$/.test(current)) {
+    return wanted.endsWith(` ${current}`) || wanted.endsWith(`(${current})`) || wanted.startsWith(`${current} (`);
+  }
+  const pieces = wanted.split(",");
+  return pieces.length >= 2 && current === pieces[0]!.trim();
+}
+
+/**
  * Read-back before the submit click: every `choose` on a radio question (native radios, Ashby's single-choice
  * questions and Yes/No pairs) must show its option as chosen, read without opening any list
  * (`BrowserPage.readFields`). A field gone from the page, a different or no option shown, or a read that fails
@@ -877,6 +898,14 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         control.tag = "select";
         control.type = undefined;
         control.options = options;
+        // (Track 103) An editable Oracle cx-select list showing ARIA_LIST_READ_CAP options on opening (its ZIP Code and City
+        // geography lists) shows only its first rows and searches its catalogue by the typed text: a type-ahead whose read
+        // options are kept, like Greenhouse's School list. Only Oracle's cx-select: Eightfold's Octuple lists are never typed into.
+        if (options.length >= ARIA_LIST_READ_CAP && control.listbox === "editable"
+          && await within().locator(selector).first().evaluate((element) => element.classList.contains("cx-select-input")).catch(() => false)) {
+          control.widget = "autocomplete";
+          continue;
+        }
         // A list that shows its options on opening is chosen by clicking its option (recognizeFields drops
         // "combobox"; chooseOption routes the role="combobox" control to chooseComboboxOption), readonly or not:
         // Eightfold's Octuple lists filter as you type yet show every option on opening, and a click never
@@ -1473,7 +1502,8 @@ function idSelector(id: string): string {
 
 /**
  * The suggestions a type-ahead input shows, in order: the listbox its
- * aria-controls/aria-owns names, react-select's options for its id, Ashby's
+ * aria-controls/aria-owns names (its `role="option"` items, then its
+ * `role="gridcell"` items: Oracle's grid release, Track 103), react-select's options for its id, Ashby's
  * location suggestion rows, Lever's `.dropdown-results` entries in its
  * question, then options near it.
  */
@@ -1483,7 +1513,10 @@ async function suggestionsFor(page: Page, input: Locator): Promise<Locator[]> {
     id: element.id
   }));
   const sources: Locator[] = [];
-  for (const id of attributes.owns.split(/\s+/).filter(Boolean)) sources.push(page.locator(`[id="${cssValue(id)}"] [role="option"]`));
+  for (const id of attributes.owns.split(/\s+/).filter(Boolean)) {
+    sources.push(page.locator(`[id="${cssValue(id)}"] [role="option"]`));
+    sources.push(page.locator(`[id="${cssValue(id)}"] [role="gridcell"]`));
+  }
   if (attributes.id) sources.push(page.locator(`[id^="react-select-${cssValue(attributes.id)}-option-"]`));
   sources.push(page.locator('[class*="select__menu"] [role="option"], [role="listbox"] [role="option"]'));
   sources.push(page.locator(".ashby-application-form-input-autocomplete-popup-result"));
@@ -1695,10 +1728,14 @@ async function clickBareList(page: Page, target: Locator, timeoutMs: number): Pr
   await target.dispatchEvent("click");
 }
 
+/** (Track 103) At most this many options of a bare ARIA list are kept: Oracle's lists fetch at most 500 rows. */
+const ARIA_LIST_READ_CAP = 500;
+
 /**
  * Opens a bare ARIA list (Eightfold's Octuple Select) with clickBareList,
- * reads its options, and closes it: the visible `role="option"` items of the listbox its
- * aria-controls/aria-owns names (on it or its ancestors), else of the one
+ * reads its options, and closes it: the visible `role="option"` items (or the
+ * `role="gridcell"` items of Oracle's grid release, Track 103) of the listbox its
+ * aria-controls/aria-owns names (on it or its ancestors), else the `role="option"` items of the one
  * visible `role="listbox"` on the page. Then Escape, the focus leaves the
  * active element, and up to 1 s for the list to hide. Opening a list saves
  * nothing. Never throws.
@@ -1713,7 +1750,7 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
       const ids = await control.evaluate(listboxIdsIn).catch(() => [] as string[]);
       for (const id of ids) {
         const owner = page.locator(idSelector(id));
-        const options = owner.locator('[role="option"]').filter({ visible: true });
+        const options = owner.locator('[role="option"], [role="gridcell"]').filter({ visible: true });
         if ((await options.count().catch(() => 0)) > 0) {
           listbox = owner.first();
           texts = await options.allInnerTexts();
@@ -1740,7 +1777,7 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
       if (active instanceof HTMLElement) active.blur();
     }).catch(() => undefined);
     if (listbox) await listbox.waitFor({ state: "hidden", timeout: 1_000 }).catch(() => undefined);
-    return texts.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 500);
+    return texts.map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, ARIA_LIST_READ_CAP);
   } catch {
     await page.keyboard.press("Escape").catch(() => undefined);
     return [];
@@ -1755,8 +1792,12 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
  * shows the choice as a chip, which counts as showing it. A bare ARIA list
  * (Eightfold's Octuple Select, Rippling's searchable select) is opened and its
  * option clicked with clickBareList; its option is looked up in the listbox
- * it names (a "…"-clipped option by its prefix), and an editable one that does
- * not show the option on opening is searched by typing it.
+ * it names (a "…"-clipped option by its prefix; in Oracle's grid release a
+ * `role="gridcell"` of that listbox, Track 103), and an editable one that does
+ * not show the option on opening is searched by typing it. A bare list counts
+ * as having kept the option when bareListShowsOption says so; one already
+ * showing it (not a bare dialing code) is not chosen again, and one that did
+ * not keep it is closed before it is reported unfillable (Track 103).
  */
 async function chooseComboboxOption(page: Page, control: Locator, field: BrowserField, option: string): Promise<void> {
   const shown = () => control.evaluate((element) => {
@@ -1773,11 +1814,17 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
   // React-select keeps its own path; only a bare ARIA list gets clickBareList and the typing fallback.
   const bare = await control.evaluate((element) => element instanceof HTMLInputElement
     && element.getAttribute("role") === "combobox" && !element.closest('[class*="select__control"]')).catch(() => false);
+  if (bare) {
+    // (Track 103) A bare list already showing the option (or an Oracle geography row's first piece) is not chosen again:
+    // Oracle may clear its dependent lists when a parent is set again. A bare dialing code is still chosen explicitly.
+    const current = (await shown().catch(() => null))?.value ?? "";
+    if (bareListShowsOption(current, option) && !/^\+\d{1,4}$/.test(current)) return;
+  }
   await settleOpenMenus(page);
   if (bare) await clickBareList(page, control, 5_000);
   else await control.click({ timeout: 5_000 });
-  // A list that loads its options (Greenhouse's Degree catalog) shows them a moment after opening.
-  await page.locator('[role="option"], [class*="select__option"]').filter({ visible: true }).first()
+  // A list that loads its options (Greenhouse's Degree catalog) shows them a moment after opening; Oracle's grid release draws gridcells.
+  await page.locator('[role="option"], [role="gridcell"], [class*="select__option"]').filter({ visible: true }).first()
     .waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
   // A bare ARIA list's option is looked up in the listbox it names, so another open list's same-named option is never clicked.
   const ownListboxOf = () => control.evaluate((element) => {
@@ -1800,9 +1847,14 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
     const scope = listboxId ? page.locator(idSelector(listboxId)) : page;
     const byRole = scope.getByRole("option", { name: option, exact: true });
     if ((await byRole.count()) > 0) return byRole.first();
+    if (listboxId !== null) {
+      // (Track 103) Oracle's grid release: the option is a gridcell of the listbox the control names (never page-wide).
+      const cell = scope.getByRole("gridcell", { name: option, exact: true });
+      if ((await cell.count()) > 0) return cell.first();
+    }
     if (bare && clipped) {
       // Recognition clipped a long option with "…": the first option it starts.
-      const options = scope.locator('[role="option"]').filter({ visible: true });
+      const options = scope.locator('[role="option"], [role="gridcell"]').filter({ visible: true });
       const texts = await options.allInnerTexts().catch(() => [] as string[]);
       const index = texts.findIndex((text) => choiceText(text).startsWith(clipped));
       if (index >= 0) return options.nth(index);
@@ -1839,16 +1891,17 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
       await page.keyboard.press("Escape").catch(() => undefined);
       return;
     }
-    if (value) {
-      const current = choiceText(value);
-      // Recognition clips a long option with "…": the shown value is compared by that prefix (as choicesNotTaken does).
-      if (current === wanted || (clipped !== null && current.startsWith(clipped))) return;
-      // A phone-country picker shows only the dialing code ("+1" for "United States (+1)").
-      if (/^\+\d{1,4}$/.test(value) && (option.endsWith(` ${value}`) || option.endsWith(`(${value})`))) return;
-    }
+    // A bare list shows the option, its "…"-clipped prefix, only its dialing code ("+1" for "United States (+1)" or
+    // Oracle's "+1 (United States)"), or only its first comma piece (Oracle's geography lists, Track 103).
+    if (value && bareListShowsOption(value, option)) return;
     await page.waitForTimeout(200);
   }
-  if (bare) throw new FieldUnfillable("the site did not keep the choice");
+  if (bare) {
+    // (Track 103) The list is closed, as when its option is not found, so its options never count as the next field's suggestions.
+    await page.keyboard.press("Escape").catch(() => undefined);
+    await control.blur().catch(() => undefined);
+    throw new FieldUnfillable("the site did not keep the choice");
+  }
   throw new Error(`"${field.label}" did not accept the option.`);
 }
 
