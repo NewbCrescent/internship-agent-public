@@ -4,6 +4,7 @@ It is a state when it stands after a comma, in parentheses, or beside a dash and
 It is a team code when the title or the posting text spells it out with two capitalized words ("Mission Systems (MS)" or "MS (Mission Systems)"), unless the first word is "Master".
 A code paired with another degree ("BS/MS", "MS/PhD", "MS-PhD"), followed by "student", "students", "candidate", "degree", "program", "only", or "in", dotted ("M.S."), or spelled out ("Master's", "MBA") is still a degree, and so is "Intern, MS - Summer 2027" at a posting with no such place or team.
 The graduate-only exclusion also reads undergraduate class standing (freshman, sophomore, junior, senior) as a bachelor's level inside a list of levels, so "a rising junior, rising senior, or master's student" accepts bachelor's study, while a class standing outside such a list ("senior engineers") does not count.
-Such a line still gets the degree check's master's-study review, so its posting needs the candidate's review instead of failing, and the needs-review pursuit does not pursue it.
+"Undergraduates" and "undergrads" are bachelor's levels too ("3rd/4th year Undergraduates, Masters, or PhD"; Track 109).
+For a candidate whose profile degree is a bachelor's, the degree check gives no master's-study or doctoral-study review to a line `acceptsBachelorLevel` reads as accepting bachelor's study ("a bachelor's, master's or doctorate degree program", "a junior, senior, or MS-level student"), so such a line passes or gets the degree-wording review the needs-review pursuit accepts (Track 109).
 Requirement text still reads "MA" and "MS" as before.
 Regressions: `testing-harness/matching/eligibility-fit.test.ts` and `review-pursuit.test.ts` (`pnpm test:matching:fast`).

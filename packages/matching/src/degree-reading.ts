@@ -13,6 +13,7 @@ type Level = "BACHELOR" | "GRADUATE";
 
 const LEVEL_WORDS: Record<string, Level> = {
   bachelor: "BACHELOR", bachelors: "BACHELOR", undergraduate: "BACHELOR", undergrad: "BACHELOR",
+  undergraduates: "BACHELOR", undergrads: "BACHELOR",
   bs: "BACHELOR", ba: "BACHELOR", bsc: "BACHELOR", bse: "BACHELOR", beng: "BACHELOR", bfa: "BACHELOR",
   master: "GRADUATE", masters: "GRADUATE", ms: "GRADUATE", ma: "GRADUATE", msc: "GRADUATE", meng: "GRADUATE",
   mba: "GRADUATE", mph: "GRADUATE", mpp: "GRADUATE", graduate: "GRADUATE", postgraduate: "GRADUATE",

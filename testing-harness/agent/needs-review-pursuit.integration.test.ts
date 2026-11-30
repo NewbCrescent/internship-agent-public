@@ -32,7 +32,7 @@ import {
 import type { BrowserField, BrowserRun, JobCompensation, JobRequirement, SemanticFitAssessment } from "@internship-agent/domain";
 import { companyCapReason } from "@internship-agent/domain";
 import type { BrowserPage, RawControl } from "@internship-agent/browser";
-import { DOCTORAL_STUDY_REVIEW_REASON, MASTER_STUDY_REVIEW_REASON } from "@internship-agent/matching";
+import { DEGREE_WORDING_REVIEW_REASON, DOCTORAL_STUDY_REVIEW_REASON, MASTER_STUDY_REVIEW_REASON } from "@internship-agent/matching";
 import {
   advancePipeline,
   evaluateAndPersistMatch,
@@ -355,6 +355,23 @@ describe("needs-review postings pursued on AI fit", () => {
     expect(open.map((finding) => finding.reason)).toEqual([reason]);
     fit(database, jobId, 86);
     expectNotPursued(database, jobId, await pass(database, disposableDataDir(), policy));
+    database.close();
+  });
+
+  it.each([
+    ["You are a rising junior, rising senior, or master's student at the start of the internship"],
+    ["A junior, senior, or MS-level student, preferably having taken Computer Systems classes."]
+  ])("pursues past a degree line that lists a bachelor's alternative (Track 109): %s", async (text) => {
+    // Regression: Lutron and Skydio needs-review postings (real database, read-only, 2026-11-30) were held as graduate study.
+    const database = disposableDatabase();
+    const jobId = needsReviewJob(database, { extra: { text, subject: "DEGREE" } });
+    const open = getJobMatch(database, jobId)!.findings.filter((finding) => finding.outcome === "UNKNOWN");
+    expect(open.map((finding) => finding.reason)).toEqual([DEGREE_WORDING_REVIEW_REASON]);
+    fit(database, jobId, 86);
+    const report = await pass(database, disposableDataDir(), policy);
+    expect(report.prepared.map((entry) => entry.jobId)).toEqual([jobId]);
+    expect(report.prepared[0]!.pursuedOnFit).toEqual({ score: 86, unverified: [text] });
+    expect(pursuedEvents(database, jobId)).toHaveLength(1);
     database.close();
   });
 

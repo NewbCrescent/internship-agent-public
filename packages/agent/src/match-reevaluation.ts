@@ -21,6 +21,7 @@ import {
 import {
   workspaceProfileSchema,
   type BrowserRun,
+  type EligibilityFinding,
   type JobPostingStatus,
   type MatchVerdict,
   type WorkspaceProfile
@@ -35,6 +36,9 @@ import { acquirePipelineLock } from "./pipeline-lock";
  * through here. It never evaluates postings the candidate decided on or that
  * are past analysis, and it writes only postings still in analysis whose
  * status matches their stored verdict and that were never prepared or run.
+ * A kept verdict whose findings changed is written under the same gate too,
+ * so a rule fix that moves a needs-review finding reaches the needs-review
+ * pursuit, which reads stored findings (Track 109).
  */
 
 /** Why a stored match is not re-evaluated. */
@@ -93,12 +97,22 @@ export type MatchReevaluationReport = {
   changed: ReevaluatedPosting[];
   /** Changed verdicts never written, and why. */
   leftInPlace: Array<ReevaluatedPosting & { reason: string }>;
+  /** Kept verdicts whose findings changed (Track 109): written with --apply under the same gate as a changed verdict. */
+  findingsChanged: ReevaluatedPosting[];
   skipped: Record<string, number>;
   errors: string[];
 };
 
 /** The timeline detail an applied re-evaluation logs before "<old> → <new>.". */
 export const REEVALUATION_EVENT_PREFIX = "Match re-evaluated by pnpm matches:reevaluate: ";
+
+/** The timeline detail an applied re-evaluation logs after "<verdict> " when the verdict is kept but its findings changed (Track 109). */
+export const FINDINGS_UPDATED_DETAIL = "kept; findings updated.";
+
+/** What a rule change can move in stored findings (Track 109): subject, requirement, outcome, and reason, in order. */
+function findingsKey(findings: ReadonlyArray<EligibilityFinding>): string {
+  return JSON.stringify(findings.map((finding) => [finding.subject, finding.requirementId ?? null, finding.outcome, finding.reason]));
+}
 
 function clip(value: string, length: number): string {
   return value.length > length ? `${value.slice(0, length - 1)}…` : value;
@@ -115,7 +129,7 @@ export function reevaluateMatches(
 ): MatchReevaluationReport {
   const candidateId = options.candidateId ?? LOCAL_CANDIDATE_ID;
   const report: MatchReevaluationReport = {
-    apply: options.apply, evaluated: 0, transitions: {}, changed: [], leftInPlace: [], skipped: {}, errors: []
+    apply: options.apply, evaluated: 0, transitions: {}, changed: [], leftInPlace: [], findingsChanged: [], skipped: {}, errors: []
   };
   const skip = (reason: string) => {
     report.skipped[reason] = (report.skipped[reason] ?? 0) + 1;
@@ -157,27 +171,30 @@ export function reevaluateMatches(
     report.evaluated += 1;
     const key = `${from} → ${to}`;
     report.transitions[key] = (report.transitions[key] ?? 0) + 1;
-    if (to === from) continue;
+    const findingsMoved = to === from && findingsKey(evaluation.report.findings) !== findingsKey(match.findings);
+    if (to === from && !findingsMoved) continue;
 
     const entry: ReevaluatedPosting = { companyName: posting.companyName, title: posting.title, from, to };
     if (gate.leftInPlace) {
-      report.leftInPlace.push({ ...entry, reason: gate.leftInPlace });
+      // A kept verdict of a posting in progress or set apart is neither listed nor written.
+      if (!findingsMoved) report.leftInPlace.push({ ...entry, reason: gate.leftInPlace });
       continue;
     }
-    report.changed.push(entry);
+    (findingsMoved ? report.findingsChanged : report.changed).push(entry);
     if (options.apply) {
       saveJobMatch(database, evaluation.report);
       logApplicationEvent(database, {
         jobId,
         fromStatus: posting.status,
         toStatus: statusForVerdict(to),
-        detail: `${REEVALUATION_EVENT_PREFIX}${from} → ${to}.`
+        detail: findingsMoved ? `${REEVALUATION_EVENT_PREFIX}${from} ${FINDINGS_UPDATED_DETAIL}` : `${REEVALUATION_EVENT_PREFIX}${from} → ${to}.`
       });
     }
   }
 
   report.changed.sort(byCompanyAndTitle);
   report.leftInPlace.sort(byCompanyAndTitle);
+  report.findingsChanged.sort(byCompanyAndTitle);
   return report;
 }
 
@@ -289,6 +306,8 @@ export function runMatchReevaluationCommand(args: string[], deps: ReevaluateComm
     for (const posting of report.leftInPlace) {
       log(`  ${posting.from} → ${posting.to}  ${posting.companyName} — ${posting.title} (${posting.reason})`);
     }
+    log(`Findings changed, verdict kept (${report.findingsChanged.length}):`);
+    for (const posting of report.findingsChanged) log(`  ${posting.from}  ${posting.companyName} — ${posting.title}`);
     log("Skipped:");
     for (const [reason, count] of Object.entries(report.skipped).sort(([left], [right]) => left.localeCompare(right, "en-US"))) {
       log(`  ${reason}: ${count}`);

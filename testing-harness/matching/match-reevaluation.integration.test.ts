@@ -20,8 +20,15 @@ import {
 } from "@internship-agent/db";
 import type { JobMatchReport, JobRequirement } from "@internship-agent/domain";
 import {
+  DEGREE_WORDING_REVIEW_REASON,
+  MASTER_STUDY_REVIEW_REASON,
+  reviewPursuit,
+  SKILL_REVIEW_REASON
+} from "@internship-agent/matching";
+import {
   acquirePipelineLock,
   evaluateAndPersistMatch,
+  FINDINGS_UPDATED_DETAIL,
   LEFT_IN_PLACE,
   REEVALUATE_USAGE,
   REEVALUATION_EVENT_PREFIX,
@@ -200,6 +207,70 @@ describe("match re-evaluation", () => {
 
     const eventCount = snapshot(database).events.length;
     const again = reevaluateMatches(database, { apply: true });
+    expect(again.changed).toEqual([]);
+    expect(snapshot(database).events).toHaveLength(eventCount);
+    database.close();
+  });
+
+  it("--apply saves a kept verdict whose findings changed, once (Track 109)", () => {
+    // Regression: needs-review postings whose degree line lists a bachelor's alternative kept a stale master's-study
+    // finding, because only a changed verdict was written and the needs-review pursuit reads stored findings.
+    const { database, path } = workspace();
+    const companyName = "Lakeshore Controls";
+    const title = "Software Engineering Intern";
+    const skill = "Experience with COBOL";
+    const degree = "You are a rising junior, rising senior, or master's student at the start of the internship";
+    const normalizedText = `${title}. ${companyName} builds fictional products for tests. ${skill}. ${degree}.`;
+    const requirement = (text: string, subject: "SKILL" | "DEGREE"): Omit<JobRequirement, "id" | "jobId"> => {
+      const start = normalizedText.indexOf(text);
+      return {
+        text, category: "HARD", subject, extraction: "MODEL", assertion: "STATED", confidence: 0.9,
+        span: { start, end: start + text.length, excerpt: text }
+      };
+    };
+    const { jobId } = persistNormalizedPosting(database, {
+      companyName, title, employmentType: "INTERNSHIP", applicationType: "UNKNOWN",
+      sourceUrl: "https://example.test/jobs/lakeshore", externalApplicationUrl: null, companyCareersUrl: null,
+      contentHash: "reevaluate-lakeshore", normalizedText, locations: [], compensation: null, technologies: [],
+      requirements: [requirement(skill, "SKILL"), requirement(degree, "DEGREE")],
+      constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
+    });
+    const stored = getJobPosting(database, jobId)!.requirements;
+    const skillId = stored.find((entry) => entry.text === skill)!.id;
+    const degreeId = stored.find((entry) => entry.text === degree)!.id;
+    saveJobMatch(database, {
+      jobId, verdict: "NEEDS_REVIEW", eligible: true, fitScore: 40,
+      findings: [
+        { subject: "SKILL", requirementId: skillId, outcome: "UNKNOWN", reason: SKILL_REVIEW_REASON, statedExcerpt: null },
+        { subject: "DEGREE", requirementId: degreeId, outcome: "UNKNOWN", reason: MASTER_STUDY_REVIEW_REASON, statedExcerpt: null }
+      ],
+      reasons: [], evaluatedAt: "2026-11-20T12:00:00.000Z", scoringVersion: 2
+    });
+    expect(getJobPosting(database, jobId)?.status).toBe("ANALYZING");
+    expect(reviewPursuit(getJobMatch(database, jobId)!, getJobPosting(database, jobId)!).pursue).toBe(false);
+
+    const before = snapshot(database);
+    const readOnly = new DatabaseSync(path, { readOnly: true });
+    const dryRun = reevaluateMatches(readOnly, { apply: false });
+    readOnly.close();
+    expect(dryRun.findingsChanged).toEqual([{ companyName, title, from: "NEEDS_REVIEW", to: "NEEDS_REVIEW" }]);
+    expect(dryRun.changed.some((posting) => posting.companyName === companyName)).toBe(false);
+    expect(snapshot(database)).toEqual(before);
+
+    reevaluateMatches(database, { apply: true });
+    const fresh = getJobMatch(database, jobId)!;
+    expect(fresh.findings.some((finding) => finding.reason === MASTER_STUDY_REVIEW_REASON)).toBe(false);
+    expect(fresh.findings.find((finding) => finding.requirementId === degreeId)?.reason).toBe(DEGREE_WORDING_REVIEW_REASON);
+    expect(getJobPosting(database, jobId)?.status).toBe("ANALYZING");
+    const events = eventsFor(database, jobId).filter((event) => event.detail?.startsWith(REEVALUATION_EVENT_PREFIX));
+    expect(events.map((event) => event.detail)).toEqual([`${REEVALUATION_EVENT_PREFIX}NEEDS_REVIEW ${FINDINGS_UPDATED_DETAIL}`]);
+    const pursuit = reviewPursuit(fresh, getJobPosting(database, jobId)!);
+    expect(pursuit.pursue).toBe(true);
+    expect(pursuit.pursue && pursuit.unverified).toEqual(expect.arrayContaining([skill, degree]));
+
+    const eventCount = snapshot(database).events.length;
+    const again = reevaluateMatches(database, { apply: true });
+    expect(again.findingsChanged).toEqual([]);
     expect(again.changed).toEqual([]);
     expect(snapshot(database).events).toHaveLength(eventCount);
     database.close();

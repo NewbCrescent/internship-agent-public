@@ -534,11 +534,14 @@ function checkDegree(
       statedExcerpt: null
     };
   }
+  // A bachelor's candidate meets a line that lists a bachelor's alternative to graduate study ("a bachelor's, master's or
+  // doctorate degree program", "a junior, senior, or MS-level student"); it is read like any other degree line (Track 109).
+  const bachelorAccepted = BACHELOR_LEVEL.test(candidateDegree) && acceptsBachelorLevel(text);
   const doctorate = DOCTORATE_LEVEL.test(text);
   const hasMatchingAlternative =
     (BACHELOR_LEVEL.test(candidateDegree) && hasExplicitAlternative(text, DOCTORATE_LEVEL, BACHELOR_LEVEL)) ||
     (MASTER_LEVEL.test(candidateDegree) && hasExplicitAlternative(text, DOCTORATE_LEVEL, MASTER_LEVEL));
-  if (doctorate && !hasMatchingAlternative && !DOCTORATE_LEVEL.test(candidateDegree)) {
+  if (doctorate && !bachelorAccepted && !hasMatchingAlternative && !DOCTORATE_LEVEL.test(candidateDegree)) {
     return {
       subject: "DEGREE",
       requirementId,
@@ -547,7 +550,7 @@ function checkDegree(
       statedExcerpt: null
     };
   }
-  if (MASTER_LEVEL.test(text) && !MASTER_LEVEL.test(candidateDegree) &&
+  if (MASTER_LEVEL.test(text) && !bachelorAccepted && !MASTER_LEVEL.test(candidateDegree) &&
       !hasExplicitAlternative(text, MASTER_LEVEL, BACHELOR_LEVEL) &&
       !(DOCTORATE_LEVEL.test(candidateDegree) && hasExplicitAlternative(text, MASTER_LEVEL, DOCTORATE_LEVEL))) {
     return {

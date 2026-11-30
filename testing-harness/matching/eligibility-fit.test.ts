@@ -6,7 +6,15 @@ import {
   type CandidatePreference,
   type JobPosting
 } from "@internship-agent/domain";
-import { acceptsBachelorLevel, evaluateJobMatch, graduateOnlyRequirement, titleNamesGraduateStudy } from "@internship-agent/matching";
+import {
+  acceptsBachelorLevel,
+  DEGREE_WORDING_REVIEW_REASON,
+  DOCTORAL_STUDY_REVIEW_REASON,
+  evaluateJobMatch,
+  graduateOnlyRequirement,
+  MASTER_STUDY_REVIEW_REASON,
+  titleNamesGraduateStudy
+} from "@internship-agent/matching";
 
 const BASE_POSTING = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -420,6 +428,53 @@ describe("deterministic eligibility", () => {
     for (const text of ["Must be a master's student working with senior engineers.", "Current master's students; juniors are not eligible."]) {
       expect(graduateOnlyRequirement({ text, subject: "DEGREE" }), text).toBe(true);
     }
+  });
+
+  it("gives a degree line that lists a bachelor's alternative no master's or doctoral review (Track 109)", () => {
+    // Regression: 112 needs-review postings (Lutron, Skydio, Rocket Lab, Inversion Space, Advance Auto Parts; real
+    // database, read-only, 2026-11-30) were held as graduate study because the degree check read a comma list of levels
+    // or class standing as master's or doctoral study only.
+    const inputs = { ...BASE_INPUTS, candidateDegree: "B.A. Computer Science" };
+    const line = (text: string) => ({
+      id: "77777777-7777-4777-8777-777777777777",
+      jobId: BASE_POSTING.id,
+      text,
+      category: "HARD" as const,
+      subject: "DEGREE" as const,
+      extraction: "MODEL" as const,
+      assertion: "STATED" as const,
+      confidence: 0.9,
+      span: span(text)
+    });
+    const degreeFinding = (text: string) => {
+      const report = evaluateJobMatch(posting({ requirements: [line(text)] }), inputs);
+      const finding = report.findings.find((entry) => entry.requirementId === line(text).id);
+      expect(finding, text).toBeDefined();
+      return finding!;
+    };
+    for (const text of [
+      "You are a rising junior, rising senior, or master's student at the start of the internship",
+      "A junior, senior, or MS-level student, preferably having taken Computer Systems classes.",
+      "Must be enrolled in a bachelor's, master's or doctorate degree program in an engineering, physics or math discipline and have at least one semester of school remaining post internship",
+      "Currently pursuing a bachelor's, master's, or doctoral degree in Computer Science, Software Engineering, or a related technical discipline, or equivalent practical experience.",
+      "Rising or Current Senior or master's student at the time of application (Expected Graduation between December 2027 - May 2028)."
+    ]) {
+      const finding = degreeFinding(text);
+      expect(finding.reason, text).not.toBe(MASTER_STUDY_REVIEW_REASON);
+      expect(finding.reason, text).not.toBe(DOCTORAL_STUDY_REVIEW_REASON);
+      expect(finding.outcome, text).not.toBe("FAIL");
+      expect(finding.outcome === "PASS" || finding.reason === DEGREE_WORDING_REVIEW_REASON, text).toBe(true);
+    }
+    for (const text of ["Currently pursuing a Master's degree in Computer Science", "Must be a master's student working with senior engineers."]) {
+      expect(degreeFinding(text).reason, text).toBe(MASTER_STUDY_REVIEW_REASON);
+    }
+    expect(degreeFinding("Currently pursuing a PhD in Computer Science").reason).toBe(DOCTORAL_STUDY_REVIEW_REASON);
+
+    // Snowflake's preferred line: "undergraduates" is a bachelor's level too.
+    const plural = "Desired class level: 3rd/4th year Undergraduates, Masters, or PhD";
+    expect(acceptsBachelorLevel(plural)).toBe(true);
+    expect(graduateOnlyRequirement({ text: plural, subject: "DEGREE" })).toBe(false);
+    expect(graduateOnlyRequirement({ text: "Desired class level: Masters, or PhD", subject: "DEGREE" })).toBe(true);
   });
 
   it("checks graduate programs like an MBA from the requirement text, whatever subject the model gave it", () => {
