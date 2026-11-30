@@ -24,6 +24,8 @@ Regression: the `reset-dwell` and `resend-form-dwell` scenarios in testing-harne
 Open: the too-early drop is still only the likely cause; a live pass on the held hosts (GM, NVIDIA, Carrier, Motorola, Cadence) must get Workday's answer to a reset request before this moves; until Track 99 the five hosts' holds kept the reset from running again (see a-refused-workday-password-whose-reset-waited-for-the-daily-limit-was-held-for-good.md).
 Move to bugs/resolved/ once a real pass gets Workday's answer (an email or a message) to a reset request.
 
+Live 2026-11-30: the reset request ran on all five hosts with the one-second wait, without typing the refused password, and each got Workday's reset email; the new-password submit on the reset page then got no answer (workdays-password-reset-page-submit-got-no-answer-on-five-hosts.md, Track 108). Kept open until a live reset signs in (the manager's follow-up).
+
 ## Refuted causes
 
 - The reset email arrived but the reader missed it (sender, subject wording, folder, the newest-N header cut, or the time window). Evidence: read-only header listing of INBOX, All Mail, Spam and Trash, 2026-11-27 00:00Z to 12:36Z (Track 75 triage): no Workday, password or reset mail after any of the three clicks; INBOX held 46 messages since 2026-11-26, under the reader's 500-header cut.

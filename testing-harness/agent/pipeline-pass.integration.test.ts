@@ -455,6 +455,51 @@ describe("pipeline watcher pass", () => {
     expect(second.some((line) => line.startsWith("Public boards:"))).toBe(false);
   });
 
+  it("a quiet tick runs a pass without discovery when a held Workday application's account gate reopened since the last pass began, and none otherwise (Track 108)", async () => {
+    const dataDir = resolveProfileDataDirectory("real");
+    let tick = 0;
+    const fetcher = async () => tick === 1
+      ? new Response(sha("d"), { headers: { etag: '"dddd"' } })
+      : new Response(null, { status: 304 });
+    const fetched: string[] = [];
+    const fetchBatch = async (source: { label: string; url: string }) => { fetched.push(source.url); return []; };
+
+    tick = 1;
+    const first: string[] = [];
+    await runWatchTick({ profile: "real", log: (line) => first.push(line), fetcher, fetchBatch });
+    expect(first, first.join("\n")).toContain("Doorbell: new commits on Simplify Summer 2027.");
+    const startedAt = (JSON.parse(readFileSync(join(dataDir, "pipeline-status.json"), "utf8")) as { startedAt: string }).startedAt;
+    expect(typeof startedAt).toBe("string");
+    const fetchedAfterFirst = fetched.length;
+
+    // Quiet, nothing reopened: no pass; the check reads the last pass's start.
+    tick = 2;
+    const seen: Array<string | null> = [];
+    const second: string[] = [];
+    await runWatchTick({ profile: "real", log: (line) => second.push(line), fetcher, fetchBatch, reopened: (input) => { seen.push(input.since); return []; } });
+    expect(second.some((line) => line.startsWith("Workspace real;")), second.join("\n")).toBe(false);
+    expect(seen).toEqual([startedAt]);
+
+    // Quiet, one held Workday application's gate reopened: one pass without discovery.
+    tick = 3;
+    const third: string[] = [];
+    await runWatchTick({ profile: "real", log: (line) => third.push(line), fetcher, fetchBatch, reopened: () => ["job-1"] });
+    expect(third, third.join("\n")).toContain("Workday: the account gate reopened for 1 held application(s); running a pass without discovery.");
+    expect(third, third.join("\n")).toContainEqual(expect.stringMatching(/^Workspace real;/));
+    expect(third, third.join("\n")).toContainEqual(expect.stringMatching(/^Analyzed 0 left over;/));
+    expect(third.some((line) => line.startsWith("Public boards:"))).toBe(false);
+    expect(third.some((line) => line.startsWith("Pass failed"))).toBe(false);
+    expect(fetched).toHaveLength(fetchedAfterFirst);
+    expect(existsSync(join(dataDir, "pipeline.lock"))).toBe(false);
+
+    // A failing check is one line, and no pass runs.
+    tick = 4;
+    const fourth: string[] = [];
+    await runWatchTick({ profile: "real", log: (line) => fourth.push(line), fetcher, fetchBatch, reopened: () => { throw new Error("boom"); } });
+    expect(fourth).toContain("Workday: reopened account gates not checked (boom).");
+    expect(fourth.some((line) => line.startsWith("Workspace real;")), fourth.join("\n")).toBe(false);
+  });
+
   it("resumes a revised posting whose analysis an earlier pass's budget left (Track 73)", async () => {
     const postingUrl = "https://boards.greenhouse.io/kestrel/jobs/301";
     const text = "Software Engineering Intern - Kestrel Freight\nLocation: Seattle, WA\n" +

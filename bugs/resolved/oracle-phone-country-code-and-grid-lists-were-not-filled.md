@@ -37,7 +37,7 @@ failed (the failure threw without Escape or blur), and its options counted as
 Address Line 1 suggestions, so Track 63's "no suggestion at all keeps the
 typed street" rule did not apply; grid-release tenants never paused there.
 Not captured (the run's unfillable-field capture went to Country code).
-Track 104 found the cause; see bugs/open/oracle-address-lists-and-self-identification-lists-still-pause.md.
+Track 104 found the cause; see bugs/resolved/oracle-address-lists-and-self-identification-lists-still-pause.md.
 
 Fix (Track 103, `packages/browser/src/handshake-executor.ts`):
 `bareListShowsOption` counts a box showing only an option's dialing code at
@@ -57,6 +57,8 @@ the old code, and the `bareListShowsOption` cases in
 fixture: modelled (phone-row markup captured 2026-11-29 from stop captures; popup markup derived from Oracle's public CE bundle 2607.26; list behaviour modelled)
 
 Open until a live run passes it.
+
+Confirmed live 2026-11-29 (Track 107, read-only real database): from the 07:13Z pass on, the phone "Country code" no longer paused on Carnival <run id> (07:57Z, grid release), Corvane <run id> (07:14Z) and <run id> (09:10Z, grid release), or Stantec <run id> (07:20Z, listbox release), where <run id>, <run id>, and <run id> had paused on it; on Corvane's grid release the ZIP Code and County lists were chosen on <run id> and the Gender and Veteran lists on <run id>, <run id>, and later runs (stored decisions `choose`).
 
 ## Refuted causes
 

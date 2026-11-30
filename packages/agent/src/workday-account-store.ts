@@ -14,7 +14,7 @@ import type { WorkspaceProfile } from "@internship-agent/domain";
  * reports, timelines, or model prompts.
  */
 const holdSchema = z.object({
-  kind: z.enum(["captcha", "verify-email", "exists", "password-refused", "wrong-password", "interrupted", "locked", "unexpected"]),
+  kind: z.enum(["captcha", "verify-email", "exists", "password-refused", "wrong-password", "interrupted", "reset-unconfirmed", "locked", "unexpected"]),
   reason: z.string().max(500),
   at: z.string(),
   attempts: z.number().int().min(1)

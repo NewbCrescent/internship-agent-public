@@ -111,14 +111,17 @@ function resetWaitDue(entry: WorkdayAccountEntry, now: Date): boolean {
 const NO_RESET = "the agent resets a password only through Workday's Forgot your password? email, at most once a day";
 
 /** Retried email-verification holds wait 1 h, doubling per attempt, at most 24 h. */
+function verifyWaitMs(attempts: number): number {
+  return Math.min(86_400_000, 3_600_000 * 2 ** (attempts - 1));
+}
+
 function verifyDue(at: string, attempts: number, now: Date): boolean {
-  const wait = Math.min(86_400_000, 3_600_000 * 2 ** (attempts - 1));
-  return now.getTime() - Date.parse(at) >= wait;
+  return now.getTime() - Date.parse(at) >= verifyWaitMs(attempts);
 }
 
 /**
  * Why the pipeline must not open a signed-out Workday host yet, or null when it may (a verify-email hold past its
- * backoff, or a refused password whose daily reset is due).
+ * backoff, a refused password whose daily reset is due, or an unconfirmed reset).
  */
 export function workdayAccountWait(
   resolved: ResolvedWorkdayAccounts,
@@ -138,12 +141,45 @@ export function workdayAccountWait(
   const hold = entry?.hold;
   if (!hold) return null;
   if (hold.kind === "verify-email") return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
+  // A reset-page submit Workday did not answer may have set the new password: the next pass signs in with it once (Track 108).
+  if (hold.kind === "reset-unconfirmed") return null;
   // A refused password waiting only for the next day's reset request opens again once that request is due.
   if (resolved.runtime.mailbox && entry && resetWaitDue(entry, now)) return null;
   return hold.reason;
 }
 
-/** Kinds that leave no password the agent may type again. */
+/**
+ * When this host's account gate last opened, for the watcher's quiet ticks (Track 108): null while the gate holds
+ * (workdayAccountWait) or the host has no entry; otherwise the moment it opened and the hold kind that opened it
+ * (null kind when the host has no hold: cleared, or signed in, at `updatedAt`): a verify-email hold at `at` plus its
+ * backoff, an unconfirmed reset at `at`, a refused password's reset wait at `resetAt` plus 24 hours.
+ */
+export function workdayAccountGateOpenedAt(
+  resolved: ResolvedWorkdayAccounts,
+  host: string,
+  candidateEmail: string | null | undefined,
+  now: Date = new Date()
+): { at: string; kind: WorkdayAccountHoldKind | null } | null {
+  if (workdayAccountWait(resolved, host, candidateEmail, now) !== null || "disabled" in resolved) return null;
+  let entry: WorkdayAccountEntry | null;
+  try {
+    entry = getWorkdayAccount(resolved.runtime.file, host);
+  } catch {
+    return null;
+  }
+  if (!entry) return null;
+  const hold = entry.hold;
+  if (!hold) return { at: entry.updatedAt, kind: null };
+  if (hold.kind === "verify-email") return { at: new Date(Date.parse(hold.at) + verifyWaitMs(hold.attempts)).toISOString(), kind: hold.kind };
+  if (hold.kind === "reset-unconfirmed") return { at: hold.at, kind: hold.kind };
+  if (entry.resetAt && resetWaitDue(entry, now)) return { at: new Date(Date.parse(entry.resetAt) + RECOVERY_INTERVAL_MS).toISOString(), kind: hold.kind };
+  return null;
+}
+
+/**
+ * Kinds that leave no password the agent may type again. An unconfirmed reset ("reset-unconfirmed") is not one: its
+ * account stays "created", so the next pass signs in once with the new saved password (Track 108).
+ */
 const NO_RETRY: WorkdayAccountHoldKind[] = ["wrong-password", "interrupted", "locked"];
 
 /**
@@ -268,7 +304,8 @@ export async function ensureWorkdayAccount(
 
   // Never type a password Workday already refused, and never retry a lockout. An account saved as refused whose
   // hold was cleared goes, on an automatic run, to Workday's forgot-password email instead; a refused password whose
-  // reset waited for the daily limit goes there too once a day has passed (resetWaitDue).
+  // reset waited for the daily limit goes there too once a day has passed (resetWaitDue). An unconfirmed reset signs
+  // in once with the new saved password (signInFlow), never with the refused one.
   const refusedWithoutHold = mode === "create" && current?.account === "refused" && !current.hold;
   // A refused password whose reset waited for the daily limit goes, once due, straight to the reset (Track 99).
   const resetDue = mode === "create" && Boolean(runtime.mailbox) && current !== null && resetWaitDue(current, now());
@@ -417,6 +454,8 @@ export async function ensureWorkdayAccount(
    * Workday shows no answer to ("no-answer") still reads the mailbox and, with no email, holds with a reason that says so.
    * A request Workday answers (including its neutral "…if an account exists for this email address" notice) that brings
    * no email holds the same way as the 24-hour wait: wrong-password, account refused, released when due.
+   * A reset-page submit Workday shows no answer to holds as `reset-unconfirmed`, which the gate opens at once: the next
+   * pass signs in once with the new saved password.
    */
   const resetFlow = async (fallback: () => Promise<"signed-in" | "created">): Promise<"signed-in" | "created"> => {
     const request = page.requestPasswordReset?.bind(page);
@@ -509,6 +548,10 @@ export async function ensureWorkdayAccount(
         return hold("password-refused", `Workday ${host}: Workday refused the generated password on its password-reset page; the agent does not try another. ${YOURSELF}`);
       case "error":
         return hold("interrupted", `Workday ${host}: Workday showed an error after the password-reset submit: "${redact(outcome.message ?? "").slice(0, 300)}". ${YOURSELF}`);
+      case "no-answer":
+        // Track 108: the new password was saved before it was typed and may already be set; the next pass signs in with it once.
+        if (outcome.page) event(`Workday ${host}: after the password-reset submit, ${redact(outcome.page).slice(0, 700)}.`);
+        return hold("reset-unconfirmed", `Workday ${host}: ${outcome.detail ?? "Workday did not answer the password-reset submit"}; the new password is saved locally and may already be set, so the agent signs in with it once on the next pass, never with the refused password, before it asks for another reset. ${YOURSELF}`);
       default:
         return hold("interrupted", `Workday ${host}: ${outcome.detail ?? "Workday did not answer the password-reset submit"}; the new password is saved locally but may not be set. ${YOURSELF}`);
     }
@@ -524,6 +567,7 @@ export async function ensureWorkdayAccount(
     const outcome: WorkdayAccountOutcome = await safely(() => signInToAccount({ email: entry.email, password: entry.password! }, host, runtime.accountWait));
     switch (outcome.result) {
       case "signed-in":
+        if (entry.hold?.kind === "reset-unconfirmed") event(`Workday ${host}: the new password the agent set on Workday's password-reset page works, so the reset took.`);
         connected(`The agent signed in to ${company}'s Workday with the saved account.`, `Workday ${host}: signed in with the saved account.`);
         return "signed-in";
       case "verify-email":
@@ -539,6 +583,11 @@ export async function ensureWorkdayAccount(
       case "no-account": {
         if (afterReset) {
           return hold("wrong-password", `Workday ${host}: Workday refused the new password right after the agent reset it through Workday's emailed link; the agent does not try it again. ${YOURSELF}`);
+        }
+        // Track 108: the one sign-in with the new password after an unconfirmed reset; refused, the reset did not take.
+        if (entry.hold?.kind === "reset-unconfirmed") {
+          event(`Workday ${host}: Workday did not accept the new password the agent set on its password-reset page, so the reset did not take; the agent does not type it again.`);
+          return resetFlow(() => hold("wrong-password", `Workday ${host}: Workday refused the new password the agent set on its password-reset page; the agent does not type it again. ${YOURSELF}`, { account: "refused" }));
         }
         // A tenant that verifies emails refuses sign-ins with Workday's generic failure until the email is
         // verified (nvidia.wd5, 2026-11-25): right after this call created the account, or on a pass that

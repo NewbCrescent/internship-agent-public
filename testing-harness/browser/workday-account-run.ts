@@ -66,8 +66,13 @@
  * (reset-notice no-email and next day), a request Workday shows no answer to still reads the mailbox and holds saying so (reset-silent),
  * and a CAPTCHA on the reset page holds with the saved password unchanged (reset-captcha). A reset the daily limit
  * stops holds with the password marked refused and is asked for again, without typing that password, once the day has
- * passed (reset-no-email later pass and next day), and a cleared refused-password hold resets at once (reset-cleared). No
- * password, reset link, or token reaches the database, logs, or errors.
+ * passed (reset-no-email later pass and next day), and a cleared refused-password hold resets at once (reset-cleared).
+ * Since Track 108 the reset page's new-password submit waits one second after its fields show too (reset-dwell's
+ * reset-page delay); a reset-page submit Workday drops holds as an unconfirmed reset, the next pass signs in once with
+ * the new saved password and, refused, holds until the next day's reset without typing it again, and a later pass
+ * types nothing (reset-page-silent, its next pass and later pass), while one Workday took without a message signs in on
+ * the next pass (reset-page-quiet and its next pass). No password, reset link, or token reaches the database, logs, or
+ * errors.
  * Never reads process.env for accounts or Gmail.
  *
  * Usage: pnpm test:browser:workday-account
@@ -85,6 +90,7 @@ import {
   putWorkdayAccount,
   readWorkdayAccounts,
   WorkdayAccountHeld,
+  workdayAccountGateOpenedAt,
   workdayAccountWait,
   type MailMessage,
   type VerificationMailboxFactory,
@@ -195,8 +201,12 @@ async function main(): Promise<void> {
     const storedAccount = (tab: Page) => tab.evaluate((email) =>
       (JSON.parse(localStorage.getItem("fixture-workday-accounts") || "{}") as Record<string, StoredAccount>)[email] ?? null, EMAIL);
     /** The fixture's resend and reset-request counters (localStorage, so they survive the flow's reloads). */
-    const counter = (tab: Page, key: "fixture-workday-resends" | "fixture-workday-resets" | "fixture-workday-ignored-resets" | "fixture-workday-early-submits") =>
-      tab.evaluate((name) => Number(localStorage.getItem(name) || 0), key);
+    const counter = (
+      tab: Page,
+      key: "fixture-workday-resends" | "fixture-workday-resets" | "fixture-workday-ignored-resets" | "fixture-workday-early-submits" | "fixture-workday-ignored-reset-submits"
+    ) => tab.evaluate((name) => Number(localStorage.getItem(name) || 0), key);
+    /** Every password the fixture's sign-in form was submitted with, oldest first (fixture test data only). */
+    const signInPasswords = (tab: Page) => tab.evaluate(() => JSON.parse(localStorage.getItem("fixture-workday-signin-passwords") || "[]") as string[]);
     /** Every dwell-mode submit's action and delay from its button's mount (localStorage, so it survives the flow's reloads). */
     const dwellDelays = (tab: Page) => tab.evaluate(() =>
       JSON.parse(localStorage.getItem("fixture-workday-submit-delays") || "[]") as Array<{ action: string; ms: number }>);
@@ -1062,6 +1072,9 @@ async function main(): Promise<void> {
     if (await counter(resetDwell.tab, "fixture-workday-early-submits") !== 0) failures.push(`reset-dwell: submits dropped as too early (delays ${resetDwellDelays.map((entry) => `${entry.action} ${entry.ms}`).join(", ")} ms)`);
     const forgotDelays = resetDwellDelays.filter((entry) => entry.action === "Forgot Password").map((entry) => entry.ms);
     if (forgotDelays.length !== 1 || forgotDelays[0]! < 950) failures.push(`reset-dwell: Forgot Password submit delays ${forgotDelays.join(", ")} ms, expected one of at least 950`);
+    // Track 108: the reset page's new-password submit completes the same request and waits the same way.
+    const resetPageDelays = resetDwellDelays.filter((entry) => entry.action === "Reset Password").map((entry) => entry.ms);
+    if (resetPageDelays.length !== 1 || resetPageDelays[0]! < 950) failures.push(`reset-dwell: Reset Password submit delays ${resetPageDelays.join(", ")} ms, expected one of at least 950`);
     if (accountSubmits.get(resetDwellHost)?.join(",") !== "Create Account,Sign In,Forgot Password,Reset Password,Sign In") failures.push(`reset-dwell: account submits ${accountSubmits.get(resetDwellHost)?.join(",")}`);
     mail = async () => [];
 
@@ -1233,6 +1246,98 @@ async function main(): Promise<void> {
       failures.push("reset-silent: no reset-request event");
     }
 
+    // Track 108: five real hosts (2026-11-30) opened the reset link and got no answer to the new-password submit within
+    // 20 seconds; the reset page was never captured, so its drop and its quiet success are modelled.
+    const dueResetEntry = (host: string) => putWorkdayAccount(file, {
+      host, email: EMAIL, password: SEEDED_PASSWORD, account: "refused", resetAt: hoursAgo(25), createdAt: hoursAgo(27), updatedAt: hoursAgo(23),
+      hold: { kind: "wrong-password", reason: `Workday ${host}: Workday does not let the agent sign in with the saved password, and the agent asked Workday for a password-reset email less than 24 hours ago.`, at: hoursAgo(23), attempts: 1 }
+    });
+    // The reset page drops the submit: held as an unconfirmed reset, with the new password saved and the gate open.
+    const pageSilentHost = "fixture-reset-page-silent.wd1.myworkdayjobs.com";
+    await seedFixtureAccount(pageSilentHost, "create&forgot=1&reset=page-silent", { password: OLD_PASSWORD, verified: true, token: "resetpagesilenttoken" });
+    dueResetEntry(pageSilentHost);
+    let pageSilentTab: Page | null = null;
+    mail = resetMail(pageSilentHost, () => pageSilentTab);
+    const pageSilent = await scenario("reset-page-silent", pageSilentHost, "create&forgot=1&reset=page-silent", { clock: virtualClock().clock }, (tab) => { pageSilentTab = tab; });
+    held("reset-page-silent", pageSilent, "may already be set");
+    const pageSilentEntry = getWorkdayAccount(file, pageSilentHost);
+    if (pageSilentEntry?.hold?.kind !== "reset-unconfirmed" || pageSilentEntry.account !== "created") {
+      failures.push(`reset-page-silent: entry is ${pageSilentEntry?.account} with hold ${pageSilentEntry?.hold?.kind}`);
+    }
+    if (!pageSilentEntry?.password || pageSilentEntry.password === SEEDED_PASSWORD || !PASSWORD_RULE.test(pageSilentEntry.password)) failures.push("reset-page-silent: the new password was not generated and saved");
+    if (!pageSilentEntry?.resetAt || Date.now() - Date.parse(pageSilentEntry.resetAt) > 3_600_000) failures.push(`reset-page-silent: resetAt ${pageSilentEntry?.resetAt}`);
+    if ((await storedAccount(pageSilent.tab))?.password !== OLD_PASSWORD) failures.push("reset-page-silent: Workday's password changed");
+    if (await counter(pageSilent.tab, "fixture-workday-resets") !== 1) failures.push("reset-page-silent: expected one reset request");
+    if (await counter(pageSilent.tab, "fixture-workday-ignored-reset-submits") !== 1) failures.push(`reset-page-silent: ${await counter(pageSilent.tab, "fixture-workday-ignored-reset-submits")} reset-page submits dropped, expected 1`);
+    if (accountSubmits.get(pageSilentHost)?.join(",") !== "Forgot Password") failures.push(`reset-page-silent: account submits ${accountSubmits.get(pageSilentHost)?.join(",")}`);
+    const pageEvent = events().find((text) => text.startsWith(`Workday ${pageSilentHost}: after the password-reset submit, Workday's reset page still showed 2 password fields`));
+    if (!pageEvent) failures.push("reset-page-silent: no event describing what the reset page showed");
+    else if (pageEvent.includes("passwordreset") || pageEvent.includes("resetpagesilenttoken")) failures.push("reset-page-silent: the reset-page event carries the link or its token");
+    if (workdayAccountWait(gate, pageSilentHost, EMAIL) !== null) failures.push("reset-page-silent: the gate holds an unconfirmed reset");
+    const pageSilentOpened = workdayAccountGateOpenedAt(gate, pageSilentHost, EMAIL);
+    if (pageSilentOpened?.kind !== "reset-unconfirmed" || pageSilentOpened.at !== pageSilentEntry?.hold?.at) {
+      failures.push(`reset-page-silent: the gate opened at ${JSON.stringify(pageSilentOpened)}`);
+    }
+    mail = async () => [];
+    // The next pass signs in once with the new saved password (never the refused one); Workday refuses it, so the reset
+    // did not take: held as the 24-hour reset wait, with no second reset request.
+    const pageSilentBefore = accountSubmits.get(pageSilentHost)?.length ?? 0;
+    const pageSilentPassword = pageSilentEntry?.password;
+    const pageSilentNext = await scenario("reset-page-silent next pass", pageSilentHost, "create&forgot=1&reset=page-silent");
+    held("reset-page-silent next pass", pageSilentNext, "less than 24 hours ago");
+    const pageSilentNextEntry = getWorkdayAccount(file, pageSilentHost);
+    if (pageSilentNextEntry?.account !== "refused" || pageSilentNextEntry.hold?.kind !== "wrong-password") {
+      failures.push(`reset-page-silent next pass: entry is ${pageSilentNextEntry?.account} with hold ${pageSilentNextEntry?.hold?.kind}`);
+    }
+    if (pageSilentNextEntry?.password !== pageSilentPassword) failures.push("reset-page-silent next pass: the saved password changed");
+    if (await counter(pageSilentNext.tab, "fixture-workday-resets") !== 1) failures.push("reset-page-silent next pass: Workday was asked for a second reset within 24 hours");
+    const pageSilentNextSubmits = accountSubmits.get(pageSilentHost)?.slice(pageSilentBefore).join(",");
+    if (pageSilentNextSubmits !== "Sign In") failures.push(`reset-page-silent next pass: account submits ${pageSilentNextSubmits}`);
+    const typedPasswords = await signInPasswords(pageSilentNext.tab);
+    if (typedPasswords.at(-1) !== pageSilentPassword) failures.push("reset-page-silent next pass: the sign-in did not use the new saved password");
+    if (typedPasswords.includes(OLD_PASSWORD) || typedPasswords.includes(SEEDED_PASSWORD)) failures.push("reset-page-silent next pass: a refused password was typed");
+    if (!events().includes(`Workday ${pageSilentHost}: Workday did not accept the new password the agent set on its password-reset page, so the reset did not take; the agent does not type it again.`)) {
+      failures.push("reset-page-silent next pass: no reset-did-not-take event");
+    }
+    // A later pass within the day types nothing and asks for nothing.
+    const pageSilentLaterBefore = accountSubmits.get(pageSilentHost)?.length ?? 0;
+    const pageSilentLater = await scenario("reset-page-silent later pass", pageSilentHost, "create&forgot=1&reset=page-silent");
+    held("reset-page-silent later pass", pageSilentLater, "less than 24 hours ago");
+    if ((accountSubmits.get(pageSilentHost)?.length ?? 0) !== pageSilentLaterBefore) failures.push(`reset-page-silent later pass: account submits ${accountSubmits.get(pageSilentHost)?.slice(pageSilentLaterBefore).join(",")}`);
+    if (await counter(pageSilentLater.tab, "fixture-workday-resets") !== 1) failures.push("reset-page-silent later pass: Workday was asked for a second reset within 24 hours");
+
+    // The reset page takes the new password without a message: held as unconfirmed, and the next pass signs in with it.
+    const pageQuietHost = "fixture-reset-page-quiet.wd1.myworkdayjobs.com";
+    await seedFixtureAccount(pageQuietHost, "create&forgot=1&reset=page-quiet", { password: OLD_PASSWORD, verified: true, token: "resetpagequiettoken" });
+    dueResetEntry(pageQuietHost);
+    let pageQuietTab: Page | null = null;
+    mail = resetMail(pageQuietHost, () => pageQuietTab);
+    const pageQuiet = await scenario("reset-page-quiet", pageQuietHost, "create&forgot=1&reset=page-quiet", { clock: virtualClock().clock }, (tab) => { pageQuietTab = tab; });
+    held("reset-page-quiet", pageQuiet, "may already be set");
+    const pageQuietEntry = getWorkdayAccount(file, pageQuietHost);
+    if (pageQuietEntry?.hold?.kind !== "reset-unconfirmed" || pageQuietEntry.account !== "created") {
+      failures.push(`reset-page-quiet: entry is ${pageQuietEntry?.account} with hold ${pageQuietEntry?.hold?.kind}`);
+    }
+    if (!pageQuietEntry?.password || (await storedAccount(pageQuiet.tab))?.password !== pageQuietEntry.password) failures.push("reset-page-quiet: Workday holds a different password than the saved one");
+    if (accountSubmits.get(pageQuietHost)?.join(",") !== "Forgot Password,Reset Password") failures.push(`reset-page-quiet: account submits ${accountSubmits.get(pageQuietHost)?.join(",")}`);
+    mail = async () => [];
+    const pageQuietBefore = accountSubmits.get(pageQuietHost)?.length ?? 0;
+    const pageQuietNext = await scenario("reset-page-quiet next pass", pageQuietHost, "create&forgot=1&reset=page-quiet");
+    if (pageQuietNext.result !== "signed-in") failures.push(`reset-page-quiet next pass: expected "signed-in", got ${pageQuietNext.result ?? pageQuietNext.error?.message}`);
+    await opensFlow("reset-page-quiet next pass", pageQuietNext.page);
+    const pageQuietNextEntry = getWorkdayAccount(file, pageQuietHost);
+    if (pageQuietNextEntry?.account !== "created" || pageQuietNextEntry.hold !== null) {
+      failures.push(`reset-page-quiet next pass: entry is ${pageQuietNextEntry?.account} with hold ${pageQuietNextEntry?.hold?.kind}`);
+    }
+    const pageQuietNextSubmits = accountSubmits.get(pageQuietHost)?.slice(pageQuietBefore).join(",");
+    if (pageQuietNextSubmits !== "Sign In") failures.push(`reset-page-quiet next pass: account submits ${pageQuietNextSubmits}`);
+    if (await counter(pageQuietNext.tab, "fixture-workday-resets") !== 1) failures.push("reset-page-quiet next pass: Workday was asked for a second reset");
+    for (const text of [
+      `Workday ${pageQuietHost}: the new password the agent set on Workday's password-reset page works, so the reset took.`,
+      `Workday ${pageQuietHost}: signed in with the saved account.`
+    ]) if (!events().includes(text)) failures.push(`reset-page-quiet next pass: no event "${text}"`);
+    mail = async () => [];
+
     // A CAPTCHA on the reset page: held, and the saved password is not replaced (the new one is made only on the form).
     const resetCaptchaHost = "fixture-reset-captcha.wd1.myworkdayjobs.com";
     await seedFixtureAccount(resetCaptchaHost, "create&forgot=1&reset=captcha", { password: OLD_PASSWORD, verified: true, token: "resetcaptchatoken" });
@@ -1277,7 +1382,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"passed","scenarios":60}`);
+  console.log(`WORKDAY_ACCOUNT_RUN_REPORT {"status":"passed","scenarios":65}`);
 }
 
 main().catch((error) => {

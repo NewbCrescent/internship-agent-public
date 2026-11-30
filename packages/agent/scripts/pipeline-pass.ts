@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -9,7 +9,7 @@ import type { WorkspaceProfile } from "@internship-agent/domain";
 import { checkPublicBoards, fetchCompanySource, resumeDeferredAnalysis, type FetchBatch } from "../src/discovery-orchestrator";
 import { discoveryTimeBudgetLine, discoveryTimeBudgetMs, startDiscoveryTimeBudget } from "../src/discovery-time-budget";
 import { isPublicBoardSource } from "../src/board-polling";
-import { advancePipeline, pipelineSettings, type PipelineReport } from "../src/pipeline-orchestrator";
+import { advancePipeline, pipelineSettings, reopenedWorkdayWaits, type PipelineReport } from "../src/pipeline-orchestrator";
 import { unverifiedRequirements } from "../src/fit-pursuit";
 import { readDoorbellState, ringListDoorbell, writeDoorbellState } from "../src/list-doorbell";
 import { acquirePipelineLock, readPipelineLock } from "../src/pipeline-lock";
@@ -216,13 +216,19 @@ export async function runPipelinePass(options: {
 /**
  * One doorbell check (what `pnpm pipeline:watch` runs each tick): ring the
  * enabled GitHub lists and run a pass for those with a new commit; that
- * pass also checks the public boards that are due. Tests inject `fetcher`
- * (the GitHub check) and `fetchBatch` (the pass's source fetch).
+ * pass also checks the public boards that are due; a quiet tick runs a pass
+ * with no discovery when a held Workday application's account gate reopened
+ * since the last pass began (Track 108). Tests inject `fetcher` (the GitHub
+ * check) and `fetchBatch` (the pass's source fetch).
  */
 export async function runWatchTick(options: {
   profile: WorkspaceProfile; log: PassLog; fetcher?: (url: string, init?: RequestInit) => Promise<Response>; fetchBatch?: FetchBatch;
   /** Tests inject the daily digest's clock, Discord transport, and reads. */
   digest?: DigestTickOptions;
+  /** Tests replace the reopened Workday gate check; production runs reopenedWorkdayWaits with pipelineSettings(). */
+  reopened?: (input: { database: DatabaseSync; dataDir: string; since: string | null }) => string[];
+  /** Tests replace the advance step of a pass this tick runs. */
+  advance?: typeof advancePipeline;
 }): Promise<void> {
   const { profile, log } = options;
   const dataDir = resolveProfileDataDirectory(profile);
@@ -242,12 +248,34 @@ export async function runWatchTick(options: {
   for (const error of rung.errors) log(`Doorbell: ${error}`);
   if (rung.changed.length === 0) {
     writeDoorbellState(dataDir, rung.state);
+    // Track 108: a held Workday application whose account gate reopened since the last pass began gets a pass with no
+    // discovery, so a reset or verification that came due runs without a new list commit or a manual retry.
+    let reopened: string[] = [];
+    try {
+      const database = getProfileDatabase(profile);
+      const check = options.reopened
+        ?? ((input: { database: DatabaseSync; dataDir: string; since: string | null }) =>
+          reopenedWorkdayWaits(input.database, { settings: pipelineSettings(), dataDir: input.dataDir, since: input.since }));
+      reopened = check({ database, dataDir, since: lastPassStartedAt(dataDir) });
+    } catch (error) {
+      log(`Workday: reopened account gates not checked (${error instanceof Error ? error.message : String(error)}).`);
+    } finally {
+      closeProfileDatabase(profile);
+    }
+    if (reopened.length > 0) {
+      log(`Workday: the account gate reopened for ${reopened.length} held application(s); running a pass without discovery.`);
+      try {
+        await runPipelinePass({ profile, sourceIds: [], log, fetchBatch: options.fetchBatch, advance: options.advance });
+      } catch (error) {
+        log(`Pass failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     await dailyDigestTick(profile, log, options.digest);
     return; // Quiet: nothing new on any list.
   }
   log(`Doorbell: new commits on ${sources.filter((source) => rung.changed.includes(source.id)).map((source) => source.label).join(", ")}.`);
   try {
-    await runPipelinePass({ profile, sourceIds: rung.changed, log, fetchBatch: options.fetchBatch });
+    await runPipelinePass({ profile, sourceIds: rung.changed, log, fetchBatch: options.fetchBatch, advance: options.advance });
     // Saved only after the pass, so a crash mid-pass rings again next tick.
     writeDoorbellState(dataDir, rung.state);
   } catch (error) {
@@ -264,6 +292,16 @@ function describe(database: DatabaseSync, jobId: string): string {
 
 export function statusPath(dataDir: string): string {
   return join(dataDir, "pipeline-status.json");
+}
+
+/** The `startedAt` of the last pass that wrote pipeline-status.json, or null when there is none or it cannot be read. */
+function lastPassStartedAt(dataDir: string): string | null {
+  try {
+    const status = JSON.parse(readFileSync(statusPath(dataDir), "utf8")) as { startedAt?: unknown };
+    return typeof status.startedAt === "string" ? status.startedAt : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The pass log's receipt-check line, or null when nothing was pending and nothing was marked submitted. */

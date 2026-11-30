@@ -66,6 +66,8 @@ fixture: modelled (question texts and layout captured 2026-11-29 from run <run i
 
 Stays open until a live Oracle run fills such pills.
 
+Confirmed live 2026-11-29 (Track 107, read-only real database): after Track 106, Corvane <run id> (job <run id>, 12:32Z pass) read the five pill questions as `oracle-choice-…` radio questions, chose the 18-or-older, work-authorization, and sponsorship pills from saved facts, skipped the optional Title list, and paused only on the current-Fortive-employment and Covered DoD official statements of fact, which stay with the candidate (`pnpm run:questions --run <run id> --profile real`).
+
 ## Refuted causes
 
 - The questions were read and skipped as optional, or answered and not kept. Evidence: run <run id>'s 28 stored decisions name none of the five questions nor Title (ids go from firstName-24 to middleNames-26), and its submit evidence (2026-11-29T10-44-11-388Z) lists no invalid field.

@@ -67,6 +67,10 @@
     // "Your password has been reset.".
     // &reset=notice (Track 101; the wording and end state are captured from five real hosts' workday-account evidence, 2026-11-29: the Forgot Password form still on screen with the email typed and Workday's neutral sentence read as an alert; the alert markup is modelled): the Forgot Password submit counts and gives the account a reset token as above, but shows "You will receive an email with instructions to reset your password if an account exists for this email address." in a role="alert" paragraph instead of the sent notice.
     // &reset=silent (Track 75; the end state is captured from three real hosts' workday-account evidence, 2026-11-27: the Forgot Password form still on screen with the email typed, no message, no error, and no email; the cause is not known, so the drop is modelled): the Forgot Password submit is dropped with no message, no token and no request count; localStorage "fixture-workday-ignored-resets" counts the drops.
+    // &reset=page-silent (Track 108; the end state "Workday did not answer the password-reset submit within 20 seconds" is captured from five real hosts' events, 2026-11-30; the reset page and the drop are modelled): the reset page's submit is dropped with no message and the password unchanged; localStorage "fixture-workday-ignored-reset-submits" counts the drops.
+    // &reset=page-quiet (Track 108, modelled): the reset page's submit sets the new password but leaves the page as it was, with no message.
+    // Since Track 108 a ?dwell=1 given at the reset request carries to the reset page (the account's resetDwell), and a "Reset Password" submit clicked under 500 ms after resetPasswordSubmitButton mounted is dropped like the other account submits (modelled).
+    // Each sign-in submit appends the typed password to localStorage "fixture-workday-signin-passwords" (fixture test data only).
     // ?dwell=1 (like Workday's sign-in widget, candidate-experience-apply-flow 2026.47.19, read 2026-11-24): an account submit (Create Account, Sign In, and since Track 76 the Forgot Password and resend-form submits; the dwell on these two is modelled) clicked under 500 ms after its submit button mounted is dropped with no message; window.fixtureAccount counts the drops (ignoredSubmits) and records each submit's delay from its button's mount (submitDelays, ms); localStorage keeps them across reloads ("fixture-workday-early-submits" counts drops, "fixture-workday-submit-delays" lists { action, ms }).
     // Save and Continue validation draws Workday-style errors: an errorMessage alert inside each
     // missing field's formField-* container, an errorBanner listing them, and a plain
@@ -152,17 +156,19 @@
     const passwordReset = /\/passwordreset\/([A-Za-z0-9]+)/.exec(location.pathname);
     const bump = (key) => localStorage.setItem(key, String(Number(localStorage.getItem(key) || 0) + 1));
     window.fixtureAccount = { honeypotTyped: false, termsChecked: false, creates: 0, signIns: 0, emailMethodClicks: 0, headerClicks: 0, ignoredSubmits: 0, submitDelays: [] };
-    if (/\/login$/.test(location.pathname)) renderLoginPage();
-    if (passwordReset) renderResetPage(passwordReset[1]);
-    const dwellMode = params.get("dwell") === "1";
+    // Set up before the login and reset pages draw, so their submit buttons' mounts are seen (Track 108).
+    const resetAccount = passwordReset ? Object.values(readAccounts()).find((entry) => entry.resetToken === passwordReset[1]) : undefined;
+    const dwellMode = params.get("dwell") === "1" || Boolean(resetAccount && resetAccount.resetDwell);
     const submitMounts = new WeakMap();
     if (dwellMode) {
       new MutationObserver(() => {
-        for (const button of document.querySelectorAll('[data-automation-id="createAccountSubmitButton"], [data-automation-id="signInSubmitButton"], [data-automation-id="forgotPasswordSubmitButton"], [data-automation-id="resendVerificationSubmitButton"]')) {
+        for (const button of document.querySelectorAll('[data-automation-id="createAccountSubmitButton"], [data-automation-id="signInSubmitButton"], [data-automation-id="forgotPasswordSubmitButton"], [data-automation-id="resendVerificationSubmitButton"], [data-automation-id="resetPasswordSubmitButton"]')) {
           if (!submitMounts.has(button)) submitMounts.set(button, performance.now());
         }
       }).observe(document.documentElement, { childList: true, subtree: true });
     }
+    if (/\/login$/.test(location.pathname)) renderLoginPage();
+    if (passwordReset) renderResetPage(passwordReset[1]);
     if (params.get("header") === "filter") {
       document.querySelector('[data-automation-id="utilityButtonSignIn"]').outerHTML = `<div data-automation-id="utilityMenu"><div style="position:relative;display:inline-block"><div aria-label="Sign In" role="button" tabindex="0" data-automation-id="click_filter" style="position:absolute;inset:0;z-index:1"></div><button data-automation-id="utilityButtonSignIn" tabindex="-2" aria-hidden="true">Sign In</button></div></div>`;
     }
@@ -535,6 +541,7 @@
       if (accounts[email]) {
         accounts[email].resetToken = `r${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
         accounts[email].resetMode = params.get("reset") || "";
+        accounts[email].resetDwell = dwellMode;
         writeAccounts(accounts);
       }
       bump("fixture-workday-resets");
@@ -567,6 +574,12 @@
         </div>`;
     }
 
+    /** The reset mode the account behind this reset page asked with ("" when none or no such account). */
+    function resetAccountMode() {
+      const entry = passwordReset ? Object.values(readAccounts()).find((account) => account.resetToken === passwordReset[1]) : undefined;
+      return entry ? entry.resetMode || "" : "";
+    }
+
     function resetPassword() {
       const accounts = readAccounts();
       const email = Object.keys(accounts).find((key) => passwordReset && accounts[key].resetToken === passwordReset[1]);
@@ -577,10 +590,13 @@
       if (password.length < 8 || !/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/[0-9]/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
         return accountError("Password must contain at least 8 characters, an uppercase letter, a lowercase letter, a number and a special character.");
       }
+      const mode = accounts[email].resetMode || "";
       accounts[email].password = password;
       delete accounts[email].resetToken;
       delete accounts[email].resetMode;
       writeAccounts(accounts);
+      // &reset=page-quiet: the password is set, and the page stays as it was.
+      if (mode === "page-quiet") return;
       document.querySelector('[data-automation-id="signInContent"]').innerHTML =
         `<h2>Your password has been reset.</h2><button type="button" data-automation-id="signInLink">Sign In</button>`;
     }
@@ -648,6 +664,9 @@
       window.fixtureAccount.signIns += 1;
       const email = accountInput("email").value.trim().toLowerCase();
       const password = accountInput("password").value;
+      const typed = JSON.parse(localStorage.getItem("fixture-workday-signin-passwords") || "[]");
+      typed.push(password);
+      localStorage.setItem("fixture-workday-signin-passwords", JSON.stringify(typed));
       if (document.querySelector('[data-automation-id="beecatcher"]')?.value) {
         window.fixtureAccount.honeypotTyped = true;
         return accountError("Something went wrong.");
@@ -777,7 +796,8 @@
           : "Sign In";
         const handlers = { "Create Account": createAccount, "Sign In": signIn, "Forgot Password": requestReset, "Reset Password": resetPassword, "Resend Verification": resendVerification };
         if (action === "Forgot Password" && params.get("reset") === "silent") { bump("fixture-workday-ignored-resets"); return; }
-        if (dwellMode && ["Create Account", "Sign In", "Forgot Password", "Resend Verification"].includes(action)) {
+        if (action === "Reset Password" && resetAccountMode() === "page-silent") { bump("fixture-workday-ignored-reset-submits"); return; }
+        if (dwellMode && ["Create Account", "Sign In", "Forgot Password", "Resend Verification", "Reset Password"].includes(action)) {
           const mountedAt = covered ? submitMounts.get(covered) : undefined;
           const elapsed = Math.round(mountedAt === undefined ? 0 : performance.now() - mountedAt);
           window.fixtureAccount.submitDelays.push(elapsed);

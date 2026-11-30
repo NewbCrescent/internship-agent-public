@@ -43,6 +43,8 @@ fixture: modelled (question markup captured 2026-11-29 from run <run id>'s stop 
 
 Stays open until a live Oracle run fills such a box.
 
+Confirmed live 2026-11-29 (Track 107, read-only real database): after Track 105, Corvane <run id> (job <run id>, 10:43Z) checked the box (`dq-option-4`, stored decision `check`) and went on to the submit click, where Oracle's refusal named only the five pill questions (`pnpm run:evidence --run <run id> --profile real`); Vertiv <run id> (10:51Z) and Corvane <run id> (12:32Z) checked the same kind of box, and no Oracle run after 09:18Z paused on it.
+
 ## Refuted causes
 
 - Oracle draws the box as a JET `oj-checkboxset` or `cx-checkbox` component. Evidence: the <run id> stop capture (2026-11-29T09-10-52-164Z) shows a native `input.input-row__hidden-control` beside `label.apply-flow-input-checkbox`, and the bundle's `multiselect-form-element` template draws exactly that.

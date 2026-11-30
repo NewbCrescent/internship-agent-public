@@ -36,6 +36,8 @@ The three holds (Carnival, Corvane 11324, Stantec 1009005) predate Track 63's me
 Under Track 63's code, Corvane's job 11153 on the same host reached its form through the email step on 2026-11-28 and 2026-11-29 (paused on questions), so the three jobs are requeued with Track 63's recheck.
 Still open until a live run on these jobs reaches their forms.
 
+Confirmed live 2026-11-29 (Track 107, read-only real database): after the Track 102 requeue, Carnival job <run id> (run <run id>, 05:14Z), Corvane job <run id> (run <run id>, 04:31Z), and Stantec job <run id> (run <run id>, 04:37Z) reached their Oracle forms and paused on the forms' questions (`pnpm run:questions --run <id> --profile real`), not with "No application form was found".
+
 ## Refuted causes
 
 - A closed posting. Evidence: both captures are at /apply/section/1 under the "Job application form" heading; Stantec's lists the application's sections down to SUBMIT.

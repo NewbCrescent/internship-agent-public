@@ -102,6 +102,10 @@ fixture: modelled (address-block markup captured 2026-11-27/29 from stop capture
 
 Open until a live run passes it.
 
+Confirmed live 2026-11-29 (Track 107, read-only real database): after Track 104, Corvane <run id> (09:10Z, grid release) and Stantec <run id> (09:17Z, listbox release) no longer paused on Address Line 1, ZIP Code or Postal Code, City, State, or County (stored decisions `choose`; neither run's open questions name an address field), nor did Corvane <run id> and <run id>, Stantec <run id> and <run id>, or Carnival <run id>, <run id>, and <run id> later that day.
+The self-identification part is confirmed too: the Gender and Veteran lists recorded as text on Corvane and Vertiv are now read as lists and chosen by the saved self-identification rules (Corvane <run id>, <run id>, <run id>; Vertiv <run id>, 07:21Z, and <run id>, 10:51Z), and no Oracle run after Vertiv <run id> (04:39Z) paused on a gender or veteran list.
+Idaho National Laboratory's jobs (<run id>, <run id>) have not been run since 2026-11-28; their listbox release is the one Stantec's runs confirm.
+
 ## Refuted causes
 
 - Oracle's geography and self-identification lists show no options when opened, so nothing can be matched. Evidence: run trace <run id> (2026-11-27) opened ZIP Code, City, County, and the gender list while reading the form, and each listbox showed its options (500 for ZIP Code, "Female" and "Male" for gender); the gaps are in matching those options, and in the lists recorded as text on Corvane and Vertiv, which that run did not show.

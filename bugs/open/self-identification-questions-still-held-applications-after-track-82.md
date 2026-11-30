@@ -16,7 +16,7 @@ Regressions: "self-identification questions still held after Track 82 (Track 90,
 Not fixed here:
 - "Are you a veteran or active member of the United States Armed Forces?" (the five Greenhouse runs above) stays held: whether the candidate serves now is not saved.
 - Littelfuse <run id>'s Workday ethnicity checkboxes were read with no options (as <run id> was in Track 82); Track 95 reads Workday checkbox groups with their options (bugs/open/workday-checkbox-groups-were-read-as-one-checkbox-with-no-options.md).
-- Corvane <run id>'s gender and veteran status lists are still read as text (bugs/open/oracle-address-lists-and-self-identification-lists-still-pause.md).
+- Corvane <run id>'s gender and veteran status lists are still read as text (bugs/resolved/oracle-address-lists-and-self-identification-lists-still-pause.md).
 - ParetoHealth <run id>'s "Do you attest to the following statement? … is an equal opportunity employer …" is a clipped attestation, not a self-identification question.
 - Held runs from before Track 82 (Lockheed Martin <run id> and <run id>, Sierra <run id>, Strava <run id> and <run id>, Tinder <run id> and <run id>, Toyota Research <run id> and <run id>) were never planned again with Track 82's code (bugs/open/held-self-identification-stops-were-never-settled-by-the-stop-re-check.md, Track 91).
 

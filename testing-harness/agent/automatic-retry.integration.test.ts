@@ -77,6 +77,7 @@ import {
   requeueVerifiedJobHold,
   releasableWorkdayHolds,
   reopenUnsubmittedRun,
+  reopenedWorkdayWaits,
   resolveWorkdayAccounts,
   retryAutomaticRun,
   runRetryCommand,
@@ -2982,6 +2983,65 @@ describe("Track 100: not-sent CAPTCHAs and never-clicked submits", () => {
     expect(none.lines[0]).toMatch(/\(a completed receipt check for this attempt is required \(pnpm mail:scan --receipt [0-9a-f]{8}\)\.\)$/);
     expect(none.lines.at(-1)).toBe("Reopened 0; skipped 1.");
     expect(current(database, run).status).toBe("failed");
+    database.close();
+  });
+});
+
+describe("a reopened Workday account gate (Track 108)", () => {
+  it("names a ready Workday job held by its account step once its host's gate reopened after that wait and after the last pass began, and nothing else", () => {
+    const database = disposableDatabase();
+    const jobId = seededJob(database);
+    prepareApplication(jobId, { database });
+    const host = "generalmotors.wd5.myworkdayjobs.com";
+    database.prepare("UPDATE jobs SET source_url = ? WHERE id = ?").run(`https://${host}/Careers_GM/job/US-MI/Intern_R1`, jobId);
+    const email = "jordan@example.test";
+    const file = join(disposableDirectory("internship-agent-reopened-"), "config", "workday-accounts.json");
+    const settings: PipelineSettings = { minFit: 0, autoApply: true, workdayAccounts: { email, file, mailbox: async () => { throw new Error("unused"); } } };
+    const logWait = (detail: string, at: string) => {
+      logApplicationEvent(database, { jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW", detail });
+      database.prepare("UPDATE application_events SET created_at = ? WHERE job_id = ? AND detail = ?").run(at, jobId, detail);
+    };
+    const reopened = (since: string | null, now: string, options: { settings?: PipelineSettings } = {}) =>
+      reopenedWorkdayWaits(database, { settings: options.settings ?? settings, since, now: new Date(now) });
+
+    // General Motors' state on 2026-11-29: a refused password whose reset waited for the daily limit.
+    putWorkdayAccount(file, {
+      host, email, password: "Fixture-Pass-1234!", account: "refused", resetAt: "2026-11-29T02:17:00.000Z",
+      createdAt: "2026-11-27T02:00:00.000Z", updatedAt: "2026-11-29T03:36:00.000Z",
+      hold: { kind: "wrong-password", reason: `Workday ${host}: reset waits.`, at: "2026-11-29T03:36:00.000Z", attempts: 1 }
+    });
+    logWait(`Automatic browser run waiting: Workday ${host}: Workday does not let the agent sign in with the saved password, and the agent asked Workday for a password-reset email less than 24 hours ago.`, "2026-11-29T03:36:30.000Z");
+    expect(reopened("2026-11-30T01:35:02.690Z", "2026-11-30T02:20:00.000Z")).toEqual([jobId]);
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T02:40:00.000Z")).toEqual([]);
+    expect(reopened("2026-11-30T01:35:02.690Z", "2026-11-30T02:00:00.000Z")).toEqual([]);
+    expect(reopened("2026-11-30T01:35:02.690Z", "2026-11-30T02:20:00.000Z", { settings: { ...settings, autoApply: false } })).toEqual([]);
+    expect(reopened("2026-11-30T01:35:02.690Z", "2026-11-30T02:20:00.000Z", { settings: { minFit: 0, autoApply: true } })).toEqual([]);
+    expect(reopened(null, "2026-11-30T02:20:00.000Z")).toEqual([jobId]);
+
+    // A reset-page submit Workday did not answer: the gate opens as it is held, before its wait is logged.
+    putWorkdayAccount(file, {
+      host, email, password: "Fixture-Pass-5678!", account: "created", resetAt: "2026-11-30T02:17:32.000Z",
+      createdAt: "2026-11-27T02:00:00.000Z", updatedAt: "2026-11-30T02:18:29.277Z",
+      hold: { kind: "reset-unconfirmed", reason: `Workday ${host}: unconfirmed.`, at: "2026-11-30T02:18:29.277Z", attempts: 1 }
+    });
+    logWait(`Automatic browser run waiting: Workday ${host}: Workday did not answer the password-reset submit within 20 seconds; the new password is saved locally and may already be set.`, "2026-11-30T02:18:32.217Z");
+    expect(reopened("2026-11-30T02:02:35.000Z", "2026-11-30T02:25:00.000Z")).toEqual([jobId]);
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T02:40:00.000Z")).toEqual([]);
+
+    // The manager cleared the hold after the last pass began.
+    putWorkdayAccount(file, {
+      host, email, password: "Fixture-Pass-5678!", account: "created", resetAt: "2026-11-30T02:17:32.000Z",
+      createdAt: "2026-11-27T02:00:00.000Z", updatedAt: "2026-11-30T03:05:00.000Z", hold: null
+    });
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([jobId]);
+
+    // A later automatic-run event that is not a Workday wait, or a job no longer ready, names nothing.
+    logWait("Automatic browser run failed: boom", "2026-11-30T03:06:00.000Z");
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([]);
+    database.prepare("DELETE FROM application_events WHERE job_id = ? AND detail = ?").run(jobId, "Automatic browser run failed: boom");
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([jobId]);
+    database.prepare("UPDATE jobs SET status = 'APPLYING' WHERE id = ?").run(jobId);
+    expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([]);
     database.close();
   });
 });

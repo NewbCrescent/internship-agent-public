@@ -17,8 +17,11 @@ import { ensureNameShim } from "../handshake-executor";
  * driven here too: the sign-in page's resend-verification control, and its
  * "Forgot your password?" form and the emailed password-reset page. They are
  * site-provided account flows, not safeguards: a CAPTCHA or a text-message,
- * phone, or security-question step stops them, and nothing waits before
- * their clicks (the one-second wait is only for sign-in and create submits).
+ * phone, or security-question step stops them. Their form submits (the
+ * Forgot your password? form, the new-password submit on the page its reset
+ * email opens, which completes the same request, and an email-only resend
+ * form) wait the same one second as the account submits (the candidate's
+ * choice, 2026-11-27); the links and controls that open them are plain clicks.
  */
 export type WorkdayCredentials = { email: string; password: string };
 
@@ -154,6 +157,7 @@ const WRAPPER_FILTER = 'xpath=ancestor::*[@data-automation-id="noCaptchaWrapper"
  * submit made under 500 ms after the form's submit button mounts. The candidate chose on 2026-11-24
  * ("yes a second") to let the agent click no sooner than this long after the form appears.
  * On 2026-11-27 the candidate extended the same wait to the forgot-password and resend-verification form submits ("Yes, extend the 1-second wait").
+ * The reset page's new-password submit completes the same forgot-password request and waits the same way (Track 108).
  */
 const SUBMIT_DWELL_MS = 1_000;
 const METHOD_EMAIL = '[data-automation-id="SignInWithEmailButton"]';
@@ -534,7 +538,17 @@ export type WorkdayResetResult = "reset" | "expired" | "captcha" | "other" | "pa
  * `detail` is agent-written text, never page text or a typed value.
  * `message` is Workday's own error text (collapsed, at most 300 characters); callers must redact it.
  */
-export type WorkdayFlowOutcome<R extends string> = { result: R; detail?: string; message?: string };
+export type WorkdayFlowOutcome<R extends string> = {
+  result: R;
+  detail?: string;
+  message?: string;
+  /**
+   * "no-answer" from the reset page only: what the page showed after the submit, agent-written (password fields still
+   * shown, same-host request and response statuses, page transition) plus Workday's visible text with links removed (at
+   * most 300 characters); never a typed value or the URL. Callers must redact it.
+   */
+  page?: string;
+};
 
 export const WORKDAY_RECOVERY_PATTERNS = {
   /** "Resend Account Verification" (read-only evidence text, 2026-11-25 and 2026-11-26), "Resend verification email". */
@@ -548,8 +562,11 @@ export const WORKDAY_RECOVERY_PATTERNS = {
   SENT: /\b(?:sent|resent|check your (?:e-?mail|inbox)|you will receive an e-?mail|if an account exists for this e-?mail(?: address)?)\b/i,
   /** "Failed to initiate password reset, please contact administrator" (public sources, 2025-11-06). */
   REFUSED: /failed to initiate password reset|contact (?:your |the )?administrator|too many (?:password )?reset/i,
-  /** Past tense only, so a "Reset Password" heading or button never matches. */
-  DONE: /\bpassword (?:has been |was )(?:successfully )?(?:reset|changed|updated)\b|\bsuccessfully (?:reset|changed|updated)\b/i,
+  /**
+   * Past tense only, so a "Reset Password" heading or button never matches; also "Password reset successful",
+   * "Password changed successfully" (modelled wordings; the real success page was never captured).
+   */
+  DONE: /\bpassword (?:has been |was )(?:successfully )?(?:reset|changed|updated)\b|\bsuccessfully (?:reset|changed|updated)\b|\bpassword (?:reset|change|update)d? (?:was |is )?(?:successful(?:ly)?|complete(?:d)?)\b/i,
   EXPIRED: /\b(?:expired|no longer valid|already been used|invalid (?:link|token|request))\b/i,
   SECURITY: /security question|secret question|answer (?:your|the) (?:security )?question/i
 } as const;
@@ -822,8 +839,10 @@ export async function requestWorkdayPasswordReset(
 /**
  * Opens Workday's emailed password-reset link in a new tab of the run's context and, only once the page shows its
  * new-password and verify-password fields, takes the new password from `credentials.password()` (called exactly
- * once, right before it is typed, so the caller saves it first), types it into both, and submits once. Failures
- * never carry the link, its token, or the password.
+ * once, right before it is typed, so the caller saves it first), types it into both, and submits once, no sooner than
+ * one second after the password fields first show (SUBMIT_DWELL_MS; the submit completes the forgot-password request
+ * the candidate allowed to wait, 2026-11-27). Without an answer within the wait the result is "no-answer" with `page`
+ * describing what the reset page showed. Failures never carry the link, its token, or the password.
  */
 export async function completeWorkdayPasswordReset(
   page: Page,
@@ -851,6 +870,8 @@ export async function completeWorkdayPasswordReset(
     });
     if (!shownForm) return { result: "other", detail: "the password-reset page showed no new-password field" };
     if (shownForm !== "form") return shownForm;
+    // The reset form's password fields have just shown: its submit completes the Forgot your password? request and waits like it (the candidate's choice, 2026-11-27; Track 108).
+    const shownAt = Date.now();
     const fields = visible(tab, PASSWORD);
     if ((await fields.count().catch(() => 0)) !== 2) return { result: "other", detail: "the password-reset page has unexpected fields" };
     const field = emailField(tab);
@@ -862,38 +883,74 @@ export async function completeWorkdayPasswordReset(
     const password = credentials.password();
     await typeInto(fields.nth(0), password, "the new-password field could not be filled");
     await typeInto(fields.nth(1), password, "the verify-password field could not be filled");
+    await waitAfterFormShown(tab, shownAt);
     const before = await scopeText(tab);
     const errorsBefore = await errorText(tab);
-    await submit.click({ timeout: 10_000 }).catch(() => { throw new WorkdayAccountStepError("the password-reset submit could not be clicked"); });
-    let unknownErrors = 0;
-    let quiet = 0;
-    const outcome = await watch<WorkdayFlowOutcome<WorkdayResetResult>>(tab, options, 20_000, async () => {
-      const text = await scopeText(tab);
-      if (await captchaShown(tab, text)) return { result: "captcha" };
-      const errors = await errorText(tab);
-      if (errors && errors !== errorsBefore) {
-        if (WORKDAY_ACCOUNT_PATTERNS.PASSWORD_RULE.test(errors)) return { result: "password-refused" };
-        if (r.EXPIRED.test(errors)) return { result: "expired" };
-        unknownErrors += 1;
-        if (unknownErrors >= 3) return { result: "error", detail: "Workday showed an error the agent does not recognize", message: errors.slice(0, 300) };
-      } else {
-        unknownErrors = 0;
-      }
-      if (r.DONE.test(text) && !r.DONE.test(before)) return { result: "reset" };
-      if (["sign-in", "method", "application", "job"].includes(await readWorkdayAccountScreen(tab))) return { result: "reset" };
-      if (!(await shown(tab, PASSWORD)) && !errors && !r.EXPIRED.test(text)) {
-        quiet += 1;
-        if (quiet >= 2) return { result: "reset" };
-      } else {
-        quiet = 0;
-      }
-      if (r.EXPIRED.test(text) && !r.EXPIRED.test(before)) return { result: "expired" };
-      return null;
-    });
-    return outcome ?? {
-      result: "no-answer",
-      detail: `Workday did not answer the password-reset submit within ${Math.round((options.timeoutMs ?? 20_000) / 1000)} seconds`
+    // Metadata only, as submitAccount observes it: which same-host requests and statuses followed the submit.
+    const requests = new WeakSet<Request>();
+    const statuses = new Set<number>();
+    let requestSeen = false;
+    let transitionSeen = false;
+    const onRequest = (request: Request) => {
+      if (!["document", "fetch", "xhr"].includes(request.resourceType())) return;
+      if (URL.parse(request.url())?.hostname !== host) return;
+      requests.add(request);
+      requestSeen = true;
     };
+    const onResponse = (response: Response) => {
+      if (requests.has(response.request())) statuses.add(response.status());
+    };
+    const onNavigation = (frame: Frame) => {
+      if (frame === tab.mainFrame()) transitionSeen = true;
+    };
+    tab.on("request", onRequest);
+    tab.on("response", onResponse);
+    tab.on("framenavigated", onNavigation);
+    try {
+      await submit.click({ timeout: 10_000 }).catch(() => { throw new WorkdayAccountStepError("the password-reset submit could not be clicked"); });
+      let unknownErrors = 0;
+      let quiet = 0;
+      const outcome = await watch<WorkdayFlowOutcome<WorkdayResetResult>>(tab, options, 20_000, async () => {
+        const text = await scopeText(tab);
+        if (await captchaShown(tab, text)) return { result: "captcha" };
+        const errors = await errorText(tab);
+        if (errors && errors !== errorsBefore) {
+          if (WORKDAY_ACCOUNT_PATTERNS.PASSWORD_RULE.test(errors)) return { result: "password-refused" };
+          if (r.EXPIRED.test(errors)) return { result: "expired" };
+          unknownErrors += 1;
+          if (unknownErrors >= 3) return { result: "error", detail: "Workday showed an error the agent does not recognize", message: errors.slice(0, 300) };
+        } else {
+          unknownErrors = 0;
+        }
+        if (r.DONE.test(text) && !r.DONE.test(before)) return { result: "reset" };
+        if (["sign-in", "method", "application", "job"].includes(await readWorkdayAccountScreen(tab))) return { result: "reset" };
+        if (!(await shown(tab, PASSWORD)) && !errors && !r.EXPIRED.test(text)) {
+          quiet += 1;
+          if (quiet >= 2) return { result: "reset" };
+        } else {
+          quiet = 0;
+        }
+        if (r.EXPIRED.test(text) && !r.EXPIRED.test(before)) return { result: "expired" };
+        return null;
+      });
+      if (outcome) return outcome;
+      const fieldsShown = await visible(tab, PASSWORD).count().catch(() => 0);
+      const traffic = !requestSeen ? "no same-host request observed" : statuses.size === 0
+        ? "same-host request observed without a response"
+        : `same-host response status: ${[...statuses].sort((a, b) => a - b).join(", ")}`;
+      const transition = transitionSeen ? "page transition observed" : "no page transition observed";
+      const text = (await scopeText(tab)).replace(HONEYPOT_PATTERN, " ").replace(/https?:\/\/\S+/gi, "[link]").replace(/\s+/g, " ").trim().slice(0, 300);
+      const fieldsText = fieldsShown ? `still showed ${fieldsShown} password field${fieldsShown === 1 ? "" : "s"}` : "showed no password field";
+      return {
+        result: "no-answer",
+        detail: `Workday did not answer the password-reset submit within ${Math.round((options.timeoutMs ?? 20_000) / 1000)} seconds`,
+        page: `Workday's reset page ${fieldsText}; ${traffic}; ${transition}; its text read "${text}"`
+      };
+    } finally {
+      tab.off("request", onRequest);
+      tab.off("response", onResponse);
+      tab.off("framenavigated", onNavigation);
+    }
   } finally {
     await tab.close().catch(() => undefined);
   }

@@ -18,6 +18,8 @@ fixture: modelled (the five hosts' accounts-file state, event timeline, and sign
 
 Move to bugs/resolved/ once a live pass asks Workday for a password-reset email on one of these hosts without typing the refused password first.
 
+Live 2026-11-30: the reset request ran on all five hosts with the one-second wait, without typing the refused password, and each got Workday's reset email; the new-password submit on the reset page then got no answer (workdays-password-reset-page-submit-got-no-answer-on-five-hosts.md, Track 108). Kept open until a live reset signs in (the manager's follow-up).
+
 ## Refuted causes
 
 - The reset was asked for after the clear and failed (no email, CAPTCHA, refusal). Evidence: no reset-request event after the 00:50:58Z clear on any of the five hosts, and every resetAt is still the 2026-11-27 value (real accounts file and application_events, read-only, 2026-11-28).

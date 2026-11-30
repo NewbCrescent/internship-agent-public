@@ -3,6 +3,7 @@ import { automaticallyAnalyzeFit } from "./model/semantic-fit";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
+  getApplicationHold,
   getBrowserSession,
   getCandidate,
   getCurrentPackage,
@@ -29,7 +30,7 @@ import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
 import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, continueBrowserRun, IcimsAccountHeld, PostingClosed, SiteUnavailable, startBrowserRun, submitBrowserRun,
   WorkdayAccountHeld, WorkdaySignInRequired, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
-import { resolveWorkdayAccounts, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
+import { resolveWorkdayAccounts, workdayAccountGateOpenedAt, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
 import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type IcimsAccountSettings } from "./icims-account-service";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
 import { companyStanding } from "./company-policy";
@@ -118,6 +119,53 @@ function stoppedSinceRetry(events: ReadonlyArray<{ detail: string | null }>): bo
     else if (event.detail?.startsWith(AUTOMATIC_STOP)) stopped = true;
   }
   return stopped;
+}
+
+/** The prefix every automatic-run outcome event starts with (stop, closed, failure, wait). */
+const AUTOMATIC_RUN_EVENT = "Automatic browser run ";
+
+/**
+ * Ready Workday jobs a quiet watcher tick should start a pass for (Track 108): status READY_FOR_REVIEW, not skipped or
+ * label-held, a verified unblocked package, no run other than cancelled ones, no automatic stop since the latest retry,
+ * no active candidate-owned job hold, a Workday application link, and a latest automatic-run event that is a Workday
+ * account wait ("Automatic browser run waiting: Workday <host>: …") for that host, whose account gate is open again
+ * (workdayAccountGateOpenedAt) and opened after that wait (an unconfirmed reset opens as it is held, before its wait is
+ * logged) and after `since`, the last pass's start. Empty when auto-apply, the account opt-in, or manual mode say no.
+ */
+export function reopenedWorkdayWaits(
+  database: DatabaseSync,
+  options: { settings: PipelineSettings; dataDir?: string; since: string | null; now?: Date; candidateId?: string }
+): string[] {
+  if (!options.settings.autoApply || manualOnly() || !options.settings.workdayAccounts) return [];
+  const accounts = resolveWorkdayAccounts(options.settings.workdayAccounts, options.dataDir);
+  if ("disabled" in accounts) return [];
+  const now = options.now ?? new Date();
+  const email = getCandidate(database, options.candidateId ?? LOCAL_CANDIDATE_ID)?.email;
+  const reopened: string[] = [];
+  for (const job of listJobSummaries(database)) {
+    if (job.status !== "READY_FOR_REVIEW" || getDiscoverySkip(database, job.id) || getRequirementLabelHold(database, job.id)) continue;
+    const current = getCurrentPackage(database, job.id);
+    if (!current?.verification || current.verification.blocked) continue;
+    if (listBrowserRuns(database, job.id).some((run) => run.status !== "cancelled")) continue;
+    const events = listApplicationEvents(database, job.id);
+    if (stoppedSinceRetry(events)) continue;
+    const hold = getApplicationHold(database, job.id, null);
+    if (hold?.active && hold.owner === "candidate") continue;
+    const posting = getJobPosting(database, job.id);
+    const url = posting ? applicationUrlFor(posting.source) : null;
+    const workday = url ? parseWorkdayUrl(url) : null;
+    if (!workday) continue;
+    const last = [...events].reverse().find((event) => event.detail?.startsWith(AUTOMATIC_RUN_EVENT));
+    if (!last?.detail?.startsWith(`${AUTOMATIC_WAIT}Workday ${workday.host}:`)) continue;
+    const opened = workdayAccountGateOpenedAt(accounts, workday.host, email, now);
+    if (!opened) continue;
+    const at = Date.parse(opened.at);
+    if (at > now.getTime()) continue;
+    if (opened.kind !== "reset-unconfirmed" && at <= Date.parse(last.createdAt)) continue;
+    if (options.since && at <= Date.parse(options.since)) continue;
+    reopened.push(job.id);
+  }
+  return reopened;
 }
 
 /** "Automatic browser run waiting: iCIMS <host>: …", logged when an iCIMS account step held its host. */

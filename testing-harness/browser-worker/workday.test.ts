@@ -90,6 +90,25 @@ describe("Workday career sites", () => {
     for (const label of ["Forgot Password", "Email Address*", "Reset Password", "Already have an account?Sign In"]) expect(SENT.test(label), label).toBe(false);
   });
 
+  it("reads Workday's password-reset success wordings, never the reset page's heading or button (Track 108)", () => {
+    const { DONE } = WORKDAY_RECOVERY_PATTERNS;
+    for (const text of [
+      "Your password has been reset.",
+      "Your password was successfully changed",
+      "Password reset successful",
+      "Password changed successfully",
+      "Your password has been reset once more."
+    ]) expect(DONE.test(text), text).toBe(true);
+    for (const text of [
+      "Reset Password",
+      "New Password*",
+      "Verify New Password*",
+      "Password Reset",
+      "Forgot Password",
+      "Reset your password for your candidate account"
+    ]) expect(DONE.test(text), text).toBe(false);
+  });
+
   it("reads a not-verified account as the verification step, even when the message mentions the password", () => {
     expect(classifyWorkdayAccountMessage("sign-in", "Your account has not been verified. Verify your email, then sign in with your password.")).toBe("verify-email");
     expect(classifyWorkdayAccountMessage("create", "We sent an email to verify your account. Sign in with your password once it is verified.")).toBe("verify-email");

@@ -13,6 +13,7 @@ import {
   pollVerificationLink,
   putWorkdayAccount,
   readWorkdayAccounts,
+  workdayAccountGateOpenedAt,
   workdayAccountWait,
   WorkdayAccountsFileError,
   type MailMessage,
@@ -157,6 +158,41 @@ describe("the Workday account gate", () => {
     putWorkdayAccount(file, entry({ hold: { kind: "wrong-password", reason: "Workday acme: refused.", at, attempts: 1 } }));
     expect(clearWorkdayAccountHold(file, HOST, new Date("2026-11-28T03:00:00.000Z"))).toBe(true);
     expect(getWorkdayAccount(file, HOST)).toEqual(entry({ account: "refused", hold: null, updatedAt: "2026-11-28T03:00:00.000Z" }));
+  });
+
+  it("opens an unconfirmed reset at once, with or without a mailbox, and a clear keeps the account created (Track 108)", () => {
+    const file = join(scratch(), "workday-accounts.json");
+    const withMailbox = { runtime: { email: "jordan@example.test", file, mailbox: async () => { throw new Error("unused"); } } };
+    putWorkdayAccount(file, entry({ account: "created", resetAt: at, hold: { kind: "reset-unconfirmed", reason: "Workday acme: unconfirmed.", at, attempts: 1 } }));
+    expect(workdayAccountWait(runtime(file), HOST, "jordan@example.test", later(1))).toBeNull();
+    expect(workdayAccountWait(withMailbox, HOST, "jordan@example.test", later(1))).toBeNull();
+    expect(clearWorkdayAccountHold(file, HOST, new Date("2026-11-30T03:00:00.000Z"))).toBe(true);
+    expect(getWorkdayAccount(file, HOST)).toEqual(entry({ account: "created", resetAt: at, hold: null, updatedAt: "2026-11-30T03:00:00.000Z" }));
+  });
+
+  it("reports when a host's gate opened, and null while it holds (Track 108)", () => {
+    const file = join(scratch(), "workday-accounts.json");
+    const email = "jordan@example.test";
+    const withMailbox = { runtime: { email, file, mailbox: async () => { throw new Error("unused"); } } };
+    expect(workdayAccountGateOpenedAt({ disabled: "Workday accounts: off." }, HOST, email)).toBeNull();
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(hour))).toBeNull();
+    putWorkdayAccount(file, entry());
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, "someone@example.test", later(hour))).toBeNull();
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(hour))).toEqual({ at: entry().updatedAt, kind: null });
+    putWorkdayAccount(file, entry({ hold: { kind: "verify-email", reason: "Workday acme: mail not found.", at, attempts: 2 } }));
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(2 * hour - 1))).toBeNull();
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(3 * hour))).toEqual({ at: later(2 * hour).toISOString(), kind: "verify-email" });
+    putWorkdayAccount(file, entry({ hold: { kind: "reset-unconfirmed", reason: "Workday acme: unconfirmed.", at, attempts: 1 } }));
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(1))).toEqual({ at, kind: "reset-unconfirmed" });
+    const waiting = { kind: "wrong-password" as const, reason: "Workday acme: reset waits.", at, attempts: 1 };
+    putWorkdayAccount(file, entry({ account: "refused", resetAt: at, hold: waiting }));
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(24 * hour - 1))).toBeNull();
+    expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(30 * hour))).toEqual({ at: later(24 * hour).toISOString(), kind: "wrong-password" });
+    expect(workdayAccountGateOpenedAt(runtime(file), HOST, email, later(30 * hour))).toBeNull();
+    for (const kind of ["interrupted", "captcha", "locked"] as const) {
+      putWorkdayAccount(file, entry({ hold: { kind, reason: `Workday acme: ${kind}.`, at, attempts: 1 } }));
+      expect(workdayAccountGateOpenedAt(withMailbox, HOST, email, later(100 * hour)), kind).toBeNull();
+    }
   });
 });
 

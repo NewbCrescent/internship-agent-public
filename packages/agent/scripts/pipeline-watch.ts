@@ -8,7 +8,8 @@ import { runWatchTick } from "./pipeline-pass";
 
 /**
  * Rings the GitHub list doorbell and runs a pipeline pass only for lists
- * with a new commit. `--once` checks one time and exits (what the OS timer
+ * with a new commit, or a pass with no discovery when a held Workday
+ * application's account gate reopened since the last pass began. `--once` checks one time and exits (what the OS timer
  * runs); without it the process keeps checking every --interval seconds
  * (default 300). Lines go to stdout and <workspace data>/pipeline-logs/<date>.log.
  *
