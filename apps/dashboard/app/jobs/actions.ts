@@ -67,7 +67,7 @@ export async function prepareApplicationAction(
         message: `Package prepared but needs candidate input: ${describeNeedsInput(verification, missingFacts)}`
       };
     }
-    return { status: "success", message: "Verified package prepared and ready for review." };
+    return { status: "success", message: "Verified package prepared and ready to apply." };
   } catch (error) {
     return { status: "error", message: errorMessage(error) };
   }
@@ -75,7 +75,7 @@ export async function prepareApplicationAction(
 
 /**
  * Milestone 9 bulk intake: paste a batch, dedupe, ingest, cheaply analyze
- * everything, and prepare only the promoted few for the review queue.
+ * everything, and prepare only the promoted few to apply.
  */
 export async function discoverBatchAction(
   _previousState: JobActionState,
@@ -90,7 +90,6 @@ export async function discoverBatchAction(
       limit: 5
     });
     revalidatePath("/jobs");
-    revalidatePath("/review");
     revalidatePath("/");
     const summary = `Batch: ${run.fetched} fetched, ${run.deduped} duplicates, ${jobIds.length} ingested, ${run.analyzed} analyzed, ${promotedJobIds.length} promoted.`;
     const skipped = skippedJobIds.length > 0 ? ` ${skippedJobIds.length} live application${skippedJobIds.length === 1 ? "" : "s"} left untouched.` : "";
@@ -137,7 +136,6 @@ export async function pollDiscoverySourceAction(
     assertUuid(sourceId);
     const report = await fetchCompanySource(sourceId, { database, traceDirectory: dataDir });
     revalidatePath("/jobs");
-    revalidatePath("/review");
     const notes = report.sourceNotes.length > 0 ? ` ${report.sourceNotes.join(" ")}` : "";
     return { status: "success", message: `Source checked: ${report.run.fetched} full postings found, ${report.run.promoted} promoted.${notes}` };
   } catch (error) {
@@ -196,7 +194,7 @@ export async function analyzeFitAiAction(_previous: JobActionState, formData: Fo
     assertUuid(jobId);
     const database = await getActiveDatabase();
     await analyzeSemanticFit(jobId, { database });
-    revalidatePath("/jobs"); revalidatePath("/review"); revalidatePath(`/applications/${jobId}`);
+    revalidatePath("/jobs"); revalidatePath(`/applications/${jobId}`);
     return { status: "success", message: "AI competitiveness assessment saved. Eligibility and application approval are unchanged." };
   } catch (error) {
     return { status: "error", message: error instanceof Error ? error.message : "AI fit unavailable." };

@@ -83,7 +83,7 @@ export const suiteManifest = [
     mutation: "local-temporary",
     timeoutMs: 60_000,
     reportPrefixes: [],
-    description: "Needs-review postings pursued on AI fit (candidate approval 2026-11-24) against a disposable workspace: an eligible needs-review posting with only unverified skill, experience, or degree-wording requirements is prepared with a current AI fit at the auto-submit bar and a target 'apply' (event 'Pursued on AI fit N despite unverified requirements: …'), runs and auto-submits under the unchanged blockers; fit 49, no or stale fit, target skip or review, no target, graduate-level requirements, NOT_QUALIFIED, minFit, discovery skips, label holds, terminal or already-run postings, and the company cap are not pursued or not started. Under a target, an unpaid title or an extracted zero pay is ruled out before preparation and logged once ('Not pursued for your target: Pay: …') while a paid posting is still prepared. Pure pursuit rules run under match-contracts (testing-harness/matching/review-pursuit.test.ts). A needs-review posting whose degree line lists a bachelor's alternative is prepared (Track 109)."
+    description: "Needs-review postings pursued on AI fit (candidate approval 2026-11-24) against a disposable workspace: an eligible needs-review posting with only unverified skill, experience, or degree-wording requirements is prepared with a current AI fit at the auto-submit bar and a target 'apply' (event 'Pursued on AI fit N despite unverified requirements: …'), runs and auto-submits under the unchanged blockers; fit 49, no or stale fit, target skip or review, no target, graduate-level requirements, NOT_QUALIFIED, minFit, discovery skips, label holds, terminal or already-run postings, and the company cap are not pursued or not started. Under a target, an unpaid title or an extracted zero pay is ruled out before preparation and logged once ('Not pursued for your target: Pay: …') while a paid posting is still prepared. Pure pursuit rules run under match-contracts (testing-harness/matching/review-pursuit.test.ts). A needs-review posting whose degree line lists a bachelor's alternative is prepared (Track 109). Track 112: a ready package the start step passes over (an iCIMS host held for the candidate, a company cap after a re-preparation, a pursued posting whose AI fit no longer says apply) gets one note per reason change and no browser; packages prepared on an earlier pass all start with no per-pass limit; explainReadyPackages (pnpm pipeline:ready) is read-only."
   },
   {
     id: "automatic-retry",
@@ -131,7 +131,7 @@ export const suiteManifest = [
     mutation: "local-temporary",
     timeoutMs: 45_000,
     reportPrefixes: [],
-    description: "Watcher tick and pipeline pass against a disposable workspace (injected GitHub and source fetches): the pass runs after the tick's own sources read, tick after tick in one process, and the pipeline lock is released on every path, including an early failure, and the pass's Discord notice is sent once per item after the lock is released, while a failed notice or pass never leaves the lock held. Internal failures and already-approved runs stay out of candidate DMs, while a later manual field correction keeps its original Q number. Pursued-on-fit postings are logged and written to pipeline-status.json. Each checked source writes its discovery trace in the workspace's data directory. Public boards in a pass: at most four fetches in flight, one ingest at a time, a 6-hour per-board interval, failing and missing boards backed off, and the boards summary line. Track 58: a pass past its discovery time budget (fake clock) stores its new postings but leaves their analysis and the unstarted boards for the next pass, logs 'discovery: N boards and M postings left for the next pass (budget).', still runs the application step without analyzing the deferred postings there, and the next pass resumes them oldest first within its own budget; the budget setting's default and bounds. Track 61: every pass saves one blocker-board snapshot and logs one Board line with the held count and top blockers, and a board that cannot be built or saved is one log line that never fails the pass. Track 73: past the time budget a pass still reads up to 20 due boards (logged 'read past the time budget N') and leaves the rest due; a doorbell pass also checks the public boards that are due while a quiet tick checks none; a revision whose analysis the budget left is resumed by the next pass. Track 85: the pass's receipt check (injected) adds a confirmed possible submission to the submitted list and pipeline-status.json, logs the rest as sent, waiting for its receipt, never as errors, and a failing check is one log line. A quiet tick runs a pass without discovery when a held Workday application's account gate reopened since the last pass began (Track 108)."
+    description: "Watcher tick and pipeline pass against a disposable workspace (injected GitHub and source fetches): the pass runs after the tick's own sources read, tick after tick in one process, and the pipeline lock is released on every path, including an early failure, and the pass's Discord notice is sent once per item after the lock is released, while a failed notice or pass never leaves the lock held. Internal failures and already-approved runs stay out of candidate DMs, while a later manual field correction keeps its original Q number. Pursued-on-fit postings are logged and written to pipeline-status.json. Each checked source writes its discovery trace in the workspace's data directory. Public boards in a pass: at most four fetches in flight, one ingest at a time, a 6-hour per-board interval, failing and missing boards backed off, and the boards summary line. Track 58: a pass past its discovery time budget (fake clock) stores its new postings but leaves their analysis and the unstarted boards for the next pass, logs 'discovery: N boards and M postings left for the next pass (budget).', still runs the application step without analyzing the deferred postings there, and the next pass resumes them oldest first within its own budget; the budget setting's default and bounds. Track 61: every pass saves one blocker-board snapshot and logs one Board line with the held count and top blockers, and a board that cannot be built or saved is one log line that never fails the pass. Track 73: past the time budget a pass still reads up to 20 due boards (logged 'read past the time budget N') and leaves the rest due; a doorbell pass also checks the public boards that are due while a quiet tick checks none; a revision whose analysis the budget left is resumed by the next pass. Track 85: the pass's receipt check (injected) adds a confirmed possible submission to the submitted list and pipeline-status.json, logs the rest as sent, waiting for its receipt, never as errors, and a failing check is one log line. A quiet tick runs a pass without discovery when a held Workday application's account gate reopened since the last pass began (Track 108). The pass log lists each newly noted not-started package (Track 112)."
   },
   {
     id: "discord-notify",
@@ -338,6 +338,18 @@ export const suiteManifest = [
     description: "Question memory against a disposable workspace: generic answers saved from held runs (options by normalized text, free text verbatim, supersede and unchanged), never saved for company-named, why/interest, BLOCKED, ambiguous, sensitive, or --once answers (each recorded once with its reason on the timeline, never the answer), reuse on a later run after catalog facts, refusal to reuse on a question naming the posting's company, answered select pauses chosen on continue, the corrected remembered flag, pnpm run:questions numbering identical to the Discord notice's Q<n>, pnpm run:answer saving, continuing under the pipeline lock (refused while a pass holds it) with no voice drafter and no model call, and pnpm profile:answers listing and revoking, and --digest item mapping. Track 79: profile:answers --promote saves a saved score answer as sat_score or act_score with remembered_answer provenance (dry run writes nothing; values never printed; mismatched tags and out-of-range values refused; mixed flags are usage errors)."
   },
   {
+    id: "answer-inbox",
+    features: ["dashboard", "browser", "profile", "remember", "database"],
+    tier: "local",
+    script: "test:agent:answer-inbox:local",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Track 110 against a disposable workspace: the dashboard's answer inbox lists every held run's open questions with pnpm run:questions' Q<n> numbers and hints (one shared function), input kinds (options, yes/no, text, long text), the AI review's suggestion, why each is held, and browser-only steps (uploads, safeguards) apart; a run with only browser steps is counted, not listed; sensitive questions are used once and never shared; a reusable question asked on several applications is marked; applications are ordered by recent and by current AI fit (unknown last); a batch submit answers through answerRunPause under the pipeline lock (waits for a pass, then busy with nothing written; refused in manual checklist mode), used-once answers first, saved answers re-check other held runs (a question they answered reports already answered), wrong options, unknown and non-paused runs are refused, each run says what happens next, and no result carries an answer; the payload schema and the loopback-only systemd user service unit for pnpm dashboard:serve."
+  },
+  {
     id: "question-aliases",
     features: ["browser", "profile", "remember", "database"],
     tier: "local",
@@ -386,6 +398,30 @@ export const suiteManifest = [
     description: "Explicit operational command, never selected by a gate: answers one held run's question (by run id or daily-digest item) in the chosen workspace (default real) under the pipeline lock, saves it to candidate memory or question memory unless --once or a never-save rule applies, and continues the run in the visible browser (opens the application site); on the PC run it under xvfb-run -a."
   },
   {
+    id: "dashboard-serve-cli",
+    features: ["dashboard"],
+    tier: "benchmark",
+    script: "dashboard:serve",
+    requires: ["node", "pnpm", "node-sqlite", "git"],
+    network: "local",
+    mutation: "local-profile-database",
+    timeoutMs: 600_000,
+    reportPrefixes: [],
+    description: "Explicit operational command, never selected by a gate: builds the dashboard into apps/dashboard/.next-serve when git HEAD (or the allowed origins) changed since the last serve build, or with --rebuild, and serves the real profile on 127.0.0.1:3110 only (INTERNSHIP_AGENT_DASHBOARD_PORT changes the port; never 0.0.0.0)."
+  },
+  {
+    id: "dashboard-schedule-cli",
+    features: ["dashboard"],
+    tier: "benchmark",
+    script: "dashboard:schedule",
+    requires: ["node", "pnpm"],
+    network: "none",
+    mutation: "local-os-service",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Explicit operational command, never selected by a gate: installs, removes, or reports the systemd user service com.internship-agent.dashboard.real that runs pnpm dashboard:serve (Restart=on-failure, starts at login; --origin <tailnet host> allows that exact host name to post server actions); Linux only."
+  },
+  {
     id: "run-questions-cli",
     features: ["browser"],
     tier: "benchmark",
@@ -432,6 +468,18 @@ export const suiteManifest = [
     timeoutMs: 60_000,
     reportPrefixes: [],
     description: "Explicit read-only command, never selected by a gate: prints the application funnel (confirmed submissions only) and the ranked blocker board for the chosen workspace (default real), saves a local snapshot for the next run's changes unless --no-save, and records blocker claims with --claim, --release --reason, and --done."
+  },
+  {
+    id: "pipeline-ready-cli",
+    features: ["browser", "jobs"],
+    tier: "benchmark",
+    script: "pipeline:ready",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "none",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Explicit read-only command, never selected by a gate: lists every ready-to-apply package in the chosen workspace (default real) with what the next pass's start step would do with it (would start, or why not) and a count per outcome; opens the database read-only, takes no lock, opens no browser (Track 112)."
   },
   {
     id: "board-import-cli",
@@ -947,7 +995,7 @@ export const suiteManifest = [
     mutation: "local-temporary",
     timeoutMs: 120_000,
     reportPrefixes: ["BROWSER_RUN_REPORT"],
-    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, review feedback, approvals, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh, and Review fit/age controls with pagination and URL history, Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs and Review that persist in the URL, and the Review focus view (application link, focus settings, two-click skip)."
+    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, skip and restore feedback, approvals on the application page, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh from Applications, the Review Queue's redirect to the answer inbox (Track 112), Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs that persist in the URL, and the two-click skip on the application page, and the answer inbox (sidebar order, answers kept across applications, one submit for all)."
   },
   {
     id: "semantic-fit-model-smoke",

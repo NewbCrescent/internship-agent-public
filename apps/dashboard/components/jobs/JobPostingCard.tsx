@@ -1,6 +1,8 @@
 import type { CurrentPackage } from "@internship-agent/agent";
 import type { JobMatchReport, JobPosting, SemanticFitAssessment } from "@internship-agent/domain";
 
+import { statusLabel } from "@/lib/status-label";
+
 import { ApplicationPanel } from "./ApplicationPanel";
 import { ConstraintSummary } from "./ConstraintSummary";
 import { MatchPanel } from "./MatchPanel";
@@ -27,7 +29,7 @@ export function JobPostingCard({ posting, match, semantic, application }: { post
             {posting.locations.length > 0 ? posting.locations.map((location) => location.raw).join(" · ") : "Location not stated"}
           </p>
         </div>
-        <span className="status-badge">{posting.status.toLocaleLowerCase("en-US")}</span>
+        <span className="status-badge">{statusLabel(posting.status)}</span>
       </summary>
 
       <div className="posting-facts">

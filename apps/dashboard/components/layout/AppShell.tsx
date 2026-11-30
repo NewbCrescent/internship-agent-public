@@ -6,10 +6,10 @@ import { getActiveProfile } from "@/lib/active-profile";
 
 const navigation = [
   { href: "/", label: "Overview", active: true },
+  { href: "/answers", label: "Answer inbox", active: true },
   { href: "/profile", label: "Profile & Memory", active: true },
   { href: "/resume", label: "Resume", active: true },
   { href: "/jobs", label: "Jobs", active: true },
-  { href: "/review", label: "Review Queue", active: true },
   { href: "/applications", label: "Applications", active: true },
   { href: "/workday", label: "Workday accounts", active: true },
   { href: "/evidence", label: "Evidence", active: true }

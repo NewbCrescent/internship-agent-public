@@ -3,7 +3,7 @@
 import { useActionState } from "react";
 
 import { initialApplicationActionState } from "@/app/applications/action-state";
-import { recordManualApplicationAction } from "@/app/review/actions";
+import { recordManualApplicationAction } from "@/app/applications/actions";
 
 /** One click and a confirmation: recording a self-submitted application cannot be undone. */
 export function ManualApplyCheck({ jobId, title }: { jobId: string; title: string }) {

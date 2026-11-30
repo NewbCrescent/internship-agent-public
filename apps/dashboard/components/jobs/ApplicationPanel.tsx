@@ -19,7 +19,7 @@ export function ApplicationPanel({ jobId, current }: { jobId: string; current: C
           <h3>
             {current
               ? verification?.blocked === false
-                ? "Verified · ready for review"
+                ? "Verified · ready to apply"
                 : verification
                   ? "Blocked · needs candidate input"
                   : "Prepared · awaiting verification"

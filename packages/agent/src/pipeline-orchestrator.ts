@@ -123,6 +123,28 @@ function stoppedSinceRetry(events: ReadonlyArray<{ detail: string | null }>): bo
 
 /** The prefix every automatic-run outcome event starts with (stop, closed, failure, wait). */
 const AUTOMATIC_RUN_EVENT = "Automatic browser run ";
+/** Logged on a ready package the start step passes over, once per reason change (Track 112). */
+export const NOT_STARTED_PREFIX = "Not started automatically: ";
+
+/**
+ * The reason the job's newest start-relevant event gives (events oldest first): a status change, a target skip, a
+ * company cap, an automatic-run outcome, a retry or verdict reopen, or a not-started note; the "Not started
+ * automatically: " and "Automatic browser run waiting: " prefixes are removed, so a wait the run itself logged and the
+ * same wait noted later read alike. Null when there is none.
+ */
+function latestStartReason(events: ReadonlyArray<{ fromStatus: string | null; toStatus: string; detail: string | null }>): string | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const { fromStatus, toStatus, detail } = events[index]!;
+    const text = detail ?? "";
+    if (text.startsWith(NOT_STARTED_PREFIX)) return text.slice(NOT_STARTED_PREFIX.length);
+    if (text.startsWith(AUTOMATIC_WAIT)) return text.slice(AUTOMATIC_WAIT.length);
+    if (fromStatus !== toStatus || text.startsWith(TARGET_SKIP) || text.startsWith(COMPANY_CAP_PREFIX) || text.startsWith(AUTOMATIC_RUN_EVENT)
+      || text.startsWith(AUTOMATIC_RETRY_PREFIX) || text.startsWith(CANDIDATE_VERDICT_REOPEN_PREFIX)) return text;
+  }
+  return null;
+}
+
+const startReasonOf = (detail: string) => (detail.startsWith(NOT_STARTED_PREFIX) ? detail.slice(NOT_STARTED_PREFIX.length) : detail);
 
 /**
  * Ready Workday jobs a quiet watcher tick should start a pass for (Track 108): status READY_FOR_REVIEW, not skipped or
@@ -234,8 +256,176 @@ export type PipelineReport = {
   held: Array<{ jobId: string; reasons: string[] }>;
   /** Postings the target or a company cap ruled out on this pass (each is reported once). */
   skipped: Array<{ jobId: string; reasons: string[] }>;
+  /** Ready packages the start step passed over whose reason changed this pass (Track 112); each was noted on its timeline. */
+  notStarted?: Array<{ jobId: string; reason: string }>;
   errors: string[];
 };
+
+export type ReadyGate =
+  | { kind: "start"; url: string; withFit: TargetDecision | null; standing: ReturnType<typeof companyStanding>; workday: ReturnType<typeof parseWorkdayUrl>; icimsHost: string | null }
+  /** Not the start step's to explain: not ready, skipped by the candidate, a live run, or an automatic stop since the latest retry (their own events say why). */
+  | { kind: "quiet"; reason: string }
+  | { kind: "target"; decision: TargetDecision }
+  | { kind: "cap"; reason: string }
+  | { kind: "wait"; wait: { siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account"; detail?: string }; note: string }
+  | { kind: "hold"; note: string; error?: string };
+
+export type ReadyGateContext = {
+  candidateId: string;
+  target: TargetTerm | null;
+  fitFloor: number;
+  cap: number;
+  retryStopped: boolean;
+  /** resolveWorkdayAccounts(...) or null without the Workday account opt-in. */
+  workdayAccounts: ReturnType<typeof resolveWorkdayAccounts> | null;
+  /** resolveIcimsAccounts(...) or null without the iCIMS account opt-in. */
+  icimsAccounts: ReturnType<typeof resolveIcimsAccounts> | null;
+  acceptDataConsent: boolean;
+  signAttestations: boolean;
+};
+
+/**
+ * What the start step does with one READY_FOR_REVIEW job (Track 112): start it, or why not. The order of the checks is
+ * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review decision, live run,
+ * automatic stop since the latest retry, AI labels, application link, company cap, Workday sign-in or account wait,
+ * iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
+ */
+export function readyStartGate(database: DatabaseSync, job: { id: string; status: string }, context: ReadyGateContext): ReadyGate {
+  if (job.status !== "READY_FOR_REVIEW") return { kind: "quiet", reason: "not ready to apply" };
+  const skip = getDiscoverySkip(database, job.id);
+  if (skip) return { kind: "quiet", reason: `skipped by you (${skip.reason})` };
+  if (getRequirementLabelHold(database, job.id)) {
+    return { kind: "hold", note: NOT_STARTED_PREFIX + "its requirement labels are held for another AI labelling attempt." };
+  }
+  const current = getCurrentPackage(database, job.id);
+  if (!current?.verification) return { kind: "hold", note: NOT_STARTED_PREFIX + "its package is not verified." };
+  if (current.verification.blocked) return { kind: "hold", note: NOT_STARTED_PREFIX + "verification blocked its package." };
+  const decision = context.target ? postingTargetDecision(database, job.id, context.target) : null;
+  const withFit = decision ? combineTargetDecisions(decision, fitTargetDecision(database, job.id, context.fitFloor)) : null;
+  if (withFit?.outcome === "skip") return { kind: "target", decision: withFit };
+  // A needs-review posting runs only while its AI fit and the target still say apply (candidate approval, 2026-11-24).
+  if (getJobMatch(database, job.id)?.verdict === "NEEDS_REVIEW" && withFit?.outcome !== "apply") {
+    const now = withFit
+      ? (withFit.reasons.length ? `now ${withFit.outcome}: ${withFit.reasons.join(" ")}` : `now ${withFit.outcome}`)
+      : "no target term is set";
+    return { kind: "hold", note: (NOT_STARTED_PREFIX + "a needs-review posting starts only while the target and its current AI fit say apply; " + now).trim() };
+  }
+  // Runs cancelled (for example by a resume refresh) do not block a new
+  // automatic run; any other run, including a failed submit, does.
+  const live = listBrowserRuns(database, job.id).find((run) => run.status !== "cancelled");
+  if (live) return { kind: "quiet", reason: `has a live run (${live.status})` };
+  // One automatic attempt per package; after a stop the candidate takes over (a retry after a fix clears earlier stops).
+  if (!context.retryStopped && stoppedSinceRetry(listApplicationEvents(database, job.id))) {
+    return { kind: "quiet", reason: "an automatic stop needs you (pnpm pipeline:retry retries it after a fix)" };
+  }
+  const posting = getJobPosting(database, job.id);
+  // Automatic runs (and so auto-submit) act only on AI requirement labels.
+  if (posting && posting.requirements.some((requirement) => requirement.extraction !== "MODEL")) {
+    return {
+      kind: "hold",
+      note: NOT_STARTED_PREFIX + "its requirement labels came from rules, not the AI.",
+      error: `Automatic run not started for ${posting.companyName} — ${posting.title}: its requirement labels came from rules, not the AI.`
+    };
+  }
+  const url = posting ? applicationUrlFor(posting.source) : null;
+  if (!url) return { kind: "hold", note: NOT_STARTED_PREFIX + "no application link is stored for it." };
+  const standing = companyStanding(database, job.id, { term: context.target });
+  if (standing && standing.applications >= context.cap) return { kind: "cap", reason: companyCapReason(standing.company, standing.applications) };
+  // Workday applications need the candidate's own sign-in for that site;
+  // until it is connected no window opens for them.
+  const workday = parseWorkdayUrl(url);
+  if (workday && getBrowserSession(database, workdaySiteKey(workday))?.status !== "connected") {
+    if (!context.workdayAccounts) {
+      return {
+        kind: "wait",
+        wait: { siteKey: workdaySiteKey(workday), reason: "workday-sign-in" },
+        note: NOT_STARTED_PREFIX + `Workday ${workday.host}: waiting for you to sign in to this site (the agent has no Workday account settings).`
+      };
+    }
+    // With the account opt-in the agent signs in itself, unless this host is held.
+    const held = workdayAccountWait(context.workdayAccounts, workday.host, getCandidate(database, context.candidateId)?.email);
+    if (held) return { kind: "wait", wait: { siteKey: workdaySiteKey(workday), reason: "workday-account", detail: held }, note: NOT_STARTED_PREFIX + held };
+  }
+  // With the iCIMS account opt-in, a held iCIMS host waits without opening a browser.
+  const icimsHost = icimsHostOf(url) ?? lastIcimsWaitHost(listApplicationEvents(database, job.id));
+  if (icimsHost && context.icimsAccounts) {
+    const held = icimsAccountWait(context.icimsAccounts, icimsHost, getCandidate(database, context.candidateId)?.email, new Date(),
+      context.acceptDataConsent, context.signAttestations);
+    if (held) return { kind: "wait", wait: { siteKey: `icims:${icimsHost}`, reason: "icims-account", detail: held }, note: NOT_STARTED_PREFIX + held };
+  }
+  return { kind: "start", url, withFit, standing, workday, icimsHost };
+}
+
+/** READY_FOR_REVIEW jobs, higher current AI fit first (a stable sort keeps import order on ties; no fit sorts last). */
+function readyInFitOrder(database: DatabaseSync) {
+  // Postings at one company compete for its cap: the higher current AI fit runs first (a stable sort keeps import order on ties).
+  const fitScore = new Map<string, number>();
+  const ready = listJobSummaries(database).filter((job) => job.status === "READY_FOR_REVIEW");
+  for (const job of ready) {
+    const fit = getSemanticFit(database, job.id);
+    fitScore.set(job.id, fit && !fit.stale ? fit.assessment.score : -1);
+  }
+  ready.sort((a, b) => (fitScore.get(b.id) ?? -1) - (fitScore.get(a.id) ?? -1));
+  return ready;
+}
+
+export type ReadyExplanation = {
+  /** Why no browser run starts at all, or null. */
+  off: string | null;
+  entries: Array<{ jobId: string; companyName: string; title: string; kind: ReadyGate["kind"]; reason: string }>;
+};
+
+/**
+ * Read-only (pnpm pipeline:ready, Track 112): every READY_FOR_REVIEW job in the start step's order with what the next
+ * pass's start step would do with it. Writes nothing; the company cap is recounted as runs start, so "would start" is
+ * an upper bound per company.
+ */
+export function explainReadyPackages(
+  database: DatabaseSync,
+  options: { settings: PipelineSettings; dataDir?: string; candidateId?: string; retryStopped?: boolean }
+): ReadyExplanation {
+  const { settings } = options;
+  const off = manualOnly()
+    ? "Manual checklist mode is on, so no browser run starts."
+    : !settings.autoApply ? "Auto-apply is off (INTERNSHIP_AGENT_AUTO_APPLY=1 turns it on), so no browser run starts." : null;
+  const target = settings.target ?? null;
+  const autoSubmit = target ? settings.autoSubmit ?? null : null;
+  const standingSettings = standingConsentSettings();
+  const context: ReadyGateContext = {
+    candidateId: options.candidateId ?? LOCAL_CANDIDATE_ID,
+    target,
+    fitFloor: autoSubmit?.minFit ?? 80,
+    cap: settings.companyCap ?? DEFAULT_COMPANY_CAP,
+    retryStopped: options.retryStopped ?? false,
+    workdayAccounts: settings.workdayAccounts ? resolveWorkdayAccounts(settings.workdayAccounts, options.dataDir) : null,
+    icimsAccounts: settings.icimsAccounts ? resolveIcimsAccounts(settings.icimsAccounts, options.dataDir) : null,
+    acceptDataConsent: standingSettings.acceptDataConsent,
+    signAttestations: standingSettings.signAttestations
+  };
+  const entries: ReadyExplanation["entries"] = [];
+  for (const job of readyInFitOrder(database)) {
+    const gate = readyStartGate(database, job, context);
+    const reason = gate.kind === "start" ? "would start"
+      : gate.kind === "quiet" ? gate.reason
+        : gate.kind === "target" ? TARGET_SKIP + gate.decision.reasons.join(" ")
+          : gate.kind === "cap" ? gate.reason
+            : startReasonOf(gate.note);
+    entries.push({ jobId: job.id, companyName: job.companyName, title: job.title, kind: gate.kind, reason });
+  }
+  return { off, entries };
+}
+
+/** The lines pnpm pipeline:ready prints for an explanation (Track 112). */
+export function readyReportLines(explanation: ReadyExplanation): string[] {
+  const count = (kind: ReadyGate["kind"]) => explanation.entries.filter((entry) => entry.kind === kind).length;
+  return [
+    ...(explanation.off ? [explanation.off] : []),
+    `Ready to apply: ${explanation.entries.length} package(s); ${count("start")} would start on the next pass.`,
+    ...explanation.entries.map((entry) =>
+      `  ${entry.jobId.slice(0, 8)} ${entry.companyName} — ${entry.title}: ${entry.reason.replace(/\s+/g, " ").trim().slice(0, 300)}`),
+    `By outcome: would start ${count("start")}, target ${count("target")}, company cap ${count("cap")}, waiting ${count("wait")}, held ${count("hold")}, other ${count("quiet")}.`
+  ];
+}
 
 /**
  * Advances every eligible posting as far as it may go without the
@@ -272,7 +462,7 @@ export async function advancePipeline(options: {
   const database = options.database ?? getDatabase();
   const candidateId = options.candidateId ?? LOCAL_CANDIDATE_ID;
   const settings = options.settings ?? pipelineSettings();
-  const report: PipelineReport = { analyzed: [], prepared: [], started: [], continued: [], stopped: [], waiting: [], submitted: [], possibleSubmissions: [], held: [], skipped: [], errors: [] };
+  const report: PipelineReport = { analyzed: [], prepared: [], started: [], continued: [], stopped: [], waiting: [], submitted: [], possibleSubmissions: [], held: [], skipped: [], notStarted: [], errors: [] };
   const target = settings.target ?? null;
   const autoSubmit = target ? settings.autoSubmit ?? null : null;
   const fitFloor = autoSubmit?.minFit ?? 80;
@@ -281,19 +471,32 @@ export async function advancePipeline(options: {
     if (!target) return null;
     return postingTargetDecision(database, jobId, target);
   };
-  const ruledOut = (jobId: string, decision: TargetDecision) => {
-    if (listApplicationEvents(database, jobId).some((event) => event.detail?.startsWith(TARGET_SKIP))) return;
+  /** Logged once per posting (true when it logged); a ready package prepared again since is noted again by the start step. */
+  const ruledOut = (jobId: string, decision: TargetDecision): boolean => {
+    if (listApplicationEvents(database, jobId).some((event) => event.detail?.startsWith(TARGET_SKIP))) return false;
     const status = getJobPosting(database, jobId)?.status ?? "QUALIFIED";
     logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: (TARGET_SKIP + decision.reasons.join(" ")).slice(0, 1_000) });
     report.skipped.push({ jobId, reasons: decision.reasons });
+    return true;
   };
   const cap = settings.companyCap ?? DEFAULT_COMPANY_CAP;
-  /** Logged once per posting, like the target skip; the count is recomputed every pass. */
-  const capped = (jobId: string, reason: string) => {
-    if (listApplicationEvents(database, jobId).some((event) => event.detail?.startsWith(COMPANY_CAP_PREFIX))) return;
+  /** Logged once per posting, like the target skip (true when it logged); the count is recomputed every pass. */
+  const capped = (jobId: string, reason: string): boolean => {
+    if (listApplicationEvents(database, jobId).some((event) => event.detail?.startsWith(COMPANY_CAP_PREFIX))) return false;
     const status = getJobPosting(database, jobId)?.status ?? "READY_FOR_REVIEW";
     logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: reason.slice(0, 1_000) });
     report.skipped.push({ jobId, reasons: [reason] });
+    return true;
+  };
+  /** Logs why a ready package is not started, unless its newest start-relevant event already says so (Track 112). */
+  const noteNotStarted = (jobId: string, detail: string, same?: (latest: string) => boolean): boolean => {
+    const text = detail.slice(0, 1_000);
+    const latest = latestStartReason(listApplicationEvents(database, jobId));
+    if (latest !== null && (same ? same(latest) : latest === startReasonOf(text))) return false;
+    const status = getJobPosting(database, jobId)?.status ?? "READY_FOR_REVIEW";
+    logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: text });
+    report.notStarted!.push({ jobId, reason: startReasonOf(text) });
+    return true;
   };
 
   // Postings held for AI requirement labels get another labelling attempt
@@ -427,62 +630,34 @@ export async function advancePipeline(options: {
       }
     }
   }
-  // Postings at one company compete for its cap: the higher current AI fit runs first (a stable sort keeps import order on ties).
-  const fitScore = new Map<string, number>();
-  const ready = listJobSummaries(database).filter((job) => job.status === "READY_FOR_REVIEW");
-  for (const job of ready) {
-    const fit = getSemanticFit(database, job.id);
-    fitScore.set(job.id, fit && !fit.stale ? fit.assessment.score : -1);
-  }
-  ready.sort((a, b) => (fitScore.get(b.id) ?? -1) - (fitScore.get(a.id) ?? -1));
-  for (const job of ready) {
-    if (job.status !== "READY_FOR_REVIEW" || getDiscoverySkip(database, job.id) || getRequirementLabelHold(database, job.id)) continue;
-    const current = getCurrentPackage(database, job.id);
-    if (!current?.verification || current.verification.blocked) continue;
-    const decision = pursued(job.id);
-    const withFit = decision ? combineTargetDecisions(decision, fitTargetDecision(database, job.id, fitFloor)) : null;
-    if (withFit?.outcome === "skip") { ruledOut(job.id, withFit); continue; }
-    // A needs-review posting runs only while its AI fit and the target still say apply (candidate approval, 2026-11-24).
-    if (getJobMatch(database, job.id)?.verdict === "NEEDS_REVIEW" && withFit?.outcome !== "apply") continue;
-    // Runs cancelled (for example by a resume refresh) do not block a new
-    // automatic run; any other run, including a failed submit, does.
-    if (listBrowserRuns(database, job.id).some((run) => run.status !== "cancelled")) continue;
-    // One automatic attempt per package; after a stop the candidate takes over (a retry after a fix clears earlier stops).
-    if (!options.retryStopped && stoppedSinceRetry(listApplicationEvents(database, job.id))) continue;
-    const posting = getJobPosting(database, job.id);
-    // Automatic runs (and so auto-submit) act only on AI requirement labels.
-    if (posting && posting.requirements.some((requirement) => requirement.extraction !== "MODEL")) {
-      report.errors.push(`Automatic run not started for ${posting.companyName} — ${posting.title}: its requirement labels came from rules, not the AI.`);
+  const gateContext: ReadyGateContext = {
+    candidateId, target, fitFloor, cap, retryStopped: options.retryStopped ?? false,
+    workdayAccounts: accounts, icimsAccounts, acceptDataConsent, signAttestations: standingSettings.signAttestations
+  };
+  // Every ready package with no live run, higher current AI fit first (one company's postings compete for its cap); no per-pass limit.
+  for (const job of readyInFitOrder(database)) {
+    const gate = readyStartGate(database, job, gateContext);
+    if (gate.kind === "quiet") continue;
+    if (gate.kind === "target") {
+      const detail = (TARGET_SKIP + gate.decision.reasons.join(" ")).slice(0, 1_000);
+      if (!ruledOut(job.id, gate.decision)) noteNotStarted(job.id, detail);
       continue;
     }
-    const url = posting ? applicationUrlFor(posting.source) : null;
-    if (!url) continue;
-    const standing = companyStanding(database, job.id, { term: target });
-    if (standing && standing.applications >= cap) { capped(job.id, companyCapReason(standing.company, standing.applications)); continue; }
-    // Workday applications need the candidate's own sign-in for that site;
-    // until it is connected no window opens for them.
-    const workday = parseWorkdayUrl(url);
-    if (workday && getBrowserSession(database, workdaySiteKey(workday))?.status !== "connected") {
-      if (!accounts) {
-        report.waiting.push({ jobId: job.id, siteKey: workdaySiteKey(workday), reason: "workday-sign-in" });
-        continue;
-      }
-      // With the account opt-in the agent signs in itself, unless this host is held.
-      const held = workdayAccountWait(accounts, workday.host, getCandidate(database, candidateId)?.email);
-      if (held) {
-        report.waiting.push({ jobId: job.id, siteKey: workdaySiteKey(workday), reason: "workday-account", detail: held });
-        continue;
-      }
+    if (gate.kind === "cap") {
+      if (!capped(job.id, gate.reason)) noteNotStarted(job.id, gate.reason, (latest) => latest.startsWith(COMPANY_CAP_PREFIX));
+      continue;
     }
-    // With the iCIMS account opt-in, a held iCIMS host waits without opening a browser.
-    const icimsHost = icimsHostOf(url) ?? lastIcimsWaitHost(listApplicationEvents(database, job.id));
-    if (icimsHost && icimsAccounts) {
-      const held = icimsAccountWait(icimsAccounts, icimsHost, getCandidate(database, candidateId)?.email, new Date(), acceptDataConsent, standingSettings.signAttestations);
-      if (held) {
-        report.waiting.push({ jobId: job.id, siteKey: `icims:${icimsHost}`, reason: "icims-account", detail: held });
-        continue;
-      }
+    if (gate.kind === "wait") {
+      report.waiting.push({ jobId: job.id, ...gate.wait });
+      noteNotStarted(job.id, gate.note);
+      continue;
     }
+    if (gate.kind === "hold") {
+      if (gate.error) report.errors.push(gate.error);
+      noteNotStarted(job.id, gate.note);
+      continue;
+    }
+    const { url, withFit, standing, workday, icimsHost } = gate;
     try {
       const { run } = await startBrowserRun(job.id, url, {
         database, candidateId, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf,

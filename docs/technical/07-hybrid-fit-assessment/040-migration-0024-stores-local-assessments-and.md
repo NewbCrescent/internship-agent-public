@@ -8,7 +8,7 @@ Changing `INTERNSHIP_AGENT_TARGET_TERM` does not by itself re-score fits.
 Academic/profile/preference/resume/claim/coursework/intent changes and fit-relevant fact changes invalidate context; requirement and snapshot revisions also invalidate caches.
 Changed inputs during a call discard the response.
 Version-1 capability coverage caches are stale and excluded from competitiveness ranking.
-Jobs and Review Queue sort only by current AI scores; unassessed jobs follow assessed jobs.
+Jobs sorts only by current AI scores; unassessed jobs follow assessed jobs.
 Keyword estimates remain secondary detail and the existing deterministic pipeline fallback when no current AI judgment exists.
 Automatic model failures retry after 24 hours or changed inputs; explicit Analyze fit with AI is available.
 A response the citation validator rejects is repaired up to twice from the named defects — every attempt passes the same strict validator — before it counts as a failure.

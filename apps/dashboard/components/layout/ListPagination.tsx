@@ -1,10 +1,8 @@
 import Link from "next/link";
 
-export function ListPagination({ path, page, pageCount, total, pageSize = 50, status, sort, postedWithinDays, country, minHourlyPay, view }: {
+export function ListPagination({ path, page, pageCount, total, pageSize = 50, status, sort, postedWithinDays, country, minHourlyPay }: {
   path: string; page: number; pageCount: number; total: number; pageSize?: number; status?: string; sort?: string; postedWithinDays?: number | null;
   country?: string | null; minHourlyPay?: number | null;
-  /** Only the Review Queue's "all" view needs saying; focus is its default. */
-  view?: string;
 }) {
   const href = (next: number) => {
     const params = new URLSearchParams({ page: String(next) });
@@ -13,7 +11,6 @@ export function ListPagination({ path, page, pageCount, total, pageSize = 50, st
     if (postedWithinDays != null) params.set("days", String(postedWithinDays));
     if (country) params.set("country", country);
     if (minHourlyPay != null) params.set("minPay", String(minHourlyPay));
-    if (view === "all") params.set("view", view);
     return `${path}?${params}`;
   };
   return (

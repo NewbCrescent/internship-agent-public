@@ -215,6 +215,18 @@ describe("pipeline watcher pass", () => {
     expect(status.pursuedOnFit).toEqual([{ job: jobId, jobId, fit: 86, unverified: ["Experience with Elixir"] }]);
   });
 
+  it("logs each newly noted not-started package (Track 112)", async () => {
+    const jobId = randomUUID();
+    const advance = async (): Promise<PipelineReport> => ({
+      analyzed: [], prepared: [], started: [], stopped: [], waiting: [], held: [], skipped: [], submitted: [], errors: [],
+      notStarted: [{ jobId, reason: "Fixture reason." }]
+    });
+    const receipts = async () => ({ pending: 0, mailbox: "none-pending" as const, confirmed: [] });
+    const lines: string[] = [];
+    await runPipelinePass({ profile: "real", sourceIds: [], log: (line) => lines.push(line), advance, receipts });
+    expect(lines).toContain(`  not started ${jobId}: Fixture reason.`);
+  });
+
   it("checks public boards four at a time, at most once per 6 hours, and backs failing boards off", async () => {
     const dataDir = resolveProfileDataDirectory("real");
     const seed = createDatabase(resolveProfileDatabasePath("real"));

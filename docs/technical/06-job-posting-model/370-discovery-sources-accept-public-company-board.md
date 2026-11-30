@@ -21,4 +21,4 @@ GitHub sources are limited to one check per minute.
 The source row is stamped before each fetch attempt, including failed attempts.
 Adding a source does not poll or import it.
 `discovery_feedback` stores explicit skip decisions and optional preference notes.
-Notes never edit `candidate_preferences`, and skipped jobs are excluded from the review queue until restored.
+Notes never edit `candidate_preferences`, and skipped jobs never start automatically and are listed under Skipped postings on Applications until restored.

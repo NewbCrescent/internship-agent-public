@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createDatabase,
+  getCandidate,
   getFitInputVersion,
   getJobMatch,
   getJobPosting,
@@ -36,8 +37,12 @@ import { DEGREE_WORDING_REVIEW_REASON, DOCTORAL_STUDY_REVIEW_REASON, MASTER_STUD
 import {
   advancePipeline,
   evaluateAndPersistMatch,
+  explainReadyPackages,
+  NOT_STARTED_PREFIX,
   postingTargetDecision,
   prepareApplication,
+  putIcimsAccount,
+  readyReportLines,
   UnavailableModelProvider,
   unverifiedRequirements,
   type PageFactory,
@@ -520,6 +525,155 @@ describe("unpaid postings under a target", () => {
     expect(skips(zeroJob)).toEqual(["Not pursued for your target: Pay: the posting states zero pay."]);
     expect(skips(paidJob)).toEqual([]);
     expect(statusOf(database, unpaidJob)).toBe("QUALIFIED");
+    database.close();
+  });
+});
+
+describe("ready packages the start step passes over (Track 112)", () => {
+  const notes = (database: DatabaseSync, jobId: string) => listApplicationEvents(database, jobId)
+    .filter((event) => event.detail?.startsWith(NOT_STARTED_PREFIX)).map((event) => event.detail);
+  const newest = (database: DatabaseSync, jobId: string) => listApplicationEvents(database, jobId).at(-1)?.detail;
+  const capEvents = (database: DatabaseSync, jobId: string) => listApplicationEvents(database, jobId)
+    .filter((event) => event.detail?.startsWith("Company cap: "));
+
+  const HOST = "careers-fixture.icims.com";
+  const EMAIL = "jordan@example.test";
+  const CAPTCHA = `iCIMS ${HOST}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${HOST} yourself.`;
+  const CONSENT = `iCIMS ${HOST}: the account step asks you to accept a statement the agent does not recognize ("I accept"). Finish the step at ${HOST} yourself.`;
+
+  function holdHost(file: string, hold: { kind: "captcha" | "consent-unknown"; reason: string } | null) {
+    const now = new Date().toISOString();
+    putIcimsAccount(file, {
+      host: HOST, email: EMAIL, password: null, account: null,
+      hold: hold ? { ...hold, at: now, attempts: 1 } : null, createdAt: now, updatedAt: now
+    });
+  }
+
+  /** A pursued needs-review posting on a fixture iCIMS host whose account step is held by a CAPTCHA. */
+  function icimsHeldJob(database: DatabaseSync, dataDir: string) {
+    const jobId = needsReviewJob(database, { extra: ELIXIR, sourceUrl: `https://${HOST}/jobs/5388/job` });
+    fit(database, jobId, 86);
+    expect(getCandidate(database, LOCAL_CANDIDATE_ID)?.email).toBe(EMAIL);
+    const file = join(dataDir, "icims-accounts.json");
+    holdHost(file, { kind: "captcha", reason: CAPTCHA });
+    const settings: PipelineSettings = { ...policy, autoApply: true, icimsAccounts: { email: EMAIL, file, mailbox: null } };
+    return { jobId, file, settings };
+  }
+
+  it("notes an iCIMS host held for you once per reason and opens no browser", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, file, settings } = icimsHeldJob(database, dataDir);
+
+    const first = await pass(database, dataDir, settings, neverOpen);
+    expect(first.prepared.map((entry) => entry.jobId)).toEqual([jobId]);
+    expect(first.started).toEqual([]);
+    expect(first.waiting).toEqual([{ jobId, siteKey: `icims:${HOST}`, reason: "icims-account", detail: CAPTCHA }]);
+    expect(first.notStarted).toEqual([{ jobId, reason: CAPTCHA }]);
+    expect(notes(database, jobId)).toEqual([NOT_STARTED_PREFIX + CAPTCHA]);
+    expect(newest(database, jobId)).toBe(NOT_STARTED_PREFIX + CAPTCHA);
+    expect(listBrowserRuns(database, jobId)).toEqual([]);
+
+    const second = await pass(database, dataDir, settings, neverOpen);
+    expect(second.notStarted).toEqual([]);
+    expect(notes(database, jobId)).toHaveLength(1);
+
+    holdHost(file, { kind: "consent-unknown", reason: CONSENT });
+    const third = await pass(database, dataDir, settings, neverOpen);
+    expect(third.notStarted).toEqual([{ jobId, reason: CONSENT }]);
+    expect(notes(database, jobId)).toEqual([NOT_STARTED_PREFIX + CAPTCHA, NOT_STARTED_PREFIX + CONSENT]);
+    database.close();
+  });
+
+  it("notes the company cap again once its package was prepared again", async () => {
+    const database = disposableDatabase();
+    const jobId = needsReviewJob(database, { extra: ELIXIR });
+    fit(database, jobId, 86);
+    for (const index of [1, 2]) automaticApplication(database, { companyName: "Southwind Labs", sourceUrl: `https://example.test/history/${index}` });
+    const settings: PipelineSettings = { ...policy, autoApply: true };
+    const dataDir = disposableDataDir();
+
+    await pass(database, dataDir, settings, neverOpen);
+    expect(capEvents(database, jobId)).toHaveLength(1);
+
+    logApplicationEvent(database, { jobId, fromStatus: "PREPARING", toStatus: "READY_FOR_REVIEW", detail: "Verified package ready to apply." });
+    const second = await pass(database, dataDir, settings, neverOpen);
+    expect(capEvents(database, jobId)).toHaveLength(2);
+    expect(second.notStarted).toEqual([{ jobId, reason: companyCapReason("Southwind Labs", 2) }]);
+    expect(second.skipped).toEqual([]);
+    expect(newest(database, jobId)).toBe(companyCapReason("Southwind Labs", 2));
+
+    const third = await pass(database, dataDir, settings, neverOpen);
+    expect(third.notStarted).toEqual([]);
+    expect(capEvents(database, jobId)).toHaveLength(2);
+    expect(listBrowserRuns(database, jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("notes a pursued posting whose AI fit no longer says apply, once", async () => {
+    const database = disposableDatabase();
+    const jobId = needsReviewJob(database, { extra: ELIXIR });
+    fit(database, jobId, 86);
+    const prepared = await pass(database, disposableDataDir(), policy);
+    expect(prepared.prepared.map((entry) => entry.jobId)).toEqual([jobId]);
+
+    fit(database, jobId, 86, { confidence: "LOW" });
+    const report = await pass(database, disposableDataDir(), { ...policy, autoApply: true }, async () => fakePage());
+    expect(report.started).toEqual([]);
+    const noted = notes(database, jobId);
+    expect(noted).toHaveLength(1);
+    expect(noted[0]).toContain("a needs-review posting starts only while the target and its current AI fit say apply");
+    expect(noted[0]).toContain("Fit: the AI's confidence is low.");
+
+    const again = await pass(database, disposableDataDir(), { ...policy, autoApply: true }, async () => fakePage());
+    expect(again.notStarted).toEqual([]);
+    expect(notes(database, jobId)).toHaveLength(1);
+    expect(listBrowserRuns(database, jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("starts every ready package prepared on an earlier pass, with no per-pass limit", async () => {
+    const database = disposableDatabase();
+    const seededId = seededJob(database);
+    const jobIds = ["Southwind Labs", "Eastgate Works", "Northgate Labs"].map((companyName, index) => {
+      const jobId = postingWith(database, seededId, { extra: ELIXIR, companyName, sourceUrl: `https://example.test/internships/limit-${index}` });
+      expect(getJobMatch(database, jobId)?.verdict).toBe("NEEDS_REVIEW");
+      fit(database, jobId, 86);
+      return jobId;
+    });
+    const prepared = await pass(database, disposableDataDir(), policy);
+    expect(prepared.prepared.map((entry) => entry.jobId).sort()).toEqual([...jobIds].sort());
+    expect(prepared.started).toEqual([]);
+
+    const report = await pass(database, disposableDataDir(), { ...policy, autoApply: true }, async () => fakePage());
+    expect(report.started.map((entry) => entry.jobId).sort()).toEqual([...jobIds].sort());
+    for (const jobId of jobIds) expect(listBrowserRuns(database, jobId)).toHaveLength(1);
+    database.close();
+  });
+
+  it("explains ready packages read-only for pnpm pipeline:ready", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, file, settings } = icimsHeldJob(database, dataDir);
+    await pass(database, dataDir, settings, neverOpen);
+    const eventCount = () => (database.prepare("SELECT COUNT(*) AS count FROM application_events").get() as { count: number }).count;
+    const events = eventCount();
+
+    const held = explainReadyPackages(database, { settings, dataDir });
+    expect(held.off).toBeNull();
+    expect(held.entries.find((entry) => entry.jobId === jobId)).toMatchObject({ kind: "wait", reason: CAPTCHA });
+    const lines = readyReportLines(held);
+    expect(lines.some((line) => line.startsWith(`  ${jobId.slice(0, 8)} Southwind Labs — `) && line.endsWith(CAPTCHA))).toBe(true);
+    expect(lines).toContain("Ready to apply: 1 package(s); 0 would start on the next pass.");
+    expect(lines).toContain("By outcome: would start 0, target 0, company cap 0, waiting 1, held 0, other 0.");
+    expect(eventCount()).toBe(events);
+
+    holdHost(file, null);
+    expect(explainReadyPackages(database, { settings, dataDir }).entries.find((entry) => entry.jobId === jobId))
+      .toMatchObject({ kind: "start", reason: "would start" });
+    expect(explainReadyPackages(database, { settings: { ...settings, autoApply: false }, dataDir }).off)
+      .toBe("Auto-apply is off (INTERNSHIP_AGENT_AUTO_APPLY=1 turns it on), so no browser run starts.");
+    expect(eventCount()).toBe(events);
     database.close();
   });
 });

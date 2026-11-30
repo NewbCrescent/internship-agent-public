@@ -1,0 +1,110 @@
+import { randomUUID } from "node:crypto";
+import { expect, test } from "@playwright/test";
+import { getDatabase, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, setJobStatus } from "@internship-agent/db";
+import type { PauseRecord } from "@internship-agent/domain";
+
+/**
+ * Track 110: the answer inbox lists held applications in the sidebar, keeps
+ * typed answers while switching between them, and submits them all at once.
+ * Fictional postings and held runs in the disposable demo workspace only.
+ */
+
+function pause(label: string, fieldId: string, overrides: Partial<PauseRecord>): PauseRecord {
+  return {
+    fieldId, label, question: `How should "${label}" be answered?`, suggestedKey: null, suggestedScope: null,
+    safeguard: false, sensitive: false, upload: false, status: "open", answer: null, draft: null, ...overrides
+  };
+}
+
+function seedHeldApplication(company: string, unique: string, updatedAt: string, pauses: PauseRecord[]): string {
+  const database = getDatabase();
+  const { jobId } = persistNormalizedPosting(database, {
+    companyName: company, title: "Software Intern", employmentType: "INTERNSHIP", applicationType: "EXTERNAL_ATS",
+    sourceUrl: `https://example.test/jobs/${unique}-${randomUUID().slice(0, 8)}`, externalApplicationUrl: null, companyCareersUrl: null,
+    contentHash: `answer-inbox-${unique}-${randomUUID().slice(0, 8)}`,
+    normalizedText: "Software Intern\nFixture posting for the answer inbox.",
+    locations: [], compensation: null, requirements: [], technologies: [],
+    constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
+  });
+  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture review state.");
+  const packageId = randomUUID();
+  saveApplicationPackage(database, { id: packageId, jobId, createdAt: updatedAt, summary: "Fixture", answers: [], bullets: [], claims: [] });
+  saveBrowserRun(database, {
+    id: randomUUID(), jobId, applicationUrl: "https://example.test/apply/answer-inbox", status: "paused-needs-input", packageId,
+    variantId: null, baseResumeId: null, applicationProfile: "default",
+    atsKind: "greenhouse", atsConfidence: 1, atsConfirmed: true, suggestedAtsKind: null,
+    decisions: pauses.map((entry) => ({
+      fieldId: entry.fieldId, action: "pause" as const, value: null, basis: null, reason: "Needs the candidate.",
+      pause: { question: entry.question, key: null, scope: null, safeguard: false }
+    })),
+    pauses, submittedAnswers: null, confirmationText: null, submissionApprovedAt: null,
+    createdAt: updatedAt, updatedAt
+  });
+  return jobId;
+}
+
+test("the answer inbox keeps answers across applications and submits them all at once", async ({ page }) => {
+  const unique = randomUUID().slice(0, 8);
+  const alpha = `Fixture Inbox Alpha ${unique}`;
+  const beta = `Fixture Inbox Beta ${unique}`;
+  const editorLabel = `Fixture favourite editor ${unique}?`;
+  const shiftLabel = `Fixture preferred shift ${unique}?`;
+  const storyLabel = `Fixture project story ${unique}`;
+  const jobIds = [
+    seedHeldApplication(alpha, unique, "2026-01-02T10:00:00.000Z", [
+      pause(editorLabel, "editor", { fieldKind: "text" }),
+      pause(shiftLabel, "shift", { fieldKind: "radio", options: ["Morning", "Evening"] })
+    ]),
+    seedHeldApplication(beta, unique, new Date().toISOString(), [
+      pause(storyLabel, "story", { fieldKind: "textarea" })
+    ])
+  ];
+  try {
+    await page.goto("/");
+    await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Answer inbox" }).click();
+    await expect(page.getByRole("heading", { name: "Answer inbox", level: 1 })).toBeVisible();
+
+    const sidebar = page.getByRole("complementary", { name: "Applications with questions" });
+    const entries = sidebar.locator(".answer-app");
+    await expect(entries.filter({ hasText: alpha })).toHaveCount(1);
+    await expect(entries.filter({ hasText: beta })).toHaveCount(1);
+    // Recent first: the newer application comes before the older one (other specs may list more).
+    const recentOrder = await entries.allInnerTexts();
+    expect(recentOrder.findIndex((text) => text.includes(beta))).toBeLessThan(recentOrder.findIndex((text) => text.includes(alpha)));
+
+    const aiScore = sidebar.getByRole("button", { name: "AI score", exact: true });
+    await aiScore.click();
+    await expect(aiScore).toHaveAttribute("aria-pressed", "true");
+    await expect(sidebar.getByRole("button", { name: "Recent", exact: true })).toHaveAttribute("aria-pressed", "false");
+
+    await entries.filter({ hasText: alpha }).click();
+    const alphaMain = page.getByRole("region", { name: `Questions for ${alpha} — Software Intern` });
+    await alphaMain.getByRole("textbox", { name: editorLabel }).fill(`QuokkaEdit ${unique}`);
+    await expect(entries.filter({ hasText: alpha })).toContainText("1 typed");
+
+    await entries.filter({ hasText: beta }).click();
+    const betaMain = page.getByRole("region", { name: `Questions for ${beta} — Software Intern` });
+    await betaMain.getByRole("textbox", { name: storyLabel }).fill(`I built the ZebraLantern tracker ${unique}.`);
+
+    await entries.filter({ hasText: alpha }).click();
+    await expect(alphaMain.getByRole("textbox", { name: editorLabel })).toHaveValue(`QuokkaEdit ${unique}`);
+    await expect(page.getByText("2 answer(s) typed across 2 application(s)")).toBeVisible();
+
+    await page.getByRole("button", { name: "Submit all answers" }).click();
+    const summary = page.getByRole("status", { name: "Submit summary" });
+    await expect(summary).toBeVisible({ timeout: 30_000 });
+    await expect(summary).toContainText(alpha);
+    await expect(summary).toContainText(beta);
+    await expect(summary).toContainText(/Saved for reuse|Used for this application only/);
+    await expect(summary).not.toContainText("QuokkaEdit");
+    await expect(summary).not.toContainText("ZebraLantern");
+
+    // The refreshed sidebar: the fully answered application is gone, the other keeps its unanswered radio question.
+    await expect(entries.filter({ hasText: beta })).toHaveCount(0);
+    await expect(entries.filter({ hasText: alpha })).toContainText("1 question");
+    await expect(page.getByText("0 answer(s) typed across 0 application(s)")).toBeVisible();
+  } finally {
+    const database = getDatabase();
+    for (const jobId of jobIds) database.prepare("DELETE FROM jobs WHERE id = ?").run(jobId);
+  }
+});

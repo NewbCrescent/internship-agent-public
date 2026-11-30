@@ -6,7 +6,7 @@ export type CountryOption = { code: string; name: string; count: number };
 export type PostingFilterChange = { country?: string | null; minHourlyPay?: number | null };
 
 /**
- * Country and minimum-pay controls shared by the Jobs and Review toolbars.
+ * Country and minimum-pay controls used by the Jobs toolbar.
  * Country names arrive from the server so the label never differs between
  * the server render and the browser.
  */

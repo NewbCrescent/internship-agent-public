@@ -5,6 +5,7 @@ import { getDashboardJobsPage } from "@internship-agent/jobs";
 
 import { AutoRefresh } from "@/components/overview/AutoRefresh";
 import { getActiveDatabase } from "@/lib/active-profile";
+import { statusLabel } from "@/lib/status-label";
 
 export const dynamic = "force-dynamic";
 
@@ -14,7 +15,6 @@ export default async function OverviewPage() {
   const counts = getPipelineCounts(database);
   const count = (status: string) => counts[status] ?? 0;
   const active = count("DISCOVERED") + count("ANALYZING") + count("QUALIFIED") + count("PREPARING");
-  const waiting = count("READY_FOR_REVIEW") + count("NEEDS_INPUT");
   const submitted = count("SUBMITTED") + count("APPLYING") + count("APPROVED");
   const events = listRecentEvents(8, database);
 
@@ -30,14 +30,15 @@ export default async function OverviewPage() {
       <AutoRefresh />
       <section className="metric-grid" aria-label="Pipeline summary">
         <article className="metric-card"><span>In pipeline</span><strong>{active}</strong><small>discovered → preparing</small></article>
-        <article className="metric-card"><span>Waiting on you</span><strong>{waiting}</strong><small>review or input</small></article>
+        <article className="metric-card"><span>Ready to apply</span><strong>{count("READY_FOR_REVIEW")}</strong><small>prepared; passes start them</small></article>
+        <article className="metric-card"><span>Needs your input</span><strong>{count("NEEDS_INPUT")}</strong><small>see the Answer inbox</small></article>
         <article className="metric-card"><span>Approved & submitted</span><strong>{submitted}</strong></article>
       </section>
 
       <section className="panel" aria-label="Recent agent activity">
         <div className="section-heading">
           <div><h2>Recent activity</h2></div>
-          <Link className="pill" href="/review">Open Review Queue</Link>
+          <Link className="pill" href="/answers">Open Answer inbox</Link>
         </div>
         {events.length === 0 ? (
           <p className="form-help">No activity yet. Analyze a posting in <Link href="/jobs">Jobs</Link> to start.</p>
@@ -46,7 +47,7 @@ export default async function OverviewPage() {
             {events.map((event) => (
               <li key={event.id}>
                 <strong>{event.companyName} — {event.title}</strong>
-                <span>{event.fromStatus?.toLocaleLowerCase("en-US") ?? "—"} → {event.toStatus.toLocaleLowerCase("en-US")} · {new Date(event.createdAt).toLocaleString("en-US")}</span>
+                <span>{event.fromStatus ? statusLabel(event.fromStatus) : "—"} → {statusLabel(event.toStatus)} · {new Date(event.createdAt).toLocaleString("en-US")}</span>
               </li>
             ))}
           </ol>
@@ -71,7 +72,7 @@ export default async function OverviewPage() {
                   <strong>{job.title}</strong>
                   <span>{job.companyName} · {job.primaryLocation} · {job.hardRequirementCount} hard requirements</span>
                 </div>
-                <span className="status-badge">{job.status.toLocaleLowerCase("en-US")}</span>
+                <span className="status-badge">{statusLabel(job.status)}</span>
               </article>
             ))}
           </div>

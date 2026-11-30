@@ -3,13 +3,13 @@
 import { useActionState } from "react";
 
 import { initialApplicationActionState } from "@/app/applications/action-state";
-import { skipReviewJobAction } from "@/app/review/actions";
+import { skipApplicationAction } from "@/app/applications/actions";
 
 const REASONS: Array<[string, string]> = [["role", "Role"], ["location", "Location"], ["pay", "Pay"], ["company", "Company"], ["closed", "Closed"]];
 
 /** Two clicks, no typing: open the menu, pick why. */
 export function QuickSkip({ jobId }: { jobId: string }) {
-  const [state, action, pending] = useActionState(skipReviewJobAction, initialApplicationActionState);
+  const [state, action, pending] = useActionState(skipApplicationAction, initialApplicationActionState);
   return (
     <details className="quick-skip">
       <summary>Not for me</summary>

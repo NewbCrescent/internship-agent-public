@@ -11,6 +11,6 @@ The Playwright adapter installs a no-op `__name` in each page (now and on every 
 `pnpm pipeline:run` holds `<workspace data>/pipeline.lock` (`{ pid, startedAt }`, created atomically) for its whole run and releases it on exit, Ctrl-C, or SIGTERM.
 While a live process holds it, a second pipeline run refuses to start, the Jobs page disables every Check board button with a note, and the board-check action refuses on its own (covering stale pages); adding a board stays available.
 A lock whose process has exited is stale and ignored.
-The review queue also lists APPLYING jobs whose latest run awaits approval or input.
+Held runs (APPLYING jobs whose latest run awaits approval or input) appear under Applications → Applying, and their open questions in the Answer inbox.
 Before preparing, `advancePipeline` analyzes any DISCOVERED posting that has no match report, so postings stranded by an interrupted discovery run are not skipped forever by known-link filtering.
 `pnpm pipeline:run` and the watcher's passes turn that off and resume those postings in discovery instead, oldest first within the discovery time budget (see **Discovery time budget**); a `--skip-discovery` pass leaves them for the next pass that checks sources.

@@ -131,7 +131,7 @@ export function prepareApplication(
       detail: `Verification blocked the package: ${reasons.join(" ")}`
     });
   } else {
-    setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Verified package ready for candidate review.");
+    setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Verified package ready to apply.");
   }
   const current = getCurrentPackage(database, jobId);
   if (!current) throw new Error("The package was not persisted.");
@@ -211,7 +211,7 @@ export function approveApplication(
   const posting = getJobPosting(database, jobId);
   if (!posting) throw new Error("The posting is unknown.");
   if (posting.status !== "READY_FOR_REVIEW") {
-    throw new Error(`Only packages ready for review can be approved; this one is ${posting.status.toLocaleLowerCase("en-US").replace("_", " ")}.`);
+    throw new Error(`Only packages ready to apply can be approved; this one is ${posting.status.toLocaleLowerCase("en-US").replace("_", " ")}.`);
   }
   setJobStatus(database, jobId, null, "APPROVED", "Candidate approved the verified package.");
 }
@@ -252,7 +252,7 @@ export function recordManualApplication(
   const posting = getJobPosting(database, jobId);
   if (!posting) throw new Error("The posting is unknown.");
   if (!MANUAL_APPLY_STATUSES.has(posting.status)) {
-    throw new Error(`Only applications waiting in the review queue can be checked off; this one is ${posting.status.toLocaleLowerCase("en-US").replace("_", " ")}.`);
+    throw new Error(`Only applications waiting to be applied to can be checked off; this one is ${posting.status.toLocaleLowerCase("en-US").replace("_", " ")}.`);
   }
   if (listBrowserRuns(database, jobId).some((run) => !TERMINAL_RUN_STATUSES.has(run.status))) {
     throw new Error("A browser run is still in progress for this application; cancel it before checking off a manual application.");

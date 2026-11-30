@@ -17,11 +17,14 @@ import { manualOnly } from "@internship-agent/domain";
 import { getPosting } from "@internship-agent/jobs";
 
 import { BrowserRunPanel } from "@/components/applications/BrowserRunPanel";
-import { refreshResumeAction } from "@/app/review/actions";
+import { refreshResumeAction } from "@/app/applications/actions";
+import { ManualApplyCheck } from "@/components/applications/ManualApplyCheck";
 import { OutcomeActions } from "@/components/applications/OutcomeActions";
+import { QuickSkip } from "@/components/applications/QuickSkip";
 import { ReviewActions } from "@/components/applications/ReviewActions";
 import { VerificationChecks } from "@/components/applications/VerificationChecks";
 import { getActiveDatabase } from "@/lib/active-profile";
+import { statusLabel } from "@/lib/status-label";
 
 export const dynamic = "force-dynamic";
 
@@ -49,7 +52,7 @@ export default async function ApplicationDetailPage({ params }: { params: Promis
           <p className="eyebrow">{posting.companyName}</p>
           <h1>{posting.title}</h1>
           <p>
-            <span className="status-badge">{posting.status.toLocaleLowerCase("en-US")}</span>
+            <span className="status-badge">{statusLabel(posting.status)}</span>
             {match ? <> · fit {match.fitScore}/100 · {match.verdict.toLocaleLowerCase("en-US").replace("_", " ")}</> : null}
           </p>
           {resumeChanged ? (
@@ -134,7 +137,7 @@ export default async function ApplicationDetailPage({ params }: { params: Promis
           <ol className="event-timeline">
             {events.map((event) => (
               <li key={event.id}>
-                <strong>{event.fromStatus?.toLocaleLowerCase("en-US") ?? "—"} → {event.toStatus.toLocaleLowerCase("en-US")}</strong>
+                <strong>{event.fromStatus ? statusLabel(event.fromStatus) : "—"} → {statusLabel(event.toStatus)}</strong>
                 <span>{new Date(event.createdAt).toLocaleString("en-US")}</span>
                 {event.detail ? <p>{event.detail}</p> : null}
               </li>
@@ -155,6 +158,16 @@ export default async function ApplicationDetailPage({ params }: { params: Promis
       ) : null}
 
       <BrowserRunPanel jobId={posting.id} status={posting.status} defaultUrl={applicationUrl} runs={runs} canStart={canStartBrowserRun(posting.id, database)} manualOnly={manualOnly()} />
+
+      {posting.status === "READY_FOR_REVIEW" || posting.status === "NEEDS_INPUT" ? (
+        <section className="panel" aria-label="Skip this application">
+          <div className="entry-actions">
+            {manualOnly() && !runs.some((run) => !["submitted", "failed", "cancelled"].includes(run.status))
+              ? <ManualApplyCheck jobId={posting.id} title={posting.title} /> : null}
+            <QuickSkip jobId={posting.id} />
+          </div>
+        </section>
+      ) : null}
 
       <ReviewActions jobId={posting.id} status={posting.status} canApprove={posting.status === "READY_FOR_REVIEW"} manualOnly={manualOnly()} />
       {posting.status === "SUBMITTED" || posting.status === "INTERVIEW" ? (

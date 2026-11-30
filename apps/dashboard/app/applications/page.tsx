@@ -1,15 +1,20 @@
 import Link from "next/link";
 
-import { getOutcomeRecommendations, getOutcomeStats } from "@internship-agent/agent";
+import { getDiscoverySkipsWithTitles, getOutcomeRecommendations, getOutcomeStats } from "@internship-agent/agent";
+import { manualOnly } from "@internship-agent/domain";
 import { getDashboardJobsPage } from "@internship-agent/jobs";
+import { ResumeRefreshAll } from "@/components/applications/ResumeRefreshAll";
+import { SkippedPostings } from "@/components/applications/SkippedPostings";
 import { ListPagination } from "@/components/layout/ListPagination";
 import { getActiveDatabase } from "@/lib/active-profile";
+import { statusLabel } from "@/lib/status-label";
 
 export const dynamic = "force-dynamic";
 
 const FILTERS: Array<{ value: string; label: string }> = [
   { value: "", label: "All" },
-  { value: "READY_FOR_REVIEW", label: "Ready" },
+  { value: "READY_FOR_REVIEW", label: "Ready to apply" },
+  { value: "APPLYING", label: "Applying" },
   { value: "NEEDS_INPUT", label: "Needs input" },
   { value: "APPROVED", label: "Approved" },
   { value: "QUALIFIED", label: "Qualified" },
@@ -41,6 +46,8 @@ export default async function ApplicationsPage({
       <header className="page-header compact-header">
         <div>
           <h1>Applications</h1>
+          <p>Prepared applications start on their own; questions only you can answer wait in the <Link href="/answers">Answer inbox</Link>.</p>
+          {manualOnly() ? <p className="form-message">Manual checklist mode is on: open a Ready to apply application and check it off once you have applied.</p> : null}
         </div>
       </header>
 
@@ -97,6 +104,8 @@ export default async function ApplicationsPage({
         ))}
       </nav>
 
+      <ResumeRefreshAll />
+
       <ListPagination path="/applications" {...result} />
 
       {visible.length === 0 ? (
@@ -112,12 +121,14 @@ export default async function ApplicationsPage({
                 <strong>{job.title}</strong>
                 <span>{job.companyName} · {job.primaryLocation} · created {new Date(job.createdAt).toLocaleDateString("en-US")}</span>
               </div>
-              <span className="status-badge">{job.status.toLocaleLowerCase("en-US")}</span>
+              <span className="status-badge">{statusLabel(job.status)}</span>
               <Link className="pill" href={`/applications/${job.id}`}>Open detail</Link>
             </article>
           ))}
         </section>
       )}
+
+      <SkippedPostings skipped={getDiscoverySkipsWithTitles(database)} />
     </div>
   );
 }

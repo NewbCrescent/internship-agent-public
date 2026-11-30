@@ -248,7 +248,7 @@ export function saveDiscoverySkips(
     for (const jobId of new Set(input.jobIds)) {
       const row = database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string } | undefined;
       if (row?.status !== "READY_FOR_REVIEW" && row?.status !== "NEEDS_INPUT") {
-        throw new Error("Only postings in the review queue can be skipped.");
+        throw new Error("Only postings ready to apply or waiting for your input can be skipped.");
       }
       saveDiscoverySkip(database, { jobId, reason: input.reason, preferenceNote: input.preferenceNote });
     }

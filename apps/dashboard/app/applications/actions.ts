@@ -9,14 +9,19 @@ import {
   cancelBrowserRun,
   confirmRunAts,
   continueBrowserRun,
+  getReviewQueueWithResumeState,
+  recordManualApplication,
   recordOutcome,
+  refreshApplications,
+  restoreDiscoveredJob,
+  skipDiscoveredJobs,
   startBrowserRun,
   submitBrowserRun,
   withdrawApplication,
   type RecordableOutcome
 } from "@internship-agent/agent";
 import type { AtsKind } from "@internship-agent/domain";
-import { atsKindSchema, manualOnly, outcomeStageSchema } from "@internship-agent/domain";
+import { atsKindSchema, manualOnly, outcomeStageSchema, QUICK_SKIP_REASONS, quickSkipSchema } from "@internship-agent/domain";
 
 function manualRefusal(): ApplicationActionState {
   return { status: "error", message: "AI submission is hidden while manual mode is on." };
@@ -36,7 +41,6 @@ export async function approveApplicationAction(
     assertUuid(jobId);
     approveApplication(jobId, { database });
     revalidatePath("/applications");
-    revalidatePath("/review");
     revalidatePath("/jobs");
     revalidatePath("/");
     return { status: "success", message: "Package approved. Submission itself still needs a separate explicit approval." };
@@ -55,7 +59,6 @@ export async function withdrawApplicationAction(
     assertUuid(jobId);
     withdrawApplication(jobId, { database });
     revalidatePath("/applications");
-    revalidatePath("/review");
     revalidatePath("/jobs");
     revalidatePath("/");
     return { status: "success", message: "Application withdrawn." };
@@ -227,6 +230,91 @@ export async function cancelRunAction(
     cancelBrowserRun(runId, database);
     revalidatePath("/applications");
     return { status: "success", message: "Run cancelled." };
+  } catch (error) {
+    return { status: "error", message: errorMessage(error) };
+  }
+}
+
+/**
+ * Manual checklist mode (INTERNSHIP_AGENT_MANUAL_ONLY=1): the candidate applied by hand and checks the application off
+ * on its detail page. Recorded as a terminal candidate-applied submission with no undo.
+ */
+export async function recordManualApplicationAction(
+  _previous: ApplicationActionState,
+  formData: FormData
+): Promise<ApplicationActionState> {
+  try {
+    const database = await getActiveDatabase();
+    const jobId = formData.get("jobId");
+    if (typeof jobId !== "string") throw new Error("Choose an application to check off.");
+    recordManualApplication(jobId, { database });
+    revalidatePath("/applications");
+    revalidatePath(`/applications/${jobId}`);
+    revalidatePath("/jobs");
+    revalidatePath("/");
+    return { status: "success", message: "Checked off as applied. Like a real submission, this cannot be undone." };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : "Could not record the manual application." };
+  }
+}
+
+/** The application page's two-click skip: the chosen reason is recorded without typing. */
+export async function skipApplicationAction(
+  _previous: ApplicationActionState,
+  formData: FormData
+): Promise<ApplicationActionState> {
+  const parsed = quickSkipSchema.safeParse({ jobId: formData.get("jobId"), reason: formData.get("reason") });
+  if (!parsed.success) return { status: "error", message: "Choose a reason to skip this posting." };
+  try {
+    const database = await getActiveDatabase();
+    skipDiscoveredJobs({ jobIds: [parsed.data.jobId], reason: QUICK_SKIP_REASONS[parsed.data.reason], preferenceNote: null }, database);
+    revalidatePath("/applications");
+    revalidatePath(`/applications/${parsed.data.jobId}`);
+    revalidatePath("/jobs");
+    return { status: "success", message: "Skipped." };
+  } catch (error) {
+    return { status: "error", message: error instanceof Error ? error.message : "Could not skip the posting." };
+  }
+}
+
+/** Restores a skipped posting from the Skipped postings panel on Applications. */
+export async function restoreSkippedApplicationAction(formData: FormData): Promise<void> {
+  const database = await getActiveDatabase();
+  const jobId = formData.get("jobId");
+  if (typeof jobId !== "string") throw new Error("Choose a posting to restore.");
+  restoreDiscoveredJob(jobId, database);
+  revalidatePath("/applications");
+  revalidatePath(`/applications/${jobId}`);
+  revalidatePath("/jobs");
+}
+
+/**
+ * Rebuilds the given applications' packages from the current resume; runs
+ * filled but never submitted are cancelled so the pipeline refills them.
+ */
+export async function refreshResumeAction(formData: FormData): Promise<void> {
+  const database = await getActiveDatabase();
+  const jobIds = formData.getAll("jobIds").filter((value): value is string => typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value));
+  if (jobIds.length === 0) throw new Error("Choose an application to refresh.");
+  refreshApplications(jobIds, { database });
+  revalidatePath("/applications");
+  for (const jobId of jobIds) revalidatePath(`/applications/${jobId}`);
+}
+
+/** Refresh all on Applications: every prepared application whose resume changed since it was prepared. */
+export async function refreshAllResumesAction(
+  _previous: ApplicationActionState,
+  _formData: FormData
+): Promise<ApplicationActionState> {
+  try {
+    const database = await getActiveDatabase();
+    const jobIds = getReviewQueueWithResumeState(database).filter((entry) => entry.resumeChanged).map((entry) => entry.jobId);
+    const report = refreshApplications(jobIds, { database });
+    revalidatePath("/applications");
+    for (const entry of report.refreshed) revalidatePath(`/applications/${entry.jobId}`);
+    const count = report.refreshed.length;
+    const failed = report.errors.length ? `; ${report.errors.length} could not be refreshed` : "";
+    return { status: "success", message: `Refreshed ${count} application${count === 1 ? "" : "s"}${failed}.` };
   } catch (error) {
     return { status: "error", message: errorMessage(error) };
   }

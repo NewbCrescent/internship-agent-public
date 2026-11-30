@@ -24,7 +24,6 @@ import {
   factDefinitions,
   formatFactValue,
   manualOnly,
-  notSavedReasonText,
   PROMOTABLE_FACT_KEYS,
   promotableFactValue,
   scopeKey,
@@ -38,16 +37,15 @@ import {
 } from "@internship-agent/domain";
 import { ZodError } from "zod";
 
+import { openPauseRoute } from "./answer-inbox";
 import { classifyOpenPauses } from "./application-holds";
 import { targetTerm } from "./application-target";
-import { ATTACHED_RESUME_FIELD, answerRunPause, continueBrowserRun, pauseContext, recheckPausedRuns, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
+import { answerRunPause, continueBrowserRun, recheckPausedRuns, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
 import { continuedRunNote } from "./continued-auto-submit";
 import { readDigestState } from "./daily-digest";
 import { redactNoticeText } from "./pass-notice";
 import { acquirePipelineLock } from "./pipeline-lock";
 import { SAVED_MATCH_KINDS, type SavedMatchKind } from "./pause-recheck";
-import { planPauseMemory } from "./question-answers";
-import { postingQuestionContext } from "./saved-answers";
 
 /**
  * `pnpm run:questions`, `pnpm run:answer`, and `pnpm profile:answers`: answer
@@ -230,21 +228,7 @@ export async function runQuestionsCommand(argv: string[], deps: Partial<RunComma
         const more = pause.options.length - 25;
         options = `: ${shown}${more > 0 ? ` (+${more} more)` : ""}`;
       }
-      let hint: string;
-      if (pause.fieldId === ATTACHED_RESUME_FIELD) hint = "answer yes to keep it";
-      else if (pause.fieldId === "site-security-code") hint = "no candidate answer requested";
-      else if (routing === "correction") hint = "cannot be answered here; fix the field in the browser";
-      else if (pause.safeguard) hint = "cannot be answered here; solve it in the browser";
-      else if (pause.upload) hint = "cannot be answered here; attach it in the browser";
-      else {
-        const plan = await planPauseMemory(pause, {
-          companyName: posting?.companyName ?? null,
-          context: { ...postingQuestionContext(posting), ...(pauseContext(pause.suggestedScope) ?? {}) }
-        });
-        if (plan.path === "fact") hint = `would be saved as ${factDefinitions[plan.key].label.toLocaleLowerCase("en-US")}`;
-        else if (plan.path === "question") hint = "would be saved for reuse";
-        else hint = `this run only (${notSavedReasonText(plan.reason)})`;
-      }
+      const hint = (await openPauseRoute(pause, routing, posting)).hint;
       io.log(`${questionLine(pause, index + 1, routing === "correction")} — ${kind}${options} — ${hint}`);
       if (pause.draft?.source === "pause_review" && pause.draft.text.trim()) {
         io.log(`   AI suggestion, not sent: "${clip(redactNoticeText(pause.draft.text.replace(/\s+/g, " ").trim()), 300)}"`);

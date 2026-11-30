@@ -18,7 +18,7 @@ test("a selected GitHub list can be saved as a source without polling it", async
   await expect(saved.getByText(/last attempted/)).toHaveCount(0);
 });
 
-test("batch skip, restore, and employer update work in the dashboard", async ({ page }) => {
+test("skip, restore, and employer update work in the dashboard", async ({ page }) => {
   const database = getDatabase();
   const unique = randomUUID();
   const title = `Browser Flow Intern ${unique.slice(0, 8)}`;
@@ -40,18 +40,17 @@ test("batch skip, restore, and employer update work in the dashboard", async ({ 
   });
   setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture review state.");
 
-  await page.goto("/review?view=all");
-  const queue = page.getByRole("region", { name: `Review ${title}` });
-  await expect(queue).toBeVisible();
-  const batch = page.getByRole("form", { name: "Batch review feedback" });
-  await batch.getByLabel(new RegExp(title)).check();
-  await batch.getByLabel("Reason").fill("Fixture skip reason");
-  await batch.getByRole("button", { name: "Skip selected" }).click();
-  await expect(queue).toHaveCount(0);
+  // Track 112: the two-click skip is on the application page; skipped postings and Restore are on Applications.
+  await page.goto(`/applications/${jobId}`);
+  const skip = page.getByRole("region", { name: "Skip this application" });
+  await skip.getByText("Not for me").click();
+  await skip.getByRole("button", { name: "Closed" }).click();
+  await expect(skip.getByText("Skipped.")).toBeVisible();
+  await page.goto("/applications");
   const skipped = page.getByRole("region", { name: "Skipped postings" });
-  await expect(skipped.getByText(title)).toBeVisible();
-  await skipped.getByRole("button", { name: "Restore to queue" }).click();
-  await expect(queue).toBeVisible();
+  await expect(skipped).toContainText(`${title} · Posting closed`);
+  await skipped.getByRole("listitem").filter({ hasText: title }).getByRole("button", { name: "Restore" }).click();
+  await expect(page.getByRole("region", { name: "Skipped postings" }).getByText(title)).toHaveCount(0);
 
   setJobStatus(database, jobId, null, "SUBMITTED", "Fixture submission.");
   await page.goto(`/applications/${jobId}`);
