@@ -142,6 +142,20 @@ describe("the iCIMS hold gate", () => {
     }
   });
 
+  it("lets a CAPTCHAs-tab session past a CAPTCHA hold only (captchaHoldPasses, Track 114), and keeps every other hold and the email check", () => {
+    const file = accountsFile();
+    putIcimsAccount(file, entry({ kind: "captcha", reason: "held: captcha", at: now.toISOString(), attempts: 3 }));
+    expect(icimsAccountWait(resolved(file), HOST, EMAIL, now)).toBe("held: captcha");
+    expect(icimsAccountWait(resolved(file), HOST, EMAIL, now, false, false, { captchaHoldPasses: true })).toBeNull();
+    expect(icimsAccountWait(resolved(file), HOST, "someone@example.test", now, false, false, { captchaHoldPasses: true })).toMatch(/does not match the account email/);
+    putIcimsAccount(file, entry({ kind: "verify-email", reason: "verify", at: now.toISOString(), attempts: 1 }));
+    expect(icimsAccountWait(resolved(file), HOST, EMAIL, now, false, false, { captchaHoldPasses: true })).toBe("verify");
+    for (const kind of ["consent-setting", "exists-no-password", "wrong-password", "unexpected"] as const) {
+      putIcimsAccount(file, entry({ kind, reason: `held: ${kind}`, at: now.toISOString(), attempts: 1 }));
+      expect(icimsAccountWait(resolved(file), HOST, EMAIL, now, false, false, { captchaHoldPasses: true })).toBe(`held: ${kind}`);
+    }
+  });
+
   it("releases an attestation-setting hold only once the attestation setting is on", () => {
     const file = accountsFile();
     putIcimsAccount(file, entry({ kind: "attestation-setting", reason: "needs the attestation setting", at: now.toISOString(), attempts: 1 }));

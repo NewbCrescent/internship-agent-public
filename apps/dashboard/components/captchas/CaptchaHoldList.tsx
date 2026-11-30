@@ -7,6 +7,7 @@ const KIND_LABELS: Record<CaptchaHoldKind, string> = {
   "after-submit": "After the submit click",
   "on-form": "On the form",
   page: "Instead of the page",
+  step: "On a step before the form",
   account: "Account step"
 };
 

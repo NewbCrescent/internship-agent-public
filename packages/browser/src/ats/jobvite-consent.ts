@@ -1,5 +1,6 @@
 import type { Page } from "playwright-core";
 
+import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
 import { findVisibleChallengeIn } from "../challenge";
 import { ensureNameShim } from "../handshake-executor";
 
@@ -115,11 +116,12 @@ async function bodyText(page: Page): Promise<string> {
 export async function passJobviteConsent(
   page: Page,
   choose: (options: string[]) => string | null,
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; reads?: CandidateReads } = {}
 ): Promise<JobviteConsentOutcome> {
   await ensureNameShim(page);
   const challenge = await page.evaluate(findVisibleChallengeIn).catch(() => null);
-  if (challenge) return { result: "captcha" };
+  // Track 114: inside a dashboard CAPTCHA session a solved widget counts as gone.
+  if (await stillUnsolved(page, challenge, options.reads ?? createCandidateReads())) return { result: "captcha" };
   const found = await page.evaluate(markResidenceIn, SELECT_MARK).catch(() => false);
   if (!found) return { result: "other", detail: "no residence list" };
   const select = page.locator(`[${SELECT_MARK}]`).first();

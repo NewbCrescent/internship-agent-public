@@ -52,6 +52,7 @@ import {
   formChangedPause,
   hasApplicationFields,
   hasIcimsSteps,
+  icimsChallengeHandOff,
   hasJobviteConsent,
   hasPostingClosedNotice,
   hasSiteNavigation,
@@ -1293,6 +1294,7 @@ function icimsAccountPassword(runtime: IcimsAccountRuntime | null | undefined, h
  * at iCIMS's application, which the agent does not walk yet, saving evidence
  * for the job either way. Always throws: IcimsAccountHeld for a hold,
  * AutomaticRunStopped once the application is reached. No run is saved.
+ * Track 114: in a dashboard CAPTCHA session the candidate solves the account-step CAPTCHA; the run still stops at the application, saving its capture with the content frame's text.
  */
 async function runIcimsAccountStep(
   database: DatabaseSync,
@@ -1303,8 +1305,8 @@ async function runIcimsAccountStep(
   }
 ): Promise<never> {
   const host = icimsHostOf(page.url());
-  const evidence = (outcome: "icims-account" | "icims-application", detail: string) => saveIcimsEvidenceQuietly({
-    database, dataDir: input.dataDir, jobId: input.jobId, page, outcome, detail, secrets: icimsAccountSecrets(input.runtime, host)
+  const evidence = (outcome: "icims-account" | "icims-application", detail: string, bodyText?: string) => saveIcimsEvidenceQuietly({
+    database, dataDir: input.dataDir, jobId: input.jobId, page, outcome, detail, secrets: icimsAccountSecrets(input.runtime, host), bodyText
   });
   let result: "signed-in" | "created";
   try {
@@ -1314,7 +1316,8 @@ async function runIcimsAccountStep(
         email: input.candidate?.email, legalFirstName: input.candidate?.legalFirstName,
         legalLastName: input.candidate?.legalLastName, phone: input.candidate?.phone
       },
-      runtime: input.runtime, acceptDataConsent: input.acceptDataConsent, signAttestations: input.signAttestations
+      runtime: input.runtime, acceptDataConsent: input.acceptDataConsent, signAttestations: input.signAttestations,
+      handOff: icimsChallengeHandOff(page)
     });
   } catch (error) {
     if (error instanceof IcimsAccountHeld) await evidence("icims-account", error.message);
@@ -1322,7 +1325,10 @@ async function runIcimsAccountStep(
   }
   const site = host ?? "the iCIMS site";
   const stop = `iCIMS ${site}: the agent ${result === "created" ? "created your iCIMS account and signed in" : "signed in with the saved account"}, but it does not fill iCIMS's multi-page application yet. Finish the application at ${site}; \`pnpm icims:account --site ${site}\` prints the saved password.`;
-  await evidence("icims-application", stop);
+  // Track 114: iCIMS's application sits in its content frame, so its text is kept beside the top document's.
+  const frameText = (await page.icims.contentText?.().catch(() => "")) ?? "";
+  const bodyText = frameText ? `${await page.bodyText().catch(() => "")}\n\n${frameText}` : undefined;
+  await evidence("icims-application", stop, bodyText);
   throw new AutomaticRunStopped(stop);
 }
 

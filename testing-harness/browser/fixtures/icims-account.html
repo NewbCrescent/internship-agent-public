@@ -21,6 +21,10 @@
     2026-11-25 read-only capture of a career site's email step did, its legal text in a
     #gdpr_container beside a box labelled "Acknowledgement Received" with iCIMS's screen-reader-only
     description; blank draws the same container with empty legal text and a box labelled "I accept").
+    Track 114, fixture: modelled from the 2026-11-30 Lutron capture (an invisible hCaptcha challenge popped over the email step after Next):
+    invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
+    frame posts {fixtureChallenge: "solved"} (the candidate's trusted click), the token box gets a value, the frame is hidden, and the page moves
+    on by itself, as hCaptcha's callback does, with no second click.
     The path
     picks the screen: .../login is the email step, .../candidate the application, .../verify marks
     the pending account verified. Before a create or login completes the page awaits
@@ -39,7 +43,8 @@
       var STATE = "fixture-icims-state";
       function read(key, fallback) { try { return JSON.parse(localStorage.getItem(key) || "") || fallback; } catch (error) { return fallback; } }
       function write(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
-      var state = read(STATE, { gdprChecked: false, alertsChecked: false, emailSubmits: 0, creates: 0, signIns: 0, typedFirst: "", typedLast: "", email: "" });
+      var state = read(STATE, { gdprChecked: false, alertsChecked: false, emailSubmits: 0, creates: 0, signIns: 0, typedFirst: "", typedLast: "", email: "", captchaSolved: false });
+      if (state.captchaSolved === undefined) state.captchaSolved = false;
       function save() { write(STATE, state); window.fixtureIcims = state; }
       save();
       var accounts = read(ACCOUNTS, {});
@@ -101,10 +106,46 @@
           state.email = email;
           save();
           if (!state.gdprChecked) return;
-          if (read(ACCOUNTS, {})[email]) signInScreen(email);
-          else createScreen(email);
+          if (mode === "invisible" && state.captchaSolved !== true) {
+            showInvisibleChallenge();
+            return;
+          }
+          afterEmail(email);
         });
       }
+
+      function afterEmail(email) {
+        if (read(ACCOUNTS, {})[email]) signInScreen(email);
+        else createScreen(email);
+      }
+
+      // Track 114: the invisible hCaptcha-shaped challenge after Next (mode "invisible"), drawn once.
+      function showInvisibleChallenge() {
+        if (document.getElementById("fixture-hcaptcha")) return;
+        var frame = document.createElement("iframe");
+        frame.id = "fixture-hcaptcha";
+        frame.setAttribute("src", "https://newassets.hcaptcha.com/captcha/v1/fixture/static/challenge.html");
+        frame.setAttribute("title", "hCaptcha challenge");
+        frame.width = "400";
+        frame.height = "200";
+        // Beside #app, so the hidden frame (and its click counts) outlives the screen change.
+        document.body.appendChild(frame);
+      }
+      window.addEventListener("message", function (event) {
+        if (mode !== "invisible" || !event.data || event.data.fixtureChallenge !== "solved" || state.captchaSolved === true) return;
+        var form = document.getElementById("loginForm");
+        var frame = document.getElementById("fixture-hcaptcha");
+        if (!form || !frame) return;
+        state.captchaSolved = true;
+        var token = document.createElement("textarea");
+        token.name = "h-captcha-response";
+        token.style.display = "none";
+        token.value = "fixture-token";
+        form.appendChild(token);
+        frame.style.visibility = "hidden";
+        save();
+        afterEmail(state.email);
+      });
 
       function createScreen(email) {
         heading.textContent = "Create Your Profile";

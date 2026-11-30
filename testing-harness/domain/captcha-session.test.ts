@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
 import {
+  CAPTCHA_HOLD_KINDS,
   CAPTCHA_KEYS,
   captchaInputRequestSchema,
   captchaInputSchema,
@@ -18,6 +19,12 @@ import {
  * Track 113: the CAPTCHAs tab's input bounds, coordinate scaling, challenge
  * boxes, and the same-origin rule of its session endpoints. Pure.
  */
+
+describe("CAPTCHA hold kinds", () => {
+  it("names the five places a CAPTCHA holds an application (Track 114 adds a step before the form)", () => {
+    expect(CAPTCHA_HOLD_KINDS).toEqual(["after-submit", "on-form", "page", "step", "account"]);
+  });
+});
 
 describe("CAPTCHA session input schemas", () => {
   it("accepts the tab's pointer, wheel, key, and text events", () => {

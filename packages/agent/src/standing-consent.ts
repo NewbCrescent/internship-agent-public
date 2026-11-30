@@ -106,7 +106,7 @@ function hostOf(url: string): string {
  * Jobvite's Data Consent step under the standing data-consent setting: the
  * residence matching the profile country, then Accept, logged with the
  * policy text. Resolves null once accepted, else the candidate-facing reason
- * the run stops.
+ * the run stops. In a dashboard CAPTCHA session a CAPTCHA on the step goes to the candidate first (Track 114).
  */
 export async function acceptJobviteConsentStep(
   database: DatabaseSync,
@@ -118,7 +118,13 @@ export async function acceptJobviteConsentStep(
   if (!country) {
     return `Jobvite at ${host} asks for your location of residence, and your profile has no country. Add it on the profile page, then start the run again.`;
   }
-  const outcome = await page.jobviteConsent((options) => chooseResidenceOption(country, options));
+  const choose = (options: string[]) => chooseResidenceOption(country, options);
+  let outcome = await page.jobviteConsent(choose);
+  // Track 114: in a dashboard CAPTCHA session the candidate solves it (the CAPTCHA was read before anything was chosen or clicked), and the step is taken again.
+  for (let turns = 0; outcome.result === "captcha" && turns < 2 && page.handOffChallenge
+    && (await page.handOffChallenge().catch(() => "cancelled" as const)) === "cleared"; turns += 1) {
+    outcome = await page.jobviteConsent(choose);
+  }
   switch (outcome.result) {
     case "accepted": {
       const text = outcome.policyText ? outcome.policyText.slice(0, 700) : outcome.acceptText;

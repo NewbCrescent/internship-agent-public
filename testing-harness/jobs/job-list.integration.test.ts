@@ -118,7 +118,8 @@ describe("publication-date storage and cache", () => {
 
 
 describe("bounded dashboard reads", () => {
-  it("keeps counts global while paging status-filtered applications and review entries", () => {
+  // Builds a 2000-job workspace: about 5–6 s on a loaded machine, past vitest's 5 s default (bugs/resolved/the-job-list-bounded-reads-test-timed-out-at-vitests-5-second-default-under-load.md).
+  it("keeps counts global while paging status-filtered applications and review entries", { timeout: 30_000 }, () => {
     const database = workspace(2000);
     try {
       database.prepare("UPDATE jobs SET status = 'READY_FOR_REVIEW' WHERE title LIKE 'Fixture Page%'").run();

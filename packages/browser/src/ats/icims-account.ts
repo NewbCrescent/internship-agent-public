@@ -1,6 +1,7 @@
 import type { Frame, Locator, Page } from "playwright-core";
 
-import { findVisibleChallengeIn } from "../challenge";
+import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
+import { findVisibleChallengeIn, type VisibleChallenge } from "../challenge";
 import { ensureNameShim } from "../handshake-executor";
 import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAccountResult } from "./workday-account";
 
@@ -13,6 +14,7 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * driven in iCIMS's same-host content frame when the page draws one (career-site
  * wrappers), else in the page; a frame on another host is never driven. This
  * module stores nothing and logs nothing; credentials pass through only.
+ * Track 114: inside a dashboard CAPTCHA session (a session's reads) a solved widget counts as gone, and afterChallenge waits for iCIMS's answer after the candidate's turn without clicking anything.
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
@@ -218,20 +220,21 @@ async function inspect(page: Page, frame: Frame): Promise<Inspection> {
 
 const byRef = (frame: Frame, ref: string) => frame.locator(`[${MARK}="${ref}"]`).first();
 
-async function visibleChallenge(page: Page, frame: Frame): Promise<boolean> {
-  let found = false;
+/** The challenge the page or iCIMS's content frame shows (the top document first); inside a session a solved widget counts as gone. */
+async function readIcimsChallenge(page: Page, frame: Frame, reads: CandidateReads): Promise<VisibleChallenge | null> {
   try {
     await ensureNameShim(page);
-    found = (await page.evaluate(findVisibleChallengeIn)) !== null;
+    const seen = await stillUnsolved(page, await page.evaluate(findVisibleChallengeIn), reads);
+    if (seen) return seen;
   } catch {
-    found = false;
+    // A read during a navigation.
   }
-  if (found || frame === page.mainFrame()) return found;
+  if (frame === page.mainFrame()) return null;
   try {
     await frame.evaluate(NAME_SHIM);
-    return (await frame.evaluate(findVisibleChallengeIn)) !== null;
+    return await stillUnsolved(frame, await frame.evaluate(findVisibleChallengeIn), reads);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -248,12 +251,19 @@ function screenOf(url: string, inspection: Inspection, captcha: boolean): IcimsA
   return "other";
 }
 
-/** Which iCIMS account screen (or the application behind it) the page shows. */
-export async function readIcimsAccountScreen(page: Page): Promise<IcimsAccountScreen> {
+/**
+ * Which iCIMS account screen (or the application behind it) the page shows.
+ * Inside a session (reads.solvedWidgetsClear) only the challenge read decides
+ * "captcha", so a solved widget's frame Playwright still calls visible does not keep the screen there.
+ */
+export async function readIcimsAccountScreen(page: Page, reads: CandidateReads = createCandidateReads()): Promise<IcimsAccountScreen> {
   const frame = await icimsAccountFrame(page);
-  const captcha = await visibleChallenge(page, frame)
-    || (await visible(page, OTHER_CAPTCHA).count().catch(() => 0)) > 0
-    || (frame !== page.mainFrame() && (await visible(frame, OTHER_CAPTCHA).count().catch(() => 0)) > 0);
+  const seen = await readIcimsChallenge(page, frame, reads);
+  const captcha = seen !== null
+    || (!reads.solvedWidgetsClear && (
+      (await visible(page, OTHER_CAPTCHA).count().catch(() => 0)) > 0
+      || (frame !== page.mainFrame() && (await visible(frame, OTHER_CAPTCHA).count().catch(() => 0)) > 0)
+    ));
   return screenOf(frame.url(), await inspect(page, frame), captcha);
 }
 
@@ -312,7 +322,15 @@ function boxPlan(boxes: InspectedBox[], accept: (statement: string) => boolean):
  * Waits for iCIMS's answer to a submit: a different screen, a CAPTCHA, visible
  * error text, leaving the host, or the deadline.
  */
-async function settle(page: Page, after: "sign-in" | "create", from: IcimsAccountScreen, host: string, accepted: string[], wait: IcimsWaitOptions = {}): Promise<IcimsStepResult> {
+async function settle(
+  page: Page,
+  after: "sign-in" | "create",
+  from: IcimsAccountScreen,
+  host: string,
+  accepted: string[],
+  wait: IcimsWaitOptions = {},
+  reads: CandidateReads = createCandidateReads()
+): Promise<IcimsStepResult> {
   const timeoutMs = wait.timeoutMs ?? (after === "create" ? 30_000 : 20_000);
   const pollMs = wait.pollMs ?? 500;
   const deadline = Date.now() + timeoutMs;
@@ -322,7 +340,7 @@ async function settle(page: Page, after: "sign-in" | "create", from: IcimsAccoun
     let screen: IcimsAccountScreen;
     let errors: string;
     try {
-      screen = await readIcimsAccountScreen(page);
+      screen = await readIcimsAccountScreen(page, reads);
       if (screen === "captcha") return { accepted, result: "next", screen };
       errors = await errorText(await icimsAccountFrame(page));
     } catch {
@@ -341,7 +359,14 @@ const LOGIN_LABEL = /^(?:login|log ?in name|user ?name|user ?id|login id)$/i;
 const PHONE_LABEL = /^(?:phone|mobile|cell)(?: phone)?(?: number)?$/i;
 
 /** Enters the email on the email-first step, ticks the boxes `accept` allows, and submits it. */
-export async function submitIcimsEmail(page: Page, email: string, accept: (statement: string) => boolean, host: string, wait?: IcimsWaitOptions): Promise<IcimsStepResult> {
+export async function submitIcimsEmail(
+  page: Page,
+  email: string,
+  accept: (statement: string) => boolean,
+  host: string,
+  wait?: IcimsWaitOptions,
+  reads: CandidateReads = createCandidateReads()
+): Promise<IcimsStepResult> {
   if (!onHost(page, host)) return { accepted: [], result: "other", detail: "the page is not on the iCIMS site" };
   const frame = await icimsAccountFrame(page);
   const inspection = await inspect(page, frame);
@@ -356,7 +381,7 @@ export async function submitIcimsEmail(page: Page, email: string, accept: (state
     accepted.push(box.statement);
   }
   await click(frame, inspection.submits[0]!, "the email step's submit control could not be clicked");
-  return settle(page, "sign-in", "email", host, accepted, wait);
+  return settle(page, "sign-in", "email", host, accepted, wait, reads);
 }
 
 /**
@@ -371,7 +396,8 @@ export async function createIcimsProfile(
   accept: (statement: string) => boolean,
   beforeSubmit: () => void,
   host: string,
-  wait?: IcimsWaitOptions
+  wait?: IcimsWaitOptions,
+  reads: CandidateReads = createCandidateReads()
 ): Promise<IcimsStepResult> {
   if (!onHost(page, host)) return { accepted: [], result: "other", detail: "the page is not on the iCIMS site" };
   const frame = await icimsAccountFrame(page);
@@ -406,11 +432,17 @@ export async function createIcimsProfile(
   }
   beforeSubmit();
   await click(frame, inspection.submits[0]!, "the create-profile submit control could not be clicked");
-  return settle(page, "create", "create", host, accepted, wait);
+  return settle(page, "create", "create", host, accepted, wait, reads);
 }
 
 /** Signs in with the saved password on the password screen of an existing account. */
-export async function signInToIcims(page: Page, input: { email: string; password: string }, host: string, wait?: IcimsWaitOptions): Promise<IcimsStepResult> {
+export async function signInToIcims(
+  page: Page,
+  input: { email: string; password: string },
+  host: string,
+  wait?: IcimsWaitOptions,
+  reads: CandidateReads = createCandidateReads()
+): Promise<IcimsStepResult> {
   if (!onHost(page, host)) return { accepted: [], result: "other", detail: "the page is not on the iCIMS site" };
   const frame = await icimsAccountFrame(page);
   const inspection = await inspect(page, frame);
@@ -420,7 +452,7 @@ export async function signInToIcims(page: Page, input: { email: string; password
   if (login && !login.value.trim()) await typeInto(byRef(frame, login.ref), input.email, "the email field could not be filled");
   await typeInto(byRef(frame, inspection.passwords[0]!), input.password, "the password field could not be filled");
   await click(frame, inspection.submits[0]!, "the sign-in submit control could not be clicked");
-  return settle(page, "sign-in", "sign-in", host, [], wait);
+  return settle(page, "sign-in", "sign-in", host, [], wait, reads);
 }
 
 export type IcimsAccountSteps = {
@@ -431,15 +463,36 @@ export type IcimsAccountSteps = {
   /** Opens a link (an emailed verification link) in a new tab of the same browser context, then closes it. */
   openInNewTab(url: string): Promise<void>;
   goto(url: string): Promise<void>;
+  /** Track 114: the CAPTCHA the page or iCIMS's content frame shows (inside a session a solved widget counts as gone); null when none. */
+  challenge?(): Promise<VisibleChallenge | null>;
+  /** Track 114: waits for iCIMS's answer to the agent's submit (`from`'s) after the candidate's turn on a CAPTCHA, without clicking anything. */
+  afterChallenge?(from: IcimsAccountScreen, after: "sign-in" | "create", wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
+  /** Track 114: the text of iCIMS's content frame (collapsed, at most 20,000 characters); "" when the page has no content frame or on any error. Read only. */
+  contentText?(): Promise<string>;
 };
 
 /** iCIMS's account steps on a Playwright page; the host is read from the page when each step runs. */
-export function icimsAccountSteps(page: Page): IcimsAccountSteps {
+export function icimsAccountSteps(page: Page, reads: CandidateReads = createCandidateReads()): IcimsAccountSteps {
   return {
-    screen: () => readIcimsAccountScreen(page),
-    submitEmail: (email, accept, wait) => submitIcimsEmail(page, email, accept, hostOf(page), wait),
-    createProfile: (input, accept, beforeSubmit, wait) => createIcimsProfile(page, input, accept, beforeSubmit, hostOf(page), wait),
-    signIn: (input, wait) => signInToIcims(page, input, hostOf(page), wait),
+    screen: () => readIcimsAccountScreen(page, reads),
+    submitEmail: (email, accept, wait) => submitIcimsEmail(page, email, accept, hostOf(page), wait, reads),
+    createProfile: (input, accept, beforeSubmit, wait) => createIcimsProfile(page, input, accept, beforeSubmit, hostOf(page), wait, reads),
+    signIn: (input, wait) => signInToIcims(page, input, hostOf(page), wait, reads),
+    challenge: async () => readIcimsChallenge(page, await icimsAccountFrame(page), reads),
+    afterChallenge: async (from, after, wait) => {
+      const host = hostOf(page);
+      if (!onHost(page, host)) return { accepted: [], result: "other", detail: "the page is not on the iCIMS site" };
+      return settle(page, after, from, host, [], wait, reads);
+    },
+    contentText: async () => {
+      try {
+        const frame = await icimsAccountFrame(page);
+        if (frame === page.mainFrame()) return "";
+        return collapse(await frame.locator("body").innerText({ timeout: 5_000 })).slice(0, 20_000);
+      } catch {
+        return "";
+      }
+    },
     openInNewTab: async (url) => {
       const tab = await page.context().newPage();
       try {

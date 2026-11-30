@@ -29,6 +29,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * (`/apply/section/N`) is read only once Oracle has drawn its form
  * (`oracle.formReady`), whether the email step led there or the run opened
  * it (Track 63: Oracle draws its blocks after the page loads).
+ * Track 114: in a dashboard CAPTCHA session a CAPTCHA on the email step goes to the candidate and the step continues; Next is never clicked again.
  */
 export type OracleEmailStepSettings = {
   mailbox: VerificationMailboxFactory | null;
@@ -108,13 +109,37 @@ export async function passOracleEmailStep(
     }
     return false;
   };
-  let result: Awaited<ReturnType<typeof page.oracle.submitEmail>>;
-  try {
-    result = await page.oracle.submitEmail(email, accept, settings.stepWait);
-  } catch (error) {
-    if (error instanceof OracleApplyStepError) return stopped(`Oracle Cloud HCM at ${host}: ${error.message}; nothing was submitted. Apply in your own browser.`);
-    return stopped(`Oracle Cloud HCM at ${host}: its email step could not be completed; nothing was submitted. Apply in your own browser.`);
-  }
+  // Track 114: a CAPTCHA handed to the candidate in a dashboard session (at most two turns); the agent never touches it.
+  let handoffs = 0;
+  const solved = async (): Promise<boolean> => {
+    if (!page.handOffChallenge || handoffs >= 2) return false;
+    handoffs += 1;
+    return (await page.handOffChallenge().catch(() => "cancelled" as const)) === "cleared";
+  };
+  /** The screen once Oracle has answered after the candidate's turn; clicks nothing. */
+  const settledScreen = async (): Promise<OracleApplyScreen> => {
+    const pollMs = settings.stepWait?.pollMs ?? 250;
+    const deadline = Date.now() + (settings.stepWait?.timeoutMs ?? 30_000);
+    for (;;) {
+      const screen = await page.oracle.screen();
+      if ((screen !== "loading" && screen !== "captcha") || Date.now() >= deadline) return screen;
+      await new Promise<void>((resolve) => setTimeout(resolve, pollMs));
+    }
+  };
+  type EmailResult = Awaited<ReturnType<typeof page.oracle.submitEmail>>;
+  const submit = async (): Promise<EmailResult | OracleEmailStepOutcome> => {
+    try {
+      return await page.oracle.submitEmail(email, accept, settings.stepWait);
+    } catch (error) {
+      if (error instanceof OracleApplyStepError) return stopped(`Oracle Cloud HCM at ${host}: ${error.message}; nothing was submitted. Apply in your own browser.`);
+      return stopped(`Oracle Cloud HCM at ${host}: its email step could not be completed; nothing was submitted. Apply in your own browser.`);
+    }
+  };
+  let submitted = await submit();
+  // The CAPTCHA showed on the email step before anything was typed, so taking the step again is the normal flow.
+  while (!("kind" in submitted) && submitted.result === "captcha" && (await solved())) submitted = await submit();
+  if ("kind" in submitted) return submitted;
+  const result: EmailResult = submitted;
   if (result.result === "terms-declined") {
     return stopped(`Oracle Cloud HCM at ${host} asks you to accept "${result.statement || "its terms box"}" before applying, and your standing data-consent setting does not cover it, so nothing was typed. Apply in your own browser.`);
   }
@@ -151,7 +176,9 @@ export async function passOracleEmailStep(
     }
   };
 
-  if (result.screen !== "pin") return afterStep(result.screen);
+  let screen = result.screen;
+  if (screen === "captcha" && (await solved())) screen = await settledScreen();
+  if (screen !== "pin") return afterStep(screen);
 
   let found: OracleCodeResult;
   try {
@@ -175,7 +202,10 @@ export async function passOracleEmailStep(
       return stopped(`Oracle Cloud HCM at ${host}: its code boxes did not take the emailed code, so nothing was verified. Apply in your own browser.`);
     case "stuck":
       return stopped(`Oracle Cloud HCM at ${host} did not move past its code step after Verify; nothing else was entered. Apply in your own browser.`);
-    default:
-      return afterStep(entered.screen);
+    default: {
+      let next = entered.screen;
+      if (next === "captcha" && (await solved())) next = await settledScreen();
+      return afterStep(next);
+    }
   }
 }

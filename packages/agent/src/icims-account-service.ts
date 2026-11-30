@@ -26,6 +26,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * password, refused passwords, codes, and unknown screens hold the host for
  * the candidate; nothing is solved, bypassed, or reset. No event, error, or
  * return value carries the password or the email.
+ * Track 114: in a dashboard CAPTCHA session the candidate solves the CAPTCHA in the live view, and the account step continues.
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -97,7 +98,8 @@ export function icimsAccountWait(
   candidateEmail: string | null | undefined,
   now: Date = new Date(),
   acceptDataConsent = false,
-  signAttestations = false
+  signAttestations = false,
+  options: { captchaHoldPasses?: boolean } = {}
 ): string | null {
   if ("disabled" in resolved) return resolved.disabled;
   if (!emailMatches(candidateEmail, resolved.runtime.email)) return MISMATCH;
@@ -110,11 +112,16 @@ export function icimsAccountWait(
   }
   const hold = entry?.hold;
   if (!hold) return null;
+  // Track 114: the CAPTCHAs tab asks whether a session may take the step; the candidate is the one who solves the CAPTCHA.
+  if (hold.kind === "captcha" && options.captchaHoldPasses) return null;
   if (hold.kind === "verify-email") return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
   if (hold.kind === "consent-setting") return acceptDataConsent ? null : hold.reason;
   if (hold.kind === "attestation-setting") return signAttestations ? null : hold.reason;
   return hold.reason;
 }
+
+/** Track 114: at most this many CAPTCHA turns for the candidate in one account step. */
+const MAX_HANDOFFS = 3;
 
 /** Kinds that leave nothing the agent may try again on its own. */
 const NO_RETRY: IcimsAccountHoldKind[] = ["wrong-password", "interrupted", "locked", "exists-no-password", "exists", "password-refused"];
@@ -131,6 +138,8 @@ export type IcimsAccountInput = {
   acceptDataConsent: boolean;
   /** The candidate's standing attestation setting: privacy-notice acknowledgments and other attestations are ticked only when it is on. */
   signAttestations?: boolean;
+  /** Track 114: a dashboard CAPTCHA session; a CAPTCHA is handed to the candidate instead of holding the host, and the step continues once it is gone. */
+  handOff?: (() => Promise<"cleared" | "timed-out" | "cancelled" | "none">) | null;
 };
 
 /**
@@ -139,6 +148,7 @@ export type IcimsAccountInput = {
  * saved password, and verifies the email through the mailbox when iCIMS asks.
  * Resolves once iCIMS shows the application; throws `IcimsAccountHeld` for
  * every hold.
+ * Track 114: with `handOff` (a dashboard CAPTCHA session) a CAPTCHA goes to the candidate, and the step continues once it is gone, never submitting the create-profile form a second time.
  */
 export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAccountSteps }, input: IcimsAccountInput): Promise<"signed-in" | "created"> {
   const { database, jobId, applicationUrl, company, candidate, runtime, acceptDataConsent, signAttestations = false } = input;
@@ -206,6 +216,50 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
     hold("captcha", `iCIMS ${host}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${host} yourself.`);
   const siteError = (after: string, outcome: Extract<IcimsStepResult, { result: "error" }>): never =>
     hold("unexpected", `iCIMS ${host}: iCIMS showed an error after ${after}: "${redact(outcome.message).slice(0, 300)}". ${yourself}`);
+  const createNoAnswer = (): never =>
+    hold("interrupted", `iCIMS ${host}: iCIMS did not answer the create-profile submit, so the account may not exist; the agent does not submit it again. ${yourself}`);
+
+  // Track 114: the agent's submit whose answer was a CAPTCHA, waiting for the candidate's turn in a dashboard session.
+  let pending: { screen: "email" | "create" | "sign-in"; after: "sign-in" | "create" } | null = null;
+  let handoffs = 0;
+  const solvedByCandidate = async (): Promise<boolean> => {
+    if (!input.handOff || handoffs >= MAX_HANDOFFS) return false;
+    handoffs += 1;
+    try {
+      return (await input.handOff()) === "cleared";
+    } catch {
+      return false;
+    }
+  };
+  /** A CAPTCHA after the agent's own submit: handed to the candidate in a session, else today's hold. */
+  const captchaAfter = (screen: "email" | "create" | "sign-in", after: "sign-in" | "create"): "again" => {
+    if (!input.handOff) return captcha();
+    pending = { screen, after };
+    return "again";
+  };
+  const emailError = (outcome: Extract<IcimsStepResult, { result: "error" }>): "again" =>
+    outcome.kind === "captcha" ? captchaAfter("email", "sign-in") : siteError("the email step", outcome);
+  const createError = (outcome: Extract<IcimsStepResult, { result: "error" }>): "again" => {
+    if (outcome.kind === "exists") {
+      return hold("exists", `iCIMS ${host}: iCIMS says an account already exists for this email; the agent never resets passwords. ${yourself}`, { account: "refused" });
+    }
+    if (outcome.kind === "password-refused") {
+      return hold("password-refused", `iCIMS ${host}: iCIMS refused the generated password; the agent does not try another. ${yourself}`, { account: "refused" });
+    }
+    if (outcome.kind === "captcha") return captchaAfter("create", "create");
+    return siteError("the create-profile submit", outcome);
+  };
+  const signInError = (outcome: Extract<IcimsStepResult, { result: "error" }>, entry: IcimsAccountEntry): "again" => {
+    if (outcome.kind === "wrong-password" || outcome.kind === "no-account") {
+      if (entry.account === "pending") {
+        return hold("interrupted", `iCIMS ${host}: an earlier account creation did not finish, and iCIMS does not accept the saved password. ${yourself}`);
+      }
+      return hold("wrong-password", `iCIMS ${host}: iCIMS refused the saved password; the agent does not try it again. ${yourself}`);
+    }
+    if (outcome.kind === "locked") return hold("locked", `iCIMS ${host}: iCIMS says the account is locked or disabled; the agent does not try again. ${yourself}`);
+    if (outcome.kind === "captcha") return captchaAfter("sign-in", "sign-in");
+    return siteError("the sign-in", outcome);
+  };
 
   // Never type a password iCIMS refused, never retry a lockout, and never guess an existing account's password.
   if (current && (current.account === "refused" || (current.hold && NO_RETRY.includes(current.hold.kind)))) {
@@ -243,11 +297,42 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
   let created = false;
   let signedIn = false;
   let verified = false;
+  let createSubmitted = false;
   for (let screens = 0; screens < 8; screens += 1) {
     const screen = await safely(() => page.icims.screen());
+    // The challenge went away by itself: the new screen is handled normally.
+    if (screen !== "captcha") pending = null;
     switch (screen) {
-      case "captcha":
-        return captcha();
+      case "captcha": {
+        if (!(await solvedByCandidate())) return captcha();
+        // The CAPTCHA showed before any click on this screen: the screen is read again.
+        if (pending === null) continue;
+        const { screen: from, after }: { screen: "email" | "create" | "sign-in"; after: "sign-in" | "create" } = pending;
+        pending = null;
+        const outcome = await safely(() => page.icims.afterChallenge
+          ? page.icims.afterChallenge(from, after, runtime.accountWait)
+          : Promise.resolve<IcimsStepResult>({ accepted: [], result: "no-answer" }));
+        if (outcome.result === "next") {
+          if (outcome.screen === "captcha") pending = { screen: from, after };
+          if (from === "sign-in") signedIn = true;
+          if (from === "create") created = true;
+          continue;
+        }
+        if (outcome.result === "error") {
+          if (from === "email") emailError(outcome);
+          else if (from === "create") createError(outcome);
+          else signInError(outcome, current!);
+          continue;
+        }
+        if (outcome.result === "no-answer") {
+          // Never a second create-profile submit; the email step creates nothing, so it may be taken again.
+          if (from === "create") return createNoAnswer();
+          if (from === "sign-in") return unexpected("iCIMS did not answer the sign-in");
+          continue;
+        }
+        if (outcome.result === "consent-needed") return consentHold(outcome.statement, from === "create" ? "create-profile step" : "email step");
+        return unexpected(outcome.detail);
+      }
       case "application": {
         if (created) {
           save({ account: "created", hold: null });
@@ -264,13 +349,21 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       case "email": {
         const outcome = await safely(() => page.icims.submitEmail(runtime.email, accept, runtime.accountWait));
         logAccepted(outcome.accepted, "email step");
-        if (outcome.result === "next") continue;
+        if (outcome.result === "next") {
+          if (outcome.screen === "captcha" && input.handOff) pending = { screen: "email", after: "sign-in" };
+          continue;
+        }
         if (outcome.result === "consent-needed") return consentHold(outcome.statement, "email step");
-        if (outcome.result === "error") return outcome.kind === "captcha" ? captcha() : siteError("the email step", outcome);
+        if (outcome.result === "error") {
+          emailError(outcome);
+          continue;
+        }
         if (outcome.result === "no-answer") return unexpected("iCIMS did not answer the email step");
         return unexpected(outcome.detail);
       }
       case "create": {
+        // Track 114: in a session the create-profile form is never submitted twice in one run.
+        if (input.handOff && createSubmitted) return createNoAnswer();
         const firstName = candidate.legalFirstName?.trim();
         const lastName = candidate.legalLastName?.trim();
         if (!firstName || !lastName) {
@@ -288,12 +381,16 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         const outcome = await safely(() => page.icims.createProfile(
           { email: runtime.email, password, firstName, lastName, phone: candidate.phone?.trim() || undefined },
           accept,
-          () => save({ account: "pending" }),
+          () => {
+            createSubmitted = true;
+            save({ account: "pending" });
+          },
           runtime.accountWait
         ));
         logAccepted(outcome.accepted, "create-profile step");
         if (outcome.result === "next") {
           created = true;
+          if (outcome.screen === "captcha" && input.handOff) pending = { screen: "create", after: "create" };
           continue;
         }
         if (outcome.result === "consent-needed") return consentHold(outcome.statement, "create-profile step");
@@ -304,16 +401,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           return unexpected(outcome.detail);
         }
         if (outcome.result === "error") {
-          if (outcome.kind === "exists") {
-            return hold("exists", `iCIMS ${host}: iCIMS says an account already exists for this email; the agent never resets passwords. ${yourself}`, { account: "refused" });
-          }
-          if (outcome.kind === "password-refused") {
-            return hold("password-refused", `iCIMS ${host}: iCIMS refused the generated password; the agent does not try another. ${yourself}`, { account: "refused" });
-          }
-          if (outcome.kind === "captcha") return captcha();
-          return siteError("the create-profile submit", outcome);
+          createError(outcome);
+          continue;
         }
-        return hold("interrupted", `iCIMS ${host}: iCIMS did not answer the create-profile submit, so the account may not exist; the agent does not submit it again. ${yourself}`);
+        return createNoAnswer();
       }
       case "sign-in": {
         const entry = current;
@@ -325,18 +416,12 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         const outcome = await safely(() => page.icims.signIn({ email: entry.email, password }, runtime.accountWait));
         if (outcome.result === "next") {
           signedIn = true;
+          if (outcome.screen === "captcha" && input.handOff) pending = { screen: "sign-in", after: "sign-in" };
           continue;
         }
         if (outcome.result === "error") {
-          if (outcome.kind === "wrong-password" || outcome.kind === "no-account") {
-            if (entry.account === "pending") {
-              return hold("interrupted", `iCIMS ${host}: an earlier account creation did not finish, and iCIMS does not accept the saved password. ${yourself}`);
-            }
-            return hold("wrong-password", `iCIMS ${host}: iCIMS refused the saved password; the agent does not try it again. ${yourself}`);
-          }
-          if (outcome.kind === "locked") return hold("locked", `iCIMS ${host}: iCIMS says the account is locked or disabled; the agent does not try again. ${yourself}`);
-          if (outcome.kind === "captcha") return captcha();
-          return siteError("the sign-in", outcome);
+          signInError(outcome, entry);
+          continue;
         }
         if (outcome.result === "no-answer") return unexpected("iCIMS did not answer the sign-in");
         return unexpected(outcome.result === "other" ? outcome.detail : undefined);

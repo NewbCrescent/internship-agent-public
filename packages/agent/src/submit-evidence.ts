@@ -546,6 +546,8 @@ export type SaveIcimsEvidenceInput = {
   /** The account email and the host's saved email and password: never stored. */
   secrets?: string[];
   now?: Date;
+  /** Track 114: the page text to keep instead of the top document's (iCIMS's application sits in its content frame). */
+  bodyText?: string;
 };
 
 /**
@@ -555,7 +557,7 @@ export type SaveIcimsEvidenceInput = {
  */
 export async function saveIcimsEvidenceQuietly(input: SaveIcimsEvidenceInput): Promise<void> {
   try {
-    const evidence = await capturePostSubmitEvidence(input.page, input.outcome, { detail: input.detail });
+    const evidence = await capturePostSubmitEvidence(input.page, input.outcome, { detail: input.detail, bodyText: input.bodyText });
     await savePostSubmitEvidence({
       database: input.database, dataDir: input.dataDir, run: { id: null, jobId: input.jobId }, page: input.page, evidence,
       secrets: input.secrets, now: input.now

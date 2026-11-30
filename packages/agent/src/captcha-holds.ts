@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import {
   getBrowserRun,
+  getCandidate,
   getCurrentPackage,
   getDiscoverySkip,
   getJobMatch,
@@ -9,11 +10,12 @@ import {
   getRequirementLabelHold,
   listApplicationEvents,
   listBrowserRuns,
+  LOCAL_CANDIDATE_ID,
   type HoldObservation
 } from "@internship-agent/db";
 import { CHALLENGE_FIELD_ID, icimsHostOf } from "@internship-agent/browser";
 import {
-  combineTargetDecisions, companyCapReason, DEFAULT_COMPANY_CAP, manualOnly, parseWorkdayUrl, type BrowserRun, type CaptchaHoldKind
+  combineTargetDecisions, companyCapReason, DEFAULT_COMPANY_CAP, manualOnly, parseWorkdayUrl, standingConsentSettings, type BrowserRun, type CaptchaHoldKind
 } from "@internship-agent/domain";
 
 import { mayHaveSubmitted, observeApplicationHolds } from "./application-holds";
@@ -22,19 +24,24 @@ import { reopenUnsubmittedBlocker, unsubmittedEvidence } from "./automatic-retry
 import { applicationUrlFor } from "./browser-orchestrator";
 import { companyStanding } from "./company-policy";
 import { gmailMailSessionFactory } from "./gmail-mailbox";
+import { icimsAccountWait, resolveIcimsAccounts } from "./icims-account-service";
+import { getIcimsAccount } from "./icims-account-store";
 import { pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
 import { readJobEvidence } from "./submit-evidence";
 import { CHALLENGE_NOT_SENT_KINDS, type NeverTakenKind } from "./unsubmitted-evidence";
 
 /**
  * Track 113: the applications a CAPTCHA holds, for the dashboard's CAPTCHAs
- * tab, read from the hold observation without writing anything. Four kinds:
+ * tab, read from the hold observation without writing anything. Five kinds:
  * a CAPTCHA after the submit click that the evidence shows blocked the form
  * (Track 100, after-submit), a challenge seen at the start or before the
  * click that paused the run (on-form), a challenge page shown instead of the
- * application (page), and a site's account step (account). Each says why it
- * cannot be solved in the dashboard now, when it cannot; account steps never
- * can in this version.
+ * application (page), a CAPTCHA on a step before the form (step: Oracle's
+ * email step, Jobvite's data-consent step; Track 114), and a site's account
+ * step (account). Each says why it cannot be solved in the dashboard now,
+ * when it cannot.
+ * Track 114: an iCIMS account step is solvable while iCIMS accounts are on, the host's saved state allows a run, and no account exists on the host yet.
+ * Workday account steps (read inside the Workday adapter), Workday's security check page (nothing to solve), and SmartRecruiters (never sent automatically) are not.
  */
 export type CaptchaHold = {
   jobId: string;
@@ -56,6 +63,13 @@ const PAGE_STOP = /^Automatic browser run needs you: The application page at \S+
 const NEEDS_YOU = "Automatic browser run needs you: ";
 const OTHER_CAPTCHA_STOP = /captcha|human-verification|datadome|turnstile|recaptcha|hcaptcha|verify you are human/i;
 const ACCOUNT_CAPTCHA = /^Automatic browser run waiting: (iCIMS|Workday) (\S+):.*captcha/i;
+/** Track 114: Workday's security check page (workday-run.ts), which shows only a Support ID. */
+const WORKDAY_SECURITY = /^Automatic browser run needs you: .+?'s Workday showed a security check instead of the application at /;
+/** Track 114: CAPTCHA stops on a step before the form that the step's own adapter hands over. */
+const STEP_CAPTCHAS: ReadonlyArray<[RegExp, string]> = [
+  [/^Automatic browser run needs you: Oracle Cloud HCM at \S+ (?:shows a CAPTCHA on its email step|showed a CAPTCHA after its email step)/, "Oracle's CAPTCHA on its email step"],
+  [/^Automatic browser run needs you: Jobvite at \S+ shows a CAPTCHA on its data-consent step/, "Jobvite's CAPTCHA on its data-consent step"]
+];
 const ICIMS_WAIT_PREFIX = "Automatic browser run waiting: iCIMS ";
 const PAUSE_CHALLENGE = /^The application shows (.+?)\. The agent never solves/;
 
@@ -63,6 +77,9 @@ export const CAPTCHA_OTHER_STEP_BLOCKER = "This CAPTCHA is on a step the dashboa
 export const CAPTCHA_ICIMS_BLOCKER = "The agent does not fill iCIMS applications yet, so solving iCIMS's CAPTCHA here would only create the account; finish it in your own browser.";
 export const CAPTCHA_WORKDAY_BLOCKER = "Workday's CAPTCHAs are not handled in the dashboard yet; finish it in your own browser.";
 export const CAPTCHA_SMARTRECRUITERS_BLOCKER = "SmartRecruiters applications are never sent automatically; apply in your own browser.";
+export const CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER = "iCIMS accounts are off (INTERNSHIP_AGENT_ICIMS_ACCOUNTS), so the agent takes no iCIMS account step; finish it in your own browser.";
+export const CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER = "Your iCIMS account on this site already exists, and the agent does not fill iCIMS applications yet, so solving this CAPTCHA would not move the application on; finish it in your own browser.";
+export const CAPTCHA_WORKDAY_SECURITY_BLOCKER = "Workday showed its security check page, which has no challenge to solve (only a Support ID), so there is nothing to hand you here; apply in your own browser.";
 export const CAPTCHA_MAY_HAVE_SUBMITTED_BLOCKER = "It may have been submitted, so it stays held.";
 export const CAPTCHA_NO_MAILBOX_BLOCKER = "The receipt mailbox is not set up (INTERNSHIP_AGENT_GMAIL_*), so the agent cannot rule out that you already finished it by hand.";
 export const CAPTCHA_NOT_CHALLENGE_BLOCKER = "Its evidence does not show a CAPTCHA that blocked the submit.";
@@ -81,7 +98,15 @@ function hostOf(url: string | null | undefined): string {
   }
 }
 
-type Listed = Omit<CaptchaHold, "solvable" | "blocker"> & { run: BrowserRun | null; url: string | null; otherStep: boolean; accountSite: "iCIMS" | "Workday" | null };
+type Listed = Omit<CaptchaHold, "solvable" | "blocker"> & {
+  run: BrowserRun | null;
+  url: string | null;
+  /** A reason that wins over every other check. */
+  fixed: string | null;
+  accountSite: "iCIMS" | "Workday" | null;
+  /** The account step's host (lower case), from the hold's text. */
+  accountHost: string | null;
+};
 
 function listedHold(database: DatabaseSync, dataDir: string, observation: HoldObservation): Listed | null {
   const posting = getJobPosting(database, observation.jobId);
@@ -92,7 +117,7 @@ function listedHold(database: DatabaseSync, dataDir: string, observation: HoldOb
     if (observation.reason !== "manual-challenge") return null;
     const run = getBrowserRun(database, observation.runId);
     if (!run) return null;
-    const common = { ...base, runId: run.id, site: hostOf(run.applicationUrl), heldAt: run.updatedAt, run, url: run.applicationUrl, otherStep: false, accountSite: null };
+    const common = { ...base, runId: run.id, site: hostOf(run.applicationUrl), heldAt: run.updatedAt, run, url: run.applicationUrl, fixed: null, accountSite: null, accountHost: null };
     if (run.status === "failed") {
       const evidence = readJobEvidence(dataDir, observation.jobId).find((entry) => entry.runId === run.id && entry.challenge !== null);
       return { ...common, kind: "after-submit", challenge: evidence?.challenge ?? "a CAPTCHA after the submit click" };
@@ -107,10 +132,17 @@ function listedHold(database: DatabaseSync, dataDir: string, observation: HoldOb
   const detail = source?.detail ?? "";
   const common = { ...base, runId: null, site: hostOf(postingUrl), heldAt: source?.createdAt ?? "", run: null, url: postingUrl };
   if (observation.reason === "automation-fault") {
+    const none = { accountSite: null, accountHost: null };
     const page = PAGE_STOP.exec(detail);
-    if (page) return { ...common, kind: "page", challenge: page[1]!, otherStep: false, accountSite: null };
+    if (page) return { ...common, ...none, kind: "page", challenge: page[1]!, fixed: null };
+    if (WORKDAY_SECURITY.test(detail)) {
+      return { ...common, ...none, kind: "page", challenge: "Workday's security check page", fixed: CAPTCHA_WORKDAY_SECURITY_BLOCKER };
+    }
+    for (const [pattern, challenge] of STEP_CAPTCHAS) {
+      if (pattern.test(detail)) return { ...common, ...none, kind: "step", challenge, fixed: null };
+    }
     if (detail.startsWith(NEEDS_YOU) && OTHER_CAPTCHA_STOP.test(detail)) {
-      return { ...common, kind: "page", challenge: "a CAPTCHA on a step the dashboard does not hand over", otherStep: true, accountSite: null };
+      return { ...common, ...none, kind: "page", challenge: "a CAPTCHA on a step the dashboard does not hand over", fixed: CAPTCHA_OTHER_STEP_BLOCKER };
     }
     return null;
   }
@@ -118,20 +150,51 @@ function listedHold(database: DatabaseSync, dataDir: string, observation: HoldOb
     const account = ACCOUNT_CAPTCHA.exec(detail);
     if (!account) return null;
     const site = account[1]!.toLowerCase() === "icims" ? "iCIMS" : "Workday";
-    return { ...common, kind: "account", challenge: `${site}'s CAPTCHA on its account step`, otherStep: false, accountSite: site };
+    return {
+      ...common, kind: "account", challenge: `${site}'s CAPTCHA on its account step`, fixed: null, accountSite: site, accountHost: account[2]!.toLowerCase()
+    };
   }
   return null;
 }
 
-function blockerOf(database: DatabaseSync, dataDir: string, hold: Listed, settings: PipelineSettings, receiptMailbox: boolean): string | null {
+/**
+ * Track 114: why a session may not take this iCIMS host's account step, or null when it may: iCIMS accounts must be on,
+ * no account may exist on the host yet (solving would only reach the application the agent does not fill), and the
+ * host's saved state must allow a run, a CAPTCHA hold aside (the candidate is the one who solves it).
+ */
+function icimsAccountBlocker(database: DatabaseSync, dataDir: string, host: string | null, settings: PipelineSettings, now: Date): string | null {
+  if (!settings.icimsAccounts) return CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER;
+  if (!host) return CAPTCHA_ICIMS_BLOCKER;
+  const resolved = resolveIcimsAccounts(settings.icimsAccounts, dataDir);
+  if ("runtime" in resolved) {
+    try {
+      if (getIcimsAccount(resolved.runtime.file, host)?.account === "created") return CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER;
+    } catch {
+      // An unreadable file is left to icimsAccountWait's own text.
+    }
+  }
+  const standing = standingConsentSettings(process.env);
+  const wait = icimsAccountWait(resolved, host, getCandidate(database, LOCAL_CANDIDATE_ID)?.email, now, standing.acceptDataConsent, standing.signAttestations, {
+    captchaHoldPasses: true
+  });
+  // Every icimsAccountWait text already starts a sentence with "iCIMS", which sentence() would turn into "ICIMS".
+  return wait;
+}
+
+function blockerOf(database: DatabaseSync, dataDir: string, hold: Listed, settings: PipelineSettings, receiptMailbox: boolean, now: Date): string | null {
   // Item-specific reasons first.
-  if (hold.otherStep) return CAPTCHA_OTHER_STEP_BLOCKER;
-  if (hold.accountSite === "iCIMS") return CAPTCHA_ICIMS_BLOCKER;
+  if (hold.fixed) return hold.fixed;
+  if (hold.accountSite === "iCIMS") {
+    const blocker = icimsAccountBlocker(database, dataDir, hold.accountHost, settings, now);
+    if (blocker) return blocker;
+  }
   if (hold.accountSite === "Workday") return CAPTCHA_WORKDAY_BLOCKER;
   const urls = [hold.url, applicationUrlFor(getJobPosting(database, hold.jobId)?.source ?? {})].filter((url): url is string => !!url);
-  if (urls.some((url) => parseWorkdayUrl(url))) return CAPTCHA_WORKDAY_BLOCKER;
-  const events = listApplicationEvents(database, hold.jobId);
-  if (urls.some((url) => icimsHostOf(url)) || events.some((event) => (event.detail ?? "").startsWith(ICIMS_WAIT_PREFIX))) return CAPTCHA_ICIMS_BLOCKER;
+  if (hold.kind !== "account") {
+    if (urls.some((url) => parseWorkdayUrl(url))) return CAPTCHA_WORKDAY_BLOCKER;
+    const events = listApplicationEvents(database, hold.jobId);
+    if (urls.some((url) => icimsHostOf(url)) || events.some((event) => (event.detail ?? "").startsWith(ICIMS_WAIT_PREFIX))) return CAPTCHA_ICIMS_BLOCKER;
+  }
   if (urls.some((url) => hostOf(url) === "smartrecruiters.com" || hostOf(url).endsWith(".smartrecruiters.com"))) return CAPTCHA_SMARTRECRUITERS_BLOCKER;
   const run = hold.run;
   if (hold.kind === "on-form" && run) {
@@ -182,10 +245,10 @@ function holdsFor(database: DatabaseSync, dataDir: string, jobId: string | null,
     if (jobId !== null && observation.jobId !== jobId) continue;
     const listed = listedHold(database, dataDir, observation);
     if (!listed) continue;
-    const blocker = blockerOf(database, dataDir, listed, settings, receiptMailbox);
+    const blocker = blockerOf(database, dataDir, listed, settings, receiptMailbox, options.now ?? new Date());
     holds.push({
       jobId: listed.jobId, runId: listed.runId, company: listed.company, title: listed.title, site: listed.site, kind: listed.kind,
-      challenge: listed.challenge, heldAt: listed.heldAt, blocker, solvable: blocker === null && listed.kind !== "account"
+      challenge: listed.challenge, heldAt: listed.heldAt, blocker, solvable: blocker === null
     });
   }
   return holds.sort((a, b) => (a.heldAt < b.heldAt ? 1 : a.heldAt > b.heldAt ? -1 : a.company.localeCompare(b.company)));

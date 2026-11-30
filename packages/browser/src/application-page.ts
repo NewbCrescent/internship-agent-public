@@ -3,6 +3,7 @@ import type { Page } from "playwright-core";
 import { icimsAccountSteps, type IcimsAccountSteps } from "./ats/icims-account";
 import { passJobviteConsent, type JobviteConsentOutcome } from "./ats/jobvite-consent";
 import { oracleApplySteps, type OracleApplySteps } from "./ats/oracle-apply";
+import { createCandidateReads } from "./candidate-reads";
 import { rejectCookieConsent } from "./cookie-consent";
 import { createPlaywrightPage, ensureNameShim, type BrowserPage } from "./handshake-executor";
 import { advanceToApplicationForm, readClosedPostingNotice, readStepButtonsIn, type NavigationOutcome, type StepButtons } from "./site-navigation";
@@ -32,14 +33,20 @@ export type ApplicationPage = BrowserPage & {
   rejectCookies(): Promise<unknown>;
   /** The closed-posting words on the page and its same-host frames (site-navigation.ts readClosedPostingNotice), or null. */
   postingClosedNotice(): Promise<string | null>;
+  /** Track 114: inside a dashboard CAPTCHA session, the iCIMS, Oracle, and Jobvite adapters count a widget whose token control holds a value as gone (candidate-reads.ts). */
+  useCandidateReads(): void;
 };
 
 export function createApplicationPage(page: Page): ApplicationPage {
+  const reads = createCandidateReads();
   return {
     ...createPlaywrightPage(page),
-    icims: icimsAccountSteps(page),
-    oracle: oracleApplySteps(page),
-    jobviteConsent: (choose) => passJobviteConsent(page, choose),
+    icims: icimsAccountSteps(page, reads),
+    oracle: oracleApplySteps(page, reads),
+    jobviteConsent: (choose) => passJobviteConsent(page, choose, { reads }),
+    useCandidateReads: () => {
+      reads.solvedWidgetsClear = true;
+    },
     advanceToApplicationForm: () => advanceToApplicationForm(page),
     postingClosedNotice: () => readClosedPostingNotice(page),
     rejectCookies: () => rejectCookieConsent(page).catch(() => null),
@@ -63,6 +70,13 @@ export function createApplicationPage(page: Page): ApplicationPage {
       }
     }
   };
+}
+
+/** Track 114: on a page in a dashboard CAPTCHA session, hands iCIMS's account-step CAPTCHA (read in the page and its content frame) to the candidate; null on any other page. */
+export function icimsChallengeHandOff(page: BrowserPage & { icims: IcimsAccountSteps }): (() => Promise<"cleared" | "timed-out" | "cancelled" | "none">) | null {
+  const read = page.icims.challenge;
+  if (!page.handOffChallenge || !read) return null;
+  return () => page.handOffChallenge!(() => read());
 }
 
 export function hasIcimsSteps(page: BrowserPage): page is BrowserPage & { icims: IcimsAccountSteps } {

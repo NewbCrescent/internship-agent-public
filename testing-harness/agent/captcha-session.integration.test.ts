@@ -24,34 +24,50 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import { AUTO_SUBMIT_EVENT, standingConsentSettings, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import {
   isChallengeFrameSource,
   withChallengeHandoff,
   type BrowserPage,
   type CandidateSurface,
+  type IcimsAccountScreen,
+  type IcimsAccountSteps,
+  type IcimsStepResult,
+  type JobviteConsentOutcome,
+  type OracleApplyScreen,
+  type OracleApplySteps,
+  type OracleEmailResult,
   type RawControl,
   type SurfaceInput,
   type VisibleChallenge
 } from "@internship-agent/browser";
 import {
+  acceptJobviteConsentStep,
   advancePipeline,
   CANDIDATE_SOLVED_PREFIX,
-  CAPTCHA_ICIMS_BLOCKER,
+  CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER,
+  CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER,
   CAPTCHA_NO_MAILBOX_BLOCKER,
   CAPTCHA_OTHER_STEP_BLOCKER,
   CAPTCHA_SESSION_ENDED_PREFIX,
   CAPTCHA_SESSION_STARTED,
   CAPTCHA_SMARTRECRUITERS_BLOCKER,
   CAPTCHA_WORKDAY_BLOCKER,
+  CAPTCHA_WORKDAY_SECURITY_BLOCKER,
   CaptchaSessionRefused,
   cancelCaptchaSession,
   captchaHoldFor,
   createHandoffController,
   currentCaptchaSession,
+  ensureIcimsAccount,
   evaluateAndPersistMatch,
+  getIcimsAccount,
+  IcimsAccountHeld,
   listCaptchaHolds,
+  passOracleEmailStep,
   prepareApplication,
+  putIcimsAccount,
+  readJobEvidence,
   readPipelineLock,
   relayCaptchaInput,
   resetCaptchaSessionForTests,
@@ -62,7 +78,8 @@ import {
   type CaptchaSessionOptions,
   type CaptchaSessionView,
   type PageFactory,
-  type PipelineSettings
+  type PipelineSettings,
+  type VerificationMailboxFactory
 } from "@internship-agent/agent";
 
 import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
@@ -80,6 +97,9 @@ import type { MailSession, MailSessionFactory } from "../../packages/agent/src/m
  * submits under the auto-submit policy, never clicks Submit again, times out
  * or is cancelled leaving the hold as it was, and releases the lock. No
  * browser, no network, no model.
+ * Track 114: iCIMS account-step sessions (the account created after the candidate's solve, the run stopping at iCIMS's
+ * application with its capture), the "step" kind, Workday's security page reason, ensureIcimsAccount's handoff rules
+ * (never a second create-profile submit), and Oracle's email step and Jobvite's data-consent step continuing after a solve.
  */
 
 const temporaryDirectories: string[] = [];
@@ -393,8 +413,107 @@ function stoppedJob(database: DatabaseSync, northstarId: string, company: string
   return jobId;
 }
 
+
+/** Track 114: iCIMS's account step on the fictional careers-fixture.icims.com career site. */
+const ICIMS_HOST = "careers-fixture.icims.com";
+const ICIMS_LOGIN = `https://${ICIMS_HOST}/jobs/9001/intern/login`;
+const ICIMS_HOLD_TEXT = `iCIMS ${ICIMS_HOST}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${ICIMS_HOST} yourself.`;
+const ICIMS_STOP_START = `The run stopped: iCIMS ${ICIMS_HOST}: the agent created your iCIMS account and signed in, but it does not fill iCIMS's multi-page application yet.`;
+const ICIMS_LOGIN_CONTROLS: RawControl[] = [
+  { tag: "input", type: "email", id: "email", label: "Email", required: true },
+  { tag: "input", type: "checkbox", id: "accept_gdpr", label: "I agree", required: true },
+  { tag: "input", type: "submit", label: "Next" }
+];
+
+function icimsSettings(file: string, email = "jordan@example.test"): PipelineSettings {
+  return { ...autoOn, icimsAccounts: { email, file, mailbox: null } };
+}
+
+/** The legal name iCIMS's create-profile form needs; the fit is saved again for the changed candidate (fit inputs include the profile). */
+function giveLegalName(database: DatabaseSync, jobId: string): void {
+  database.prepare("UPDATE candidates SET legal_first_name = 'Jordan', legal_last_name = 'Rivera' WHERE id = ?").run(LOCAL_CANDIDATE_ID);
+  saveSemanticFit(database, jobId, getFitInputVersion(database, jobId), {
+    score: 86, rating: "STRONG", confidence: "MEDIUM", summary: "Fixture judgment.", strengths: [], gaps: [], unknowns: ["Applicant pool."],
+    decisions: [], unknownCount: 1, model: "fixture", evaluatedAt: new Date().toISOString(), version: 2
+  });
+}
+
+/**
+ * iCIMS's account step as a fake: the email step's Next shows a fictional invisible hCaptcha (in the content frame, so the
+ * page's own read sees nothing); a relayed press and release inside its box solves it; iCIMS then moves on to create.
+ */
+type IcimsScene = { phase: "email" | "challenge" | "create" | "application"; solved: boolean; emailSubmits: number; creates: number; afterCalls: string[]; dispatched: SurfaceInput[] };
+
+function icimsScene(): IcimsScene {
+  return { phase: "email", solved: false, emailSubmits: 0, creates: 0, afterCalls: [], dispatched: [] };
+}
+
+function icimsScenePages(state: IcimsScene): PageFactory {
+  return async () => {
+    let pressedInside = false;
+    const shown = () => state.phase === "challenge" && !state.solved;
+    const surface: CandidateSurface = {
+      startFrames: async (onFrame) => { onFrame({ jpeg: JPEG, width: 1000, height: 800 }); },
+      stopFrames: async () => {},
+      dispatch: async (input) => {
+        state.dispatched.push(input);
+        if (input.kind !== "mouse") return;
+        const inside = input.x >= REGION.x && input.x <= REGION.x + REGION.width && input.y >= REGION.y && input.y <= REGION.y + REGION.height;
+        if (input.type === "mousePressed") pressedInside = inside;
+        if (input.type === "mouseReleased" && inside && pressedInside && shown()) state.solved = true;
+      },
+      challengeRegions: async () => (shown() ? [REGION] : []),
+      close: async () => {}
+    };
+    const icims: IcimsAccountSteps = {
+      screen: async () => (shown() ? "captcha" : state.phase === "challenge" ? "email" : state.phase),
+      submitEmail: async () => {
+        state.emailSubmits += 1;
+        state.phase = "challenge";
+        return { accepted: [], result: "next", screen: "captcha" };
+      },
+      createProfile: async (_input, _accept, beforeSubmit) => {
+        state.creates += 1;
+        beforeSubmit();
+        state.phase = "application";
+        return { accepted: [], result: "next", screen: "application" };
+      },
+      signIn: async () => ({ accepted: [], result: "other", detail: "the fake has no sign-in" }),
+      openInNewTab: async () => {},
+      goto: async () => {},
+      challenge: async () => (shown() ? HCAPTCHA : null),
+      afterChallenge: async (from, after) => {
+        state.afterCalls.push(`${from}/${after}`);
+        if (!state.solved) return { accepted: [], result: "no-answer" };
+        state.phase = "create";
+        return { accepted: [], result: "next", screen: "create" };
+      },
+      contentText: async () => (state.phase === "application" ? "Candidate Profile\nResume\nNext" : "")
+    };
+    const page: BrowserPage = {
+      ...fakePage(ICIMS_LOGIN, ICIMS_LOGIN_CONTROLS),
+      bodyText: async () => "Fixture Robotics Careers\nSoftware Powered by iCIMS",
+      visibleChallenge: async () => null,
+      candidateSurface: async () => surface
+    };
+    return Object.assign(page, { icims });
+  };
+}
+
+/** The pipeline's automatic run met iCIMS's CAPTCHA after the email step's Next and held the host (no session). */
+async function icimsAccountHold(database: DatabaseSync, dataDir: string, file: string): Promise<string> {
+  const jobId = northstar(database);
+  database.prepare("UPDATE jobs SET external_application_url = ? WHERE id = ?").run(ICIMS_LOGIN, jobId);
+  const report = await pass(database, dataDir, icimsSettings(file), icimsScenePages(icimsScene()));
+  expect(report.started).toEqual([]);
+  expect(details(database, jobId)).toContain(`Automatic browser run waiting: ${ICIMS_HOLD_TEXT}`);
+  expect(getIcimsAccount(file, ICIMS_HOST)?.hold).toMatchObject({ kind: "captcha", attempts: 1 });
+  refreshApplicationHolds(database, dataDir);
+  return jobId;
+}
+
 describe("listCaptchaHolds", () => {
-  it("lists every held kind newest first with its detail, and says why each one cannot be solved here", async () => {
+  it("lists every held kind newest first with its detail, and says why each one cannot be solved here when it cannot", async () => {
     const { database, dataDir } = workspace();
     const northstarId = northstar(database);
     prepareApplication(northstarId, { database });
@@ -430,9 +549,19 @@ describe("listCaptchaHolds", () => {
     const workdayJob = stoppedJob(database, northstarId, "Fixture Tools", "https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Fixture-City/Intern_R-1",
       "Automatic browser run waiting: Workday fixture.wd5.myworkdayjobs.com: Workday shows a CAPTCHA on its sign-in step; the agent never solves CAPTCHAs.",
       "2026-11-30T16:00:00.000Z");
+    // Track 114: Jobvite's data-consent step, a pre-form CAPTCHA stop the dashboard does not recognize, and Workday's security check page (CMU's shape).
+    const jobviteJob = stoppedJob(database, northstarId, "Fixture Jobvite", "https://jobs.jobvite.com/fixturerobotics/job/oFixture3",
+      "Automatic browser run needs you: Jobvite at jobs.jobvite.com shows a CAPTCHA on its data-consent step; the agent never solves CAPTCHAs.",
+      "2026-11-30T14:10:00.000Z");
+    const portalJob = stoppedJob(database, northstarId, "Fixture Portal", "https://portal.fixture.test/jobs/1",
+      "Automatic browser run needs you: Fixture Portal at portal.fixture.test shows a CAPTCHA on its sign-up step; the agent never solves CAPTCHAs.",
+      "2026-11-30T14:20:00.000Z");
+    const securityJob = stoppedJob(database, northstarId, "Fixture University", "https://fixture.wd5.myworkdayjobs.com/en-US/External/job/X_R-2",
+      "Automatic browser run needs you: Fixture University's Workday showed a security check instead of the application at https://fixture.wd5.myworkdayjobs.com/en-US/External/job/X_R-2; the agent never solves or bypasses CAPTCHAs or bot checks. Open the posting in your own browser to apply.",
+      "2026-11-30T14:30:00.000Z");
 
     const holds = listCaptchaHolds(database, dataDir, { settings: autoOn, receiptMailbox: false });
-    expect(holds.map((hold) => hold.jobId)).toEqual([workdayJob, icimsJob, oracleJob, srJob, k2QuestionJob, k2Job, k1Job]);
+    expect(holds.map((hold) => hold.jobId)).toEqual([workdayJob, icimsJob, securityJob, portalJob, jobviteJob, oracleJob, srJob, k2QuestionJob, k2Job, k1Job]);
     const byJob = new Map(holds.map((hold) => [hold.jobId, hold]));
     expect(byJob.get(k1Job)).toMatchObject({ kind: "after-submit", runId: k1.id, challenge: "an hCaptcha challenge", site: "jobs.lever.co", solvable: false, blocker: CAPTCHA_NO_MAILBOX_BLOCKER });
     expect(byJob.get(k2Job)).toMatchObject({ kind: "on-form", challenge: "an hCaptcha challenge", company: "Fixture Optics", site: "boards.greenhouse.io" });
@@ -440,8 +569,13 @@ describe("listCaptchaHolds", () => {
       kind: "on-form", solvable: false, blocker: "It also waits for your answers to 1 question(s); answer them in the Answer inbox first."
     });
     expect(byJob.get(srJob)).toMatchObject({ kind: "page", challenge: "a DataDome CAPTCHA page", solvable: false, blocker: CAPTCHA_SMARTRECRUITERS_BLOCKER });
-    expect(byJob.get(oracleJob)).toMatchObject({ kind: "page", solvable: false, blocker: CAPTCHA_OTHER_STEP_BLOCKER });
-    expect(byJob.get(icimsJob)).toMatchObject({ kind: "account", challenge: "iCIMS's CAPTCHA on its account step", solvable: false, blocker: CAPTCHA_ICIMS_BLOCKER });
+    // Track 114: step CAPTCHAs are solvable under the generic checks (these synthetic rows carry Northstar's verified package).
+    expect(byJob.get(oracleJob)).toMatchObject({ kind: "step", challenge: "Oracle's CAPTCHA on its email step", solvable: true, blocker: null });
+    expect(byJob.get(jobviteJob)).toMatchObject({ kind: "step", challenge: "Jobvite's CAPTCHA on its data-consent step", solvable: true, blocker: null });
+    expect(byJob.get(portalJob)).toMatchObject({ kind: "page", challenge: "a CAPTCHA on a step the dashboard does not hand over", solvable: false, blocker: CAPTCHA_OTHER_STEP_BLOCKER });
+    expect(byJob.get(securityJob)).toMatchObject({ kind: "page", challenge: "Workday's security check page", solvable: false, blocker: CAPTCHA_WORKDAY_SECURITY_BLOCKER });
+    // Without the iCIMS account setting no session can take iCIMS's account step.
+    expect(byJob.get(icimsJob)).toMatchObject({ kind: "account", challenge: "iCIMS's CAPTCHA on its account step", solvable: false, blocker: CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER });
     expect(byJob.get(workdayJob)).toMatchObject({ kind: "account", challenge: "Workday's CAPTCHA on its account step", solvable: false, blocker: CAPTCHA_WORKDAY_BLOCKER });
     expect(byJob.has(possibleJob)).toBe(false);
     // With the receipt mailbox the K1 hold's next blocker is its unverified synthetic package, not the mailbox.
@@ -464,6 +598,27 @@ describe("listCaptchaHolds", () => {
       .toBe("Auto-apply is off (INTERNSHIP_AGENT_AUTO_APPLY), so the agent does not start runs.");
     process.env.INTERNSHIP_AGENT_MANUAL_ONLY = "1";
     expect(captchaHoldFor(database, dataDir, jobId, { settings: autoOn })?.blocker).toBe("Manual checklist mode is on; nothing runs automatically.");
+    database.close();
+  });
+
+  it("lists an iCIMS account-step CAPTCHA as solvable until the host's account exists", async () => {
+    const { database, dataDir } = workspace();
+    const file = join(dataDir, "config", "icims-accounts.json");
+    const jobId = await icimsAccountHold(database, dataDir, file);
+    const settings = icimsSettings(file);
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false }))
+      .toMatchObject({ kind: "account", challenge: "iCIMS's CAPTCHA on its account step", site: ICIMS_HOST, solvable: true, blocker: null });
+    const entry = getIcimsAccount(file, ICIMS_HOST)!;
+    const noPassword = `iCIMS ${ICIMS_HOST}: an iCIMS account exists for your email at ${ICIMS_HOST} but no password is saved. Sign in at ${ICIMS_HOST} yourself, then start the run yourself.`;
+    putIcimsAccount(file, { ...entry, hold: { kind: "exists-no-password", reason: noPassword, at: new Date().toISOString(), attempts: 1 } });
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ solvable: false, blocker: noPassword });
+    putIcimsAccount(file, { ...entry, account: "created", hold: null });
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ solvable: false, blocker: CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER });
+    putIcimsAccount(file, entry);
+    expect(captchaHoldFor(database, dataDir, jobId, { settings: icimsSettings(file, "someone-else@example.test"), receiptMailbox: false })).toMatchObject({
+      solvable: false,
+      blocker: "iCIMS accounts: your profile email does not match the account email (INTERNSHIP_AGENT_ACCOUNT_EMAIL, else INTERNSHIP_AGENT_WORKDAY_ACCOUNT_EMAIL), so no iCIMS account step ran."
+    });
     database.close();
   });
 });
@@ -676,9 +831,97 @@ describe("a CAPTCHA session", () => {
     expect(currentCaptchaSession()).toBeNull();
     database.close();
   });
+
+  it("iCIMS account step: hands the CAPTCHA to the candidate, creates the account, and stops at the application with its capture", async () => {
+    const { database, dataDir } = workspace();
+    const file = join(dataDir, "config", "icims-accounts.json");
+    const jobId = await icimsAccountHold(database, dataDir, file);
+    giveLegalName(database, jobId);
+    const settings = icimsSettings(file);
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ kind: "account", solvable: true });
+    const state = icimsScene();
+    const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, icimsScenePages(state), { settings }));
+    expect(started.kind).toBe("account");
+
+    const challenge = await until(inPhase("challenge"), "iCIMS's CAPTCHA");
+    expect(challenge.challenge).toBe("an hCaptcha challenge");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(state.dispatched).toEqual([]);
+    expect(state.creates).toBe(0);
+    expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+
+    const done = await waitForCaptchaSession(started.id);
+    expect(done.outcome?.result).toBe("stopped");
+    expect(done.outcome?.text.startsWith(ICIMS_STOP_START)).toBe(true);
+    expect(state.emailSubmits).toBe(1);
+    expect(state.creates).toBe(1);
+    expect(state.afterCalls).toEqual(["email/sign-in"]);
+    expect(state.dispatched).toHaveLength(2);
+    expect(getIcimsAccount(file, ICIMS_HOST)).toMatchObject({ account: "created", hold: null });
+    const timeline = details(database, jobId);
+    expect(timeline).toContain(CAPTCHA_SESSION_STARTED);
+    expect(timeline).toContain(`${CANDIDATE_SOLVED_PREFIX} (an hCaptcha challenge).`);
+    expect(timeline).toContain(`iCIMS ${ICIMS_HOST}: account created with your email; the password is saved locally.`);
+    expect(timeline.at(-1)?.startsWith(`${CAPTCHA_SESSION_ENDED_PREFIX}${ICIMS_STOP_START}`)).toBe(true);
+    const capture = readJobEvidence(dataDir, jobId).find((entry) => entry.outcome === "icims-application");
+    expect(capture?.text).toContain("Candidate Profile");
+    expect(listBrowserRuns(database, jobId)).toEqual([]);
+    expect(readPipelineLock(dataDir)).toBeNull();
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toBeNull();
+    database.close();
+  });
+
+  it("iCIMS account step: an idle turn leaves the host held", async () => {
+    const { database, dataDir } = workspace();
+    const file = join(dataDir, "config", "icims-accounts.json");
+    const jobId = await icimsAccountHold(database, dataDir, file);
+    giveLegalName(database, jobId);
+    const settings = icimsSettings(file);
+    const state = icimsScene();
+    const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, icimsScenePages(state), {
+      settings, timing: { pollMs: 5, clearedReads: 2, lockPollMs: 10, idleMs: 150 }
+    }));
+    const done = await waitForCaptchaSession(started.id);
+    expect(done.outcome?.result).toBe("timed-out");
+    expect(state.creates).toBe(0);
+    expect(state.dispatched).toEqual([]);
+    expect(getIcimsAccount(file, ICIMS_HOST)?.hold).toMatchObject({ kind: "captcha", reason: ICIMS_HOLD_TEXT, attempts: 2 });
+    expect(details(database, jobId)).toContain(`Automatic browser run waiting: ${ICIMS_HOLD_TEXT}`);
+    expect(readPipelineLock(dataDir)).toBeNull();
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ kind: "account", solvable: true });
+    database.close();
+  });
 });
 
 describe("the handoff controller and page wrapper", () => {
+  it("Track 114: switches the page to candidate reads, and hands over a challenge an adapter's own read sees", async () => {
+    let shown = true;
+    let pressed = false;
+    const surface: CandidateSurface = {
+      startFrames: async (onFrame) => { onFrame({ jpeg: JPEG, width: 1000, height: 800 }); },
+      stopFrames: async () => {},
+      dispatch: async (input) => {
+        if (input.kind === "mouse" && input.type === "mousePressed") pressed = true;
+        if (input.kind === "mouse" && input.type === "mouseReleased" && pressed) shown = false;
+      },
+      challengeRegions: async () => (shown ? [REGION] : []),
+      close: async () => {}
+    };
+    const useCandidateReads = vi.fn();
+    const controller = createHandoffController({ pollMs: 5 });
+    const page = withChallengeHandoff({ ...fakePage(), visibleChallenge: async () => null, candidateSurface: async () => surface, useCandidateReads }, controller);
+    expect(useCandidateReads).toHaveBeenCalledTimes(1);
+    expect(await page.handOffChallenge!(async () => null)).toBe("none");
+    expect(await page.handOffChallenge!()).toBe("none");
+    expect(controller.phase()).toBe("running");
+    const handed = page.handOffChallenge!(async () => (shown ? HCAPTCHA : null));
+    await until(() => controller.phase() === "challenge", "the adapter's challenge");
+    expect(controller.challenge()).toEqual(HCAPTCHA);
+    expect(await controller.relay([press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+    expect(await handed).toBe("cleared");
+    expect(controller.turns()).toBe(1);
+  });
+
   it("refuses input while the agent has the page and before a picture exists", async () => {
     const controller = createHandoffController({ pollMs: 5 });
     expect(await controller.relay([press(INSIDE)])).toEqual({ accepted: 0, refused: [{ index: 0, reason: "the agent has the page now" }] });
@@ -729,6 +972,220 @@ describe("the handoff controller and page wrapper", () => {
     expect(isChallengeFrameSource("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/fixture")).toBe(true);
     expect(isChallengeFrameSource("https://geo.captcha-delivery.com/captcha/?initialCid=FIXTURE")).toBe(true);
     expect(isChallengeFrameSource("https://www.youtube.com/embed/fixture")).toBe(false);
+  });
+});
+
+// Each test builds a migrated, seeded SQLite database, which can take several seconds on a loaded machine.
+describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () => {
+  const CANDIDATE = { email: "jordan@example.test", legalFirstName: "Jordan", legalLastName: "Rivera" };
+  const NO_ANSWER_CREATE = `iCIMS ${ICIMS_HOST}: iCIMS did not answer the create-profile submit, so the account may not exist; the agent does not submit it again. Finish the step at ${ICIMS_HOST} yourself.`;
+
+  /** Scripted iCIMS steps: each call takes the next scripted answer, and a "next" answer moves the screen. A cleared turn returns the screen to the one the CAPTCHA covered. */
+  function scripted(script: { email: IcimsStepResult[]; create?: IcimsStepResult[]; after?: IcimsStepResult[] }) {
+    let screen: IcimsAccountScreen = "email";
+    let covered: IcimsAccountScreen = "email";
+    const calls = { email: 0, create: 0, after: [] as string[] };
+    const move = (from: IcimsAccountScreen, result: IcimsStepResult) => {
+      if (result.result !== "next") return result;
+      if (result.screen === "captcha") covered = from;
+      screen = result.screen;
+      return result;
+    };
+    const steps: IcimsAccountSteps = {
+      screen: async () => screen,
+      submitEmail: async () => { calls.email += 1; return move("email", script.email.shift()!); },
+      createProfile: async (_input, _accept, beforeSubmit) => { calls.create += 1; beforeSubmit(); return move("create", script.create!.shift()!); },
+      signIn: async () => ({ accepted: [], result: "other", detail: "the fake has no sign-in" }),
+      openInNewTab: async () => {},
+      goto: async () => {},
+      challenge: async () => (screen === "captcha" ? HCAPTCHA : null),
+      afterChallenge: async (from, after) => {
+        calls.after.push(`${from}/${after}`);
+        const result = script.after!.shift()!;
+        return result.result === "next" ? move(from, result) : result;
+      }
+    };
+    const clear = () => { screen = covered; };
+    return { steps, calls, clear };
+  }
+
+  function handOffWith(outcomes: Array<"cleared" | "timed-out">, clear: () => void) {
+    const calls = { count: 0 };
+    const handOff = async () => {
+      calls.count += 1;
+      const outcome = outcomes.shift() ?? "cleared";
+      if (outcome === "cleared") clear();
+      return outcome;
+    };
+    return { handOff, calls };
+  }
+
+  function setup() {
+    const { database, dataDir } = workspace();
+    seedDevelopmentData(database);
+    const jobId = (database.prepare("SELECT id FROM jobs LIMIT 1").get() as { id: string }).id;
+    const file = join(dataDir, "config", "icims-accounts.json");
+    return { database, jobId, file };
+  }
+
+  const next = (screen: IcimsAccountScreen): IcimsStepResult => ({ accepted: [], result: "next", screen });
+
+  async function run(setupValues: ReturnType<typeof setup>, steps: IcimsAccountSteps, handOff: (() => Promise<"cleared" | "timed-out" | "cancelled" | "none">) | null) {
+    const { database, jobId, file } = setupValues;
+    return ensureIcimsAccount({ url: () => ICIMS_LOGIN, icims: steps }, {
+      database, jobId, applicationUrl: ICIMS_LOGIN, company: "Fixture Robotics", candidate: CANDIDATE,
+      runtime: { email: "jordan@example.test", file, mailbox: null }, acceptDataConsent: true, handOff
+    });
+  }
+
+  it("continues the create after a cleared CAPTCHA without submitting it again", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("create")], create: [next("captcha")], after: [next("application")] });
+    const turn = handOffWith(["cleared"], fake.clear);
+    expect(await run(values, fake.steps, turn.handOff)).toBe("created");
+    expect(fake.calls).toEqual({ email: 1, create: 1, after: ["create/create"] });
+    expect(turn.calls.count).toBe(1);
+    expect(getIcimsAccount(values.file, ICIMS_HOST)).toMatchObject({ account: "created", hold: null });
+    values.database.close();
+  });
+
+  it("holds as today when iCIMS does not answer the create after the candidate's turn, never submitting it again", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("create")], create: [next("captcha")], after: [{ accepted: [], result: "no-answer" }] });
+    const turn = handOffWith(["cleared"], fake.clear);
+    const held = run(values, fake.steps, turn.handOff);
+    await expect(held).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(held).rejects.toThrow(NO_ANSWER_CREATE);
+    expect(fake.calls.create).toBe(1);
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold?.kind).toBe("interrupted");
+    values.database.close();
+  });
+
+  it("takes the email step again when iCIMS does not answer it after the candidate's turn", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("captcha"), next("create")], create: [next("application")], after: [{ accepted: [], result: "no-answer" }] });
+    const turn = handOffWith(["cleared"], fake.clear);
+    expect(await run(values, fake.steps, turn.handOff)).toBe("created");
+    expect(fake.calls).toEqual({ email: 2, create: 1, after: ["email/sign-in"] });
+    values.database.close();
+  });
+
+  it("holds the host exactly as today when the candidate's turn times out", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("captcha")] });
+    const turn = handOffWith(["timed-out"], fake.clear);
+    const held = run(values, fake.steps, turn.handOff);
+    await expect(held).rejects.toThrow(ICIMS_HOLD_TEXT);
+    expect(turn.calls.count).toBe(1);
+    expect(fake.calls.after).toEqual([]);
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold).toMatchObject({ kind: "captcha", reason: ICIMS_HOLD_TEXT, attempts: 1 });
+    values.database.close();
+  });
+
+  it("gives the candidate at most three turns, then holds as today", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("captcha")], after: [next("captcha"), next("captcha"), next("captcha")] });
+    const turn = handOffWith(["cleared", "cleared", "cleared", "cleared"], fake.clear);
+    await expect(run(values, fake.steps, turn.handOff)).rejects.toThrow(ICIMS_HOLD_TEXT);
+    expect(turn.calls.count).toBe(3);
+    expect(fake.calls.after).toEqual(["email/sign-in", "email/sign-in", "email/sign-in"]);
+    values.database.close();
+  });
+
+  it("without a handoff keeps today's behaviour: the CAPTCHA after the email step holds the host", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("captcha")] });
+    await expect(run(values, fake.steps, null)).rejects.toThrow(ICIMS_HOLD_TEXT);
+    expect(fake.calls).toEqual({ email: 1, create: 0, after: [] });
+    values.database.close();
+  });
+});
+
+// Each test builds a migrated, seeded SQLite database, which can take several seconds on a loaded machine.
+describe("steps before the form in a session", { timeout: 30_000 }, () => {
+  const ORACLE_URL = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email";
+  const ORACLE_HOST = "fixture.fa.ocs.oraclecloud.com";
+  const mailbox: VerificationMailboxFactory = async () => ({ messagesSince: async () => [], close: async () => undefined });
+  const nextTo = (screen: OracleApplyScreen): OracleEmailResult => ({ result: "next", screen, clickedAt: new Date(), accepted: null });
+
+  function oracle(emailResults: OracleEmailResult[], screens: OracleApplyScreen[] = []) {
+    const calls = { submitEmail: 0, formReady: 0 };
+    const steps: OracleApplySteps = {
+      screen: async () => screens.shift() ?? "form",
+      submitEmail: async () => { calls.submitEmail += 1; return emailResults.shift()!; },
+      enterCode: async () => ({ result: "not-entered" }),
+      formReady: async () => { calls.formReady += 1; return true; }
+    };
+    return { steps, calls };
+  }
+
+  function handOffStub(outcome: "cleared" | "timed-out") {
+    const calls = { count: 0 };
+    return { calls, handOffChallenge: async () => { calls.count += 1; return outcome; } };
+  }
+
+  async function oracleStep(page: BrowserPage) {
+    const { database } = workspace();
+    seedDevelopmentData(database);
+    const jobId = (database.prepare("SELECT id FROM jobs LIMIT 1").get() as { id: string }).id;
+    const outcome = await passOracleEmailStep(database, page, { url: ORACLE_URL, title: "Apply", fields: [] }, {
+      jobId, company: "Fixture Oracle", candidateEmail: "jordan@example.test", standing: standingConsentSettings({}),
+      settings: { mailbox, mailboxAddress: "jordan@example.test", stepWait: { timeoutMs: 200, pollMs: 5 } }
+    });
+    database.close();
+    return outcome;
+  }
+
+  it("Oracle: a CAPTCHA on the email step before anything was typed is solved by the candidate, and the step is taken", async () => {
+    const fake = oracle([{ result: "captcha" }, nextTo("form")]);
+    const stub = handOffStub("cleared");
+    const outcome = await oracleStep(Object.assign({ ...fakePage(ORACLE_URL, []), handOffChallenge: stub.handOffChallenge }, { oracle: fake.steps }));
+    expect(outcome.kind).toBe("passed");
+    expect(fake.calls).toEqual({ submitEmail: 2, formReady: 1 });
+    expect(stub.calls.count).toBe(1);
+  });
+
+  it("Oracle: a CAPTCHA after Next is solved by the candidate, and Next is never clicked again", async () => {
+    const fake = oracle([nextTo("captcha")], ["loading", "form"]);
+    const stub = handOffStub("cleared");
+    const outcome = await oracleStep(Object.assign({ ...fakePage(ORACLE_URL, []), handOffChallenge: stub.handOffChallenge }, { oracle: fake.steps }));
+    expect(outcome.kind).toBe("passed");
+    expect(fake.calls).toEqual({ submitEmail: 1, formReady: 1 });
+  });
+
+  it("Oracle: a turn that times out stops as today, and a page outside a session never hands anything over", async () => {
+    const timedOut = oracle([{ result: "captcha" }]);
+    const stub = handOffStub("timed-out");
+    const today = `Oracle Cloud HCM at ${ORACLE_HOST} shows a CAPTCHA on its email step; the agent never solves CAPTCHAs, so nothing was typed. Apply in your own browser.`;
+    expect(await oracleStep(Object.assign({ ...fakePage(ORACLE_URL, []), handOffChallenge: stub.handOffChallenge }, { oracle: timedOut.steps })))
+      .toEqual({ kind: "stopped", reason: today });
+    expect(timedOut.calls.submitEmail).toBe(1);
+    const plain = oracle([{ result: "captcha" }]);
+    expect(await oracleStep(Object.assign(fakePage(ORACLE_URL, []), { oracle: plain.steps }))).toEqual({ kind: "stopped", reason: today });
+    expect(plain.calls.submitEmail).toBe(1);
+  });
+
+  it("Jobvite: a CAPTCHA on the data-consent step is solved by the candidate, and the step is accepted", async () => {
+    const { database } = workspace();
+    seedDevelopmentData(database);
+    const jobId = (database.prepare("SELECT id FROM jobs LIMIT 1").get() as { id: string }).id;
+    const url = "https://jobs.jobvite.com/fixturerobotics/job/oFixture2/apply";
+    const accepted: JobviteConsentOutcome = { result: "accepted", residence: "US Based Applicants (English)", policyText: "Fixture Robotics processes your data to consider your application.", acceptText: "Accept" };
+    const answers: JobviteConsentOutcome[] = [{ result: "captcha" }, accepted];
+    const consent = vi.fn(async () => answers.shift()!);
+    const stub = handOffStub("cleared");
+    const page = Object.assign({ ...fakePage(url, []), handOffChallenge: stub.handOffChallenge }, { jobviteConsent: consent });
+    expect(await acceptJobviteConsentStep(database, page, { jobId, country: "United States" })).toBeNull();
+    expect(consent).toHaveBeenCalledTimes(2);
+    expect(details(database, jobId)).toContain(
+      `Accepted data consent: 'Fixture Robotics processes your data to consider your application.' (Jobvite Data Consent at jobs.jobvite.com; residence "US Based Applicants (English)")`
+    );
+    const timedOut = handOffStub("timed-out");
+    const again = Object.assign({ ...fakePage(url, []), handOffChallenge: timedOut.handOffChallenge }, { jobviteConsent: async (): Promise<JobviteConsentOutcome> => ({ result: "captcha" }) });
+    expect(await acceptJobviteConsentStep(database, again, { jobId, country: "United States" }))
+      .toBe("Jobvite at jobs.jobvite.com shows a CAPTCHA on its data-consent step; the agent never solves CAPTCHAs.");
+    expect(timedOut.calls.count).toBe(1);
+    database.close();
   });
 });
 

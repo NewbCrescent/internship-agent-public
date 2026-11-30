@@ -1,5 +1,6 @@
 import type { Page } from "playwright-core";
 
+import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
 import { findVisibleChallengeIn } from "../challenge";
 import { ensureNameShim } from "../handshake-executor";
 
@@ -217,10 +218,12 @@ const EMPTY: OracleInspection = {
   pinInputs: 0, pinInvalid: false, pinLocked: false, identity: false, alreadyApplied: false, unconfirmedSubmission: false, loading: true
 };
 
-async function read(page: Page): Promise<{ screen: OracleApplyScreen; inspection: OracleInspection }> {
+async function read(page: Page, reads: CandidateReads): Promise<{ screen: OracleApplyScreen; inspection: OracleInspection }> {
   try {
     await ensureNameShim(page);
-    const captcha = (await page.evaluate(findVisibleChallengeIn)) !== null;
+    const seen = await page.evaluate(findVisibleChallengeIn);
+    // Track 114: inside a dashboard CAPTCHA session a solved widget counts as gone.
+    const captcha = (await stillUnsolved(page, seen, reads)) !== null;
     const inspection = await page.locator("body").evaluate(readOracleInspectionIn);
     return { screen: oracleApplyScreenOf(page.url(), inspection, captcha), inspection };
   } catch {
@@ -279,8 +282,8 @@ function redactEmail(text: string, email: string): string {
   return text.replace(new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "[email]");
 }
 
-export function oracleApplySteps(page: Page): OracleApplySteps {
-  const screen = async () => (await read(page)).screen;
+export function oracleApplySteps(page: Page, reads: CandidateReads = createCandidateReads()): OracleApplySteps {
+  const screen = async () => (await read(page, reads)).screen;
 
   async function settle(from: OracleApplyScreen, wait: OracleWaitOptions, early?: (inspection: OracleInspection, screen: OracleApplyScreen) => boolean): Promise<{ screen: OracleApplyScreen; early: boolean } | null> {
     const timeoutMs = wait.timeoutMs ?? 30_000;
@@ -288,7 +291,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
       await page.waitForTimeout(pollMs).catch(() => undefined);
-      const current = await read(page);
+      const current = await read(page, reads);
       if (current.screen !== from && current.screen !== "loading") return { screen: current.screen, early: false };
       if (early && current.screen === from && early(current.inspection, current.screen)) return { screen: current.screen, early: true };
       if (Date.now() >= deadline) return null;
@@ -298,7 +301,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
   return {
     screen,
     async submitEmail(email, accept, wait = {}) {
-      let current = await read(page);
+      let current = await read(page, reads);
       if (current.screen === "captcha") return { result: "captcha" };
       const hasNext = (inspection: OracleInspection) => inspection.emailNext || inspection.emailNextDisabled;
       if (current.screen !== "email" || current.inspection.emailInputs !== 1 || !hasNext(current.inspection)) return { result: "unexpected" };
@@ -307,7 +310,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
       if (needsTerms && !accept(statement)) return { result: "terms-declined", statement };
       if (current.inspection.emailMethodActive === false) {
         await step("the email verification method could not be chosen", () => page.locator("#applyFlowVerifyEmail").first().click({ timeout: 10_000 }));
-        current = await read(page);
+        current = await read(page, reads);
         if (current.screen !== "email" || current.inspection.emailMethodActive !== true || current.inspection.emailInputs !== 1 || !hasNext(current.inspection)) {
           return { result: "unexpected" };
         }
@@ -334,7 +337,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
       const pollMs = wait.pollMs ?? 250;
       const readyBy = Date.now() + 3_000;
       for (;;) {
-        const ready = await read(page);
+        const ready = await read(page, reads);
         if (ready.screen === "email" && ready.inspection.emailNext) break;
         if (Date.now() >= readyBy) throw new OracleApplyStepError("the email step's Next button did not become clickable");
         await page.waitForTimeout(pollMs).catch(() => undefined);
@@ -353,7 +356,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
       return { result: "stuck", detail, accepted };
     },
     async enterCode(code, wait = {}) {
-      const current = await read(page);
+      const current = await read(page, reads);
       if (current.screen !== "pin" || current.inspection.pinInputs === 0 || current.inspection.pinLocked) return { result: "not-entered" };
       try {
         const ids = await page.locator("body").evaluate((root) => {
@@ -373,7 +376,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
         let typed = "";
         for (const id of boxes) typed += await page.locator(`[id="${id}"]`).first().inputValue({ timeout: 10_000 });
         if (typed !== code) return { result: "not-entered" };
-        const again = await read(page);
+        const again = await read(page, reads);
         if (again.screen !== "pin" || (await page.locator(`[${MARK}="verify"]`).count()) === 0) return { result: "not-entered" };
         await tagged(page, "verify").click({ timeout: 10_000 });
       } catch {
@@ -391,7 +394,7 @@ export function oracleApplySteps(page: Page): OracleApplySteps {
       let last = -1;
       let steady = 0;
       for (;;) {
-        const current = await read(page);
+        const current = await read(page, reads);
         if (current.screen !== "form" && current.screen !== "loading") return false;
         let count = 0;
         if (current.screen === "form") {

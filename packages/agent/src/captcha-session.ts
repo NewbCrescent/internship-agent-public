@@ -36,6 +36,7 @@ import type { MailSessionFactory } from "./mail-watch";
 import type { PauseReviewer } from "./pause-review";
 import { acquirePipelineLock } from "./pipeline-lock";
 import { automaticSubmissionsSince, pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
+import { resolveIcimsAccounts } from "./icims-account-service";
 import { readJobEvidence } from "./submit-evidence";
 import type { VoiceDrafter } from "./voice-drafting";
 import { resolveWorkdayAccounts } from "./workday-account-service";
@@ -53,6 +54,7 @@ import type { VerificationMailboxFactory } from "./workday-verification-mail";
  * CAPTCHA the candidate handled after the submit click: it only reads the
  * site's answer. A turn without the candidate's input ends after 10 minutes
  * and the application is held as before.
+ * Track 114: account-step and pre-form step CAPTCHAs (iCIMS's account step, Oracle's email step, Jobvite's data-consent step) are handed over by the adapters' own steps.
  */
 export const CAPTCHA_SESSION_STARTED = "CAPTCHA session started from the dashboard: the agent fills the application in its own browser and hands the CAPTCHA to you.";
 export const CANDIDATE_SOLVED_PREFIX = "CAPTCHA solved by you in the dashboard";
@@ -166,7 +168,9 @@ function liveView(state: SessionState): CaptchaSessionView {
   const widget = challenge !== null && challenge.kind !== "challenge-page";
   const message = phase === "waiting-for-lock" ? "A pipeline pass is using the agent's browser; the session starts when it finishes."
     : phase === "preparing" ? "Checking the application before the browser opens."
-      : phase === "running" ? "The agent is filling the application in its browser. The CAPTCHA appears here when the site shows it."
+      : phase === "running" ? (state.kind === "account"
+        ? "The agent is taking the site's account step in its browser. The CAPTCHA appears here when the site shows it."
+        : "The agent is filling the application in its browser. The CAPTCHA appears here when the site shows it.")
         : phase === "challenge" ? `Solve the CAPTCHA below. Only your clicks reach the page; the agent waits.${widget ? " Clicks outside the CAPTCHA are not sent." : ""}`
           : phase === "watching" ? "The agent clicked Submit before the CAPTCHA appeared. It is reading the site's answer and will not click Submit again; if the form still shows its submit button, click it here."
             : state.outcome?.text ?? "The session ended.";
@@ -385,6 +389,9 @@ async function runSession(
   if (!url) return { result: "failed", text: "The posting has no application address." };
   const accounts = settings.workdayAccounts ? resolveWorkdayAccounts(settings.workdayAccounts, dataDir) : null;
   const runtime = accounts && "runtime" in accounts ? accounts.runtime : null;
+  // As the pipeline resolves it (pipeline-orchestrator.ts), so a session takes iCIMS's account step with the saved account rules.
+  const icims = settings.icimsAccounts ? resolveIcimsAccounts(settings.icimsAccounts, dataDir, options.env) : null;
+  const icimsRuntime = icims && "runtime" in icims ? icims.runtime : null;
   const standing = companyStanding(database, state.jobId, { term: settings.target ?? null });
 
   let run: BrowserRun;
@@ -392,7 +399,7 @@ async function runSession(
     ({ run } = await startBrowserRun(state.jobId, url, {
       database, candidateId, dataDir, openPage: options.openPage, renderPdf: options.renderPdf, voiceDrafter: options.voiceDrafter,
       pauseReviewer: options.pauseReviewer, greenhouseEmbeds: options.greenhouseEmbeds, automatic: true, workdayAccounts: runtime,
-      companyProfile: standing?.profile ?? null, icimsAccounts: null, challengeHandoff: controller
+      companyProfile: standing?.profile ?? null, icimsAccounts: icimsRuntime, challengeHandoff: controller
     }));
   } catch (error) {
     // As advancePipeline records a failed automatic start (pipeline-orchestrator.ts).

@@ -136,6 +136,10 @@ export type BrowserPage = {
   candidateTurns?(): number;
   /** Track 113: hands a whole-page check shown on opening to the candidate (candidate-handoff.ts). */
   handOffPageCheck?(): Promise<void>;
+  /** Track 114: hands a challenge seen by `read` (default: visibleChallenge's own read) to the candidate in a dashboard session; "none" when no challenge is seen. Set only by withChallengeHandoff. */
+  handOffChallenge?(read?: () => Promise<VisibleChallenge | null>): Promise<"cleared" | "timed-out" | "cancelled" | "none">;
+  /** Track 114: inside a dashboard session, adapters count a widget whose token control holds a value as gone (candidate-reads.ts). */
+  useCandidateReads?(): void;
   /**
    * The visible modal dialogs over the page (announcement-dialog.ts
    * readCoveringDialogsIn), read from the DOM without clicking anything; []

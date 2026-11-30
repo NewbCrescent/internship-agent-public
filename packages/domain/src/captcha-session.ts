@@ -7,8 +7,8 @@ import { z } from "zod";
  * these schemas bound what the tab may send. Pure: no I/O.
  */
 
-/** Where a CAPTCHA held the application: after the submit click, on the form, in place of the page, or on a site's account step. */
-export const CAPTCHA_HOLD_KINDS = ["after-submit", "on-form", "page", "account"] as const;
+/** Where a CAPTCHA held the application: after the submit click, on the form, in place of the page, on a step before the form (Oracle's email step, Jobvite's data-consent step), or on a site's account step. */
+export const CAPTCHA_HOLD_KINDS = ["after-submit", "on-form", "page", "step", "account"] as const;
 export type CaptchaHoldKind = (typeof CAPTCHA_HOLD_KINDS)[number];
 
 /** A session's phases, in order; "challenge" and "watching" stream the page to the tab. */

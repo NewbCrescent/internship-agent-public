@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { getDatabase, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, setJobStatus } from "@internship-agent/db";
+import {
+  getDatabase, logApplicationEvent, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, saveVerificationReport, setJobStatus
+} from "@internship-agent/db";
 import type { PauseRecord } from "@internship-agent/domain";
 
 /**
@@ -8,7 +10,9 @@ import type { PauseRecord } from "@internship-agent/domain";
  * first, with the reason one cannot be solved here, and its session endpoints
  * answer only the dashboard's own origin and the active session. Fictional
  * postings and held runs in the disposable demo workspace only; no session
- * is started (no browser opens for a run).
+ * is started (no browser opens for a run). Track 114: an iCIMS account-step
+ * CAPTCHA is listed as an account step with the reason it cannot be solved
+ * while the server has no iCIMS account setting.
  */
 
 const CHALLENGE_QUESTION = "The application shows an hCaptcha challenge. The agent never solves CAPTCHAs or site checks, so this is the only step left for you: finish this application yourself in your browser.";
@@ -48,11 +52,39 @@ function seedHeldByCaptcha(company: string, unique: string, updatedAt: string, p
   return jobId;
 }
 
+const ICIMS_ACCOUNTS_OFF = "iCIMS accounts are off (INTERNSHIP_AGENT_ICIMS_ACCOUNTS), so the agent takes no iCIMS account step; finish it in your own browser.";
+
+/** Track 114: a ready posting whose automatic run waits on iCIMS's account-step CAPTCHA (no run saved). */
+function seedIcimsAccountHold(company: string, unique: string): string {
+  const database = getDatabase();
+  const { jobId } = persistNormalizedPosting(database, {
+    companyName: company, title: "Software Intern", employmentType: "INTERNSHIP", applicationType: "EXTERNAL_ATS",
+    sourceUrl: `https://careers-fixture.icims.com/jobs/9001/job?fixture=${unique}`,
+    externalApplicationUrl: `https://careers-fixture.icims.com/jobs/9001/intern/login?fixture=${unique}`, companyCareersUrl: null,
+    contentHash: `captchas-icims-${unique}-${randomUUID().slice(0, 8)}`,
+    normalizedText: "Software Intern\nFixture posting for the CAPTCHAs tab.",
+    locations: [], compensation: null, requirements: [], technologies: [],
+    constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
+  });
+  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture ready state.");
+  const packageId = randomUUID();
+  const verifiedAt = new Date().toISOString();
+  saveApplicationPackage(database, { id: packageId, jobId, createdAt: verifiedAt, summary: "Fixture", answers: [], bullets: [], claims: [] });
+  saveVerificationReport(database, { packageId, jobId, verifiedAt, checks: [], blocked: false });
+  logApplicationEvent(database, {
+    jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW",
+    detail: "Automatic browser run waiting: iCIMS careers-fixture.icims.com: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at careers-fixture.icims.com yourself."
+  });
+  return jobId;
+}
+
 test("the CAPTCHAs tab lists held applications and its endpoints answer only the dashboard", async ({ page, baseURL }) => {
   const unique = randomUUID().slice(0, 8);
   const newer = `Fixture Captcha Newer ${unique}`;
   const older = `Fixture Captcha Older ${unique}`;
+  const icims = `Fixture Captcha iCIMS ${unique}`;
   const jobIds = [
+    seedIcimsAccountHold(icims, unique),
     seedHeldByCaptcha(newer, unique, "2026-11-30T12:00:00.000Z", [challengePause()]),
     seedHeldByCaptcha(older, unique, "2026-11-30T10:00:00.000Z", [
       challengePause(),
@@ -82,6 +114,14 @@ test("the CAPTCHAs tab lists held applications and its endpoints answer only the
     expect(order.findIndex((text) => text.includes(newer))).toBeLessThan(order.findIndex((text) => text.includes(older)));
     await expect(olderRow.getByRole("button", { name: `Solve the CAPTCHA for ${older} — Software Intern` })).toBeDisabled();
     await expect(olderRow).toContainText("It also waits for your answers to 1 question(s); answer them in the Answer inbox first.");
+    // Track 114: the iCIMS account step, listed with why it cannot be solved here (the test server has no iCIMS account setting).
+    const icimsRow = rows.filter({ hasText: icims });
+    await expect(icimsRow).toHaveCount(1);
+    await expect(icimsRow).toContainText("Account step");
+    await expect(icimsRow).toContainText("iCIMS's CAPTCHA on its account step");
+    await expect(icimsRow).toContainText("careers-fixture.icims.com");
+    await expect(icimsRow.getByRole("button", { name: `Solve the CAPTCHA for ${icims} — Software Intern` })).toBeDisabled();
+    await expect(icimsRow).toContainText(ICIMS_ACCOUNTS_OFF);
 
     const status = await page.request.get("/captchas/session/status");
     expect(status.status()).toBe(200);

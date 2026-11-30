@@ -11,6 +11,7 @@ import { runTraceOf } from "./run-trace";
  * the challenge is gone the run reads the page again and continues exactly
  * as it would with no challenge; a turn that timed out or was cancelled
  * returns the challenge, so the existing hold paths run unchanged.
+ * Track 114 adds handOffChallenge, which hands over a challenge seen by an adapter's own read (iCIMS's content frame, Oracle's and Jobvite's steps).
  */
 export type HandoffOutcome = "cleared" | "timed-out" | "cancelled";
 
@@ -31,6 +32,7 @@ export function withChallengeHandoff<T extends BrowserPage>(page: T, handoff: Ch
   const raw = page.visibleChallenge.bind(page);
   const tokenPresent = page.captchaTokenPresent?.bind(page);
   const openSurface = page.candidateSurface.bind(page);
+  page.useCandidateReads?.();
   const read = async (): Promise<VisibleChallenge | null> => {
     const seen = await raw();
     if (!seen) return null;
@@ -44,8 +46,8 @@ export function withChallengeHandoff<T extends BrowserPage>(page: T, handoff: Ch
     return surface;
   };
   let clicked = false;
-  const handOver = async (seen: VisibleChallenge): Promise<HandoffOutcome> => {
-    const solve = () => handoff.solve({ challenge: seen, stillShown: read, surface: lazySurface, afterSubmitClick: clicked });
+  const handOver = async (seen: VisibleChallenge, reader: () => Promise<VisibleChallenge | null>): Promise<HandoffOutcome> => {
+    const solve = () => handoff.solve({ challenge: seen, stillShown: reader, surface: lazySurface, afterSubmitClick: clicked });
     const trace = runTraceOf(page);
     return trace ? trace.untraced(solve, { resume: true }) : solve();
   };
@@ -53,8 +55,14 @@ export function withChallengeHandoff<T extends BrowserPage>(page: T, handoff: Ch
   page.visibleChallenge = async () => {
     const seen = await read();
     if (!seen) return null;
-    const outcome = await handOver(seen).catch((): HandoffOutcome => "cancelled");
+    const outcome = await handOver(seen, read).catch((): HandoffOutcome => "cancelled");
     return outcome === "cleared" ? read() : seen;
+  };
+  page.handOffChallenge = async (custom) => {
+    const reader = custom ?? read;
+    const seen = await reader().catch(() => null);
+    if (!seen) return "none";
+    return handOver(seen, reader).catch((): HandoffOutcome => "cancelled");
   };
   const clickSubmit = page.clickSubmit.bind(page);
   page.clickSubmit = async () => {
