@@ -4,6 +4,7 @@ import { promptSearchTerms, type EducationRow, type FillDecision } from "@intern
 
 import {
   absentDecisionFields,
+  applyDecisions,
   ashbyFieldPath,
   bareListShowsOption,
   choicesNotTaken,
@@ -3159,5 +3160,105 @@ describe("Oracle pill questions and unread required questions (Track 106, fictio
     expect(plan([adultPill], new Map([["oracle-choice-FIXQ3-43", adult]])).decisions[0]).toMatchObject({ action: "choose", value: "Yes" });
     const title = control({ tag: "input", type: "radio", id: "oracle-choice-title-25", label: "Title", options: ["Doctor", "Miss", "Mr.", "Mrs.", "Ms."] });
     expect(plan([title]).decisions[0]).toMatchObject({ action: "skip" });
+  });
+});
+
+describe("check-all-that-apply questions (Track 111)", () => {
+  // The options are the shape of a held Ashby question (an Amplify posting); the labels are fictional.
+  const LANGUAGES = ["JavaScript / TypeScript", "Python", "Java", "C++", "Go / Rust", "HTML / CSS", "None of the Above"];
+  const LABEL = "Which programming languages do you have experience using through coursework, personal projects, or prior internships/co-ops?";
+  const group = (required = true) => control({ tag: "input", type: "checkbox", widget: "checkbox-group", id: "ia-control-2", label: LABEL, required, options: LANGUAGES });
+  const planWith = (controls: RawControl[], resolutions: Map<string, FieldResolution>) =>
+    planAutofill(recognizeForm("https://jobs.ashbyhq.com/fixture/1/application", "Apply", controls), { profile: {}, resolutions, packageAnswers: [], variantId: null });
+  const languages = (value: string): Map<string, FieldResolution> =>
+    new Map([["ia-control-2", { status: "RESOLVED", key: "programming_languages", scope: "global", display: value, value }]]);
+
+  it("recognizes every checkbox group and a react-select labelled all-that-apply as multi-select, never a radio set", () => {
+    const fields = recognizeFields([
+      group(),
+      control({ tag: "select", widget: "combobox", id: "tools", label: "Which tools do you use? (select all that apply)", options: ["A", "B"] }),
+      control({ tag: "select", id: "native", label: "Pick some", options: ["A", "B"], multiple: true }),
+      control({ tag: "input", type: "radio", name: "lang", label: "Which languages do you know best?", options: ["A", "B"] }),
+      control({ tag: "select", id: "single", label: "Which languages do you know?", options: ["A", "B"] })
+    ]);
+    expect(fields.map((field) => field.multiple ?? false)).toEqual([true, true, true, false, false]);
+  });
+
+  it("picks every offered option a saved programming-languages set names, and only those", () => {
+    const plan = planWith([group()], languages("Python; C++; TypeScript"));
+    expect(plan.decisions).toEqual([expect.objectContaining({
+      fieldId: "ia-control-2", action: "choose", value: "JavaScript / TypeScript; Python; C++",
+      values: ["JavaScript / TypeScript", "Python", "C++"], basis: { kind: "fact", key: "programming_languages", scope: "global" }
+    })]);
+    expect(plan.pauses).toEqual([]);
+  });
+
+  it("never picks None of the Above when nothing saved is offered: a required question pauses, an optional one is skipped", () => {
+    // (A saved "Rust" would pick "Go / Rust" by its part, as "TypeScript" picks "JavaScript / TypeScript".)
+    const required = planWith([group()], languages("Haskell"));
+    expect(required.decisions[0]).toMatchObject({ action: "pause" });
+    expect(required.pauses[0]).toMatchObject({ fieldId: "ia-control-2", multiple: true, fieldKind: "checkbox", suggestedKey: "programming_languages" });
+    expect(planWith([group(false)], languages("Haskell")).decisions[0]).toMatchObject({ action: "skip" });
+    expect(planWith([group()], languages("Rust")).decisions[0]).toMatchObject({ action: "choose", values: ["Go / Rust"] });
+  });
+
+  it("never fills a saved skill set into a field that is not multi-select", () => {
+    const text = control({ tag: "input", type: "text", id: "langs", label: "Programming languages", required: true });
+    const plan = planWith([text], new Map([["langs", { status: "RESOLVED", key: "programming_languages", scope: "global", display: "Python", value: "Python" }]]));
+    expect(plan.decisions[0]).toMatchObject({ action: "pause" });
+    const optional = planWith([{ ...text, required: false }], new Map([["langs", { status: "RESOLVED", key: "programming_languages", scope: "global", display: "Python", value: "Python" }]]));
+    expect(optional.decisions[0]).toMatchObject({ action: "skip" });
+  });
+
+  it("answers from a saved several-option answer to the same question", () => {
+    const plan = planWith([group()], new Map([["ia-control-2", { status: "REMEMBERED_ANSWER", answerId: "00000000-0000-4000-8000-000000000111", answer: "Python; Java", answerKey: "python java", answerKind: "option" }]]));
+    expect(plan.decisions[0]).toMatchObject({ action: "choose", value: "Python; Java", values: ["Python", "Java"], basis: { kind: "question_answer" } });
+  });
+
+  it("records a held multi-select question's pause with the flag", () => {
+    const plan = planWith([group()], new Map());
+    expect(plan.pauses[0]).toMatchObject({ fieldId: "ia-control-2", multiple: true, options: LANGUAGES });
+  });
+
+  describe("in applyDecisions", () => {
+    const form = recognizeForm("https://jobs.ashbyhq.com/fixture/1/application", "Apply", [group()]);
+    const decision: FillDecision = {
+      fieldId: "ia-control-2", action: "choose", value: "Python; C++", values: ["Python", "C++"],
+      basis: { kind: "fact", key: "programming_languages", scope: "global" }, reason: "r", pause: null
+    };
+    const page = (calls: string[], withSets: boolean): BrowserPage => ({
+      url: () => "https://jobs.ashbyhq.com/fixture/1/application",
+      title: async () => "Apply",
+      collectControls: async () => [],
+      bodyText: async () => "",
+      fillField: async () => undefined,
+      chooseOption: async (target, option) => { calls.push(`one:${target.id}:${option}`); },
+      ...(withSets ? { chooseOptions: async (target: { id: string }, options: string[]) => { calls.push(`set:${target.id}:${options.join("|")}`); } } : {}),
+      setChecked: async () => undefined,
+      uploadFile: async () => undefined,
+      clickSubmit: async () => { throw new Error("never clicked"); },
+      screenshot: async () => undefined,
+      close: async () => undefined
+    });
+
+    it("hands a several-option decision to chooseOptions with exactly its values", async () => {
+      const calls: string[] = [];
+      const result = await applyDecisions(page(calls, true), form, [decision]);
+      expect(calls).toEqual(["set:ia-control-2:Python|C++"]);
+      expect(result).toMatchObject({ applied: 1, unfilled: [] });
+    });
+
+    it("reports the field unfilled on a page that cannot choose several options", async () => {
+      const calls: string[] = [];
+      const result = await applyDecisions(page(calls, false), form, [decision]);
+      expect(calls).toEqual([]);
+      expect(result.unfilled).toEqual([{ fieldId: "ia-control-2", reason: "this page cannot choose several options" }]);
+    });
+
+    it("keeps a single-option choose on chooseOption", async () => {
+      const calls: string[] = [];
+      await applyDecisions(page(calls, true), form, [{ ...decision, value: "Python", values: undefined }]);
+      expect(calls).toEqual(["one:ia-control-2:Python"]);
+    });
   });
 });

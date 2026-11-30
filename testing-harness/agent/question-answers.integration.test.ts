@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -12,11 +13,12 @@ import {
   listBrowserRuns,
   LOCAL_CANDIDATE_ID,
   replaceCoursework,
+  saveBrowserRun,
   saveCandidateFact,
   saveQuestionAnswer
 } from "@internship-agent/db";
 import type { RawControl } from "@internship-agent/browser";
-import { formatCourseworkAnswer, type CourseworkSet, type PauseRecord } from "@internship-agent/domain";
+import { formatCourseworkAnswer, type BrowserRun, type CourseworkSet, type PauseRecord } from "@internship-agent/domain";
 import {
   answerRunPause,
   cancelBrowserRun,
@@ -717,6 +719,104 @@ describe("pnpm profile:answers --promote (Track 79, fictional score)", () => {
     expect(await runProfileAnswersCommand(["--profile", "demo", "--promote", ref, "--key", "how_heard"], deps)).toBe(2);
     expect(await runProfileAnswersCommand(["--profile", "demo", "--dry-run"], deps)).toBe(2);
     expect(await runProfileAnswersCommand(["--profile", "demo", "--promote", "ffffffff", "--key", "sat_score"], deps)).toBe(1);
+    ws.database.close();
+  });
+});
+
+describe("check-all-that-apply questions (Track 111)", () => {
+  // The option lists are the shapes of two held Ashby questions (an Amplify posting); every answer here is fictional.
+  const LANGUAGES = ["JavaScript / TypeScript", "Python", "Java", "C++", "Go / Rust", "HTML / CSS", "None of the Above"];
+  const FRAMEWORKS = ["Python", "PyTorch", "TensorFlow / Keras", "Scikit-learn", "R", "SQL", "None of the Above"];
+  const LANGUAGES_LABEL = "Which programming languages do you have experience using through coursework, personal projects, or prior internships/co-ops?";
+  const MIXED_LABEL = "Which programming languages and ML frameworks do you use regularly for data modeling or AI development?";
+  const languagesGroup: RawControl = { tag: "input", type: "checkbox", widget: "checkbox-group", id: "ia-control-2", label: LANGUAGES_LABEL, required: true, options: LANGUAGES };
+
+  async function startHeld(ws: Workspace, controls: RawControl[]): Promise<BrowserRun> {
+    const report = await startBrowserRun(ws.jobId, HANDSHAKE_URL, {
+      database: ws.database, dataDir: ws.dataDir, openPage: async () => fakePage({ controls }), voiceDrafter: null, pauseReviewer: null
+    });
+    return report.run;
+  }
+
+  /** Another held run on the same job with one checkbox-group pause (a second paused application the re-check must reach). */
+  function heldRun(ws: Workspace, like: BrowserRun, label: string, options: string[]): BrowserRun {
+    const now = new Date().toISOString();
+    const pause: PauseRecord = {
+      fieldId: "ia-control-3", label, question: `How should "${label}" be answered?`, suggestedKey: null, suggestedScope: null,
+      safeguard: false, sensitive: false, upload: false, status: "open", answer: null, draft: null, fieldKind: "checkbox", options, multiple: true
+    };
+    return saveBrowserRun(ws.database, {
+      ...like, id: randomUUID(), status: "paused-needs-input",
+      decisions: [{ fieldId: pause.fieldId, action: "pause", value: null, basis: null, reason: "Needs the candidate.", pause: { question: pause.question, key: null, scope: null, safeguard: false } }],
+      pauses: [pause], submissionApprovedAt: null, createdAt: now, updatedAt: now
+    });
+  }
+
+  const languagesFact = (ws: Workspace) => getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "programming_languages", { kind: "global" });
+
+  it("saves the chosen languages from run:answer and answers other held lists with the matching options only", async () => {
+    const ws = workspace();
+    const run = await startHeld(ws, [languagesGroup, langsText, submitButton]);
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.pauses[0]).toMatchObject({
+      fieldId: "ia-control-2", fieldKind: "checkbox", multiple: true, options: LANGUAGES, suggestedKey: "programming_languages", status: "open"
+    });
+    const mixed = heldRun(ws, run, MIXED_LABEL, FRAMEWORKS);
+    const nothing = heldRun(ws, run, LANGUAGES_LABEL, ["Haskell", "OCaml", "None of the Above"]);
+
+    const output: string[] = [];
+    const deps = cliDeps(ws, [languagesGroup, langsText, submitButton], output, []);
+    expect(await runQuestionsCommand(["--run", run.id.slice(0, 8), "--profile", "demo"], deps)).toBe(0);
+    expect(output.some((line) => line.includes('checkbox, several allowed ("A; B")') && line.includes("would be saved as programming languages you have used"))).toBe(true);
+
+    output.length = 0;
+    expect(await runAnswerCommand(["--run", run.id.slice(0, 8), "--q", "1", "--answer", "C++; python", "--profile", "demo"], deps)).toBe(0);
+    expect(output.join("\n")).toContain(`Q1 saved for reuse as programming languages you have used: "${LANGUAGES_LABEL}"`);
+    expect(output.join("\n")).not.toContain("C++");
+    expect(getBrowserRun(ws.database, run.id)?.pauses[0]).toMatchObject({ status: "answered", answer: "Python; C++" });
+    expect(languagesFact(ws)).toMatchObject({
+      value: "Python; C++", source: "user", sourceDetail: { kind: "remembered_answer", question: LANGUAGES_LABEL }
+    });
+    expect(eventDetails(ws).join("\n")).not.toContain("C++");
+
+    // The re-check answered the mixed question with the one offered option the saved languages name, and left the list with none open.
+    expect(getBrowserRun(ws.database, mixed.id)?.pauses[0]).toMatchObject({ status: "answered", answer: "Python", suggestedKey: "programming_languages" });
+    expect(getBrowserRun(ws.database, nothing.id)?.pauses[0]).toMatchObject({ status: "open", answer: null });
+
+    // A later answer on another list adds to the saved set; it never removes an item.
+    const grown = await answerRunPause(nothing.id, "ia-control-3", "OCaml", true, { database: ws.database });
+    expect(grown.outcome).toEqual({ saved: true, store: "fact", factKey: "programming_languages" });
+    expect(languagesFact(ws)?.value).toBe("Python; C++; OCaml");
+    ws.database.close();
+  });
+
+  it("refuses an unknown option or None combined with another without echoing it, and saves nothing for None alone, a mixed question, or --once", async () => {
+    const ws = workspace();
+    const run = await startHeld(ws, [languagesGroup, langsText, submitButton]);
+    const output: string[] = [];
+    const deps = cliDeps(ws, [languagesGroup, langsText, submitButton], output, []);
+    expect(await runAnswerCommand(["--run", run.id.slice(0, 8), "--q", "1", "--answer", "Python; None of the Above", "--profile", "demo"], deps)).toBe(1);
+    expect(output.at(-1)).toBe('Not answered: "None of the Above" cannot be combined with other choices.');
+    expect(await runAnswerCommand(["--run", run.id.slice(0, 8), "--q", "1", "--answer", "Python; Fixturelang", "--profile", "demo"], deps)).toBe(1);
+    expect(output.at(-1)).toContain("Choice 2 of 2 is not one of the offered options");
+    expect(output.join("\n")).not.toContain("Fixturelang");
+    expect(getBrowserRun(ws.database, run.id)?.pauses[0]?.status).toBe("open");
+
+    const none = await answerRunPause(run.id, "ia-control-2", "none of the above", true, { database: ws.database });
+    expect(none.outcome).toMatchObject({ saved: false, reason: "skill_set_none" });
+    expect(none.run.pauses[0]).toMatchObject({ status: "answered", answer: "None of the Above" });
+    const mixed = heldRun(ws, run, MIXED_LABEL, FRAMEWORKS);
+    expect((await answerRunPause(mixed.id, "ia-control-3", "Python; PyTorch", true, { database: ws.database })).outcome)
+      .toMatchObject({ saved: false, reason: "skill_set_mixed" });
+    const once = heldRun(ws, run, LANGUAGES_LABEL, LANGUAGES);
+    expect((await answerRunPause(once.id, "ia-control-3", "Java", false, { database: ws.database })).outcome)
+      .toMatchObject({ saved: false, reason: "not_requested" });
+    expect(languagesFact(ws)).toBeNull();
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "ml_frameworks", { kind: "global" })).toBeNull();
+
+    output.length = 0;
+    expect(await runAnswerCommand(["--profile", "demo"], deps)).toBe(2);
+    expect(output[0]).toContain('several options of a check-all-that-apply question: --answer "Option A; Option B"');
     ws.database.close();
   });
 });

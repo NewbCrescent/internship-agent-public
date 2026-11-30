@@ -47,7 +47,7 @@ import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
 import { matchSuggestion } from "./autofill-planner";
 import { createCandidateSurface, type CandidateSurface } from "./candidate-surface";
 import { findCaptchaTokenIn, findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
-import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
+import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, ORACLE_MULTI_ID_PREFIX, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
 import {
   capturePostSubmitEvidence,
   classifyUnconfirmed,
@@ -91,6 +91,13 @@ export type BrowserPage = {
   bodyText(): Promise<string>;
   fillField(field: BrowserField, value: string): Promise<void>;
   chooseOption(field: BrowserField, option: string): Promise<void>;
+  /**
+   * (Track 111) Makes a multi-select question show exactly `options`: every
+   * other chosen option is cleared first, then the wanted ones are chosen, and
+   * the page is read back until it shows exactly that set (else
+   * FieldUnfillable). Pages without it report a several-option decision unfilled.
+   */
+  chooseOptions?(field: BrowserField, options: string[]): Promise<void>;
   setChecked(field: BrowserField, checked: boolean): Promise<void>;
   uploadFile(field: BrowserField, path: string): Promise<void>;
   clickSubmit(): Promise<void>;
@@ -257,7 +264,8 @@ export function unfilledPause(field: BrowserField, reason: string, runId?: strin
       answer: null,
       draft: null,
       fieldKind: field.kind,
-      ...(field.options?.length ? { options: field.options } : {})
+      ...(field.options?.length ? { options: field.options } : {}),
+      ...(field.multiple ? { multiple: true } : {})
     }
   };
 }
@@ -519,6 +527,17 @@ export async function applyDecisions(
       case "choose": {
         const value = decision.value;
         if (value === null) throw new Error(`Choose decision for ${field.id} carries no value.`);
+        // (Track 111) A multi-select choose leaves exactly its `values` chosen.
+        const values = decision.values;
+        if (values?.length) {
+          const chooseOptions = page.chooseOptions?.bind(page);
+          if (!chooseOptions) {
+            unfilled.push({ fieldId: field.id, reason: "this page cannot choose several options" });
+            break;
+          }
+          await attempt(field, () => chooseOptions(field, values));
+          break;
+        }
         await attempt(field, () => page.chooseOption(field, value));
         break;
       }
@@ -969,6 +988,11 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       await control.fill(value, { timeout: 10_000 });
     },
     chooseOption: async (field, option) => {
+      // (Track 111) Oracle's multi-select pill list: one option means that option alone.
+      if (field.id.startsWith(ORACLE_MULTI_ID_PREFIX)) {
+        await chooseOraclePills(page, within(), root(), field, [option]);
+        return;
+      }
       // (Track 106) Oracle's single-choice pill list: never the generic radio paths below (their last fallback checks the first
       // radio named like the option anywhere on the page).
       if (field.kind === "radio" && field.id.startsWith(ORACLE_CHOICE_ID_PREFIX)) {
@@ -1106,6 +1130,60 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       } else {
         await within().getByRole("radio", { name: option }).first().check({ timeout: 10_000 });
       }
+    },
+    chooseOptions: async (field, options) => {
+      // (Track 111) Oracle's multi-select pill list.
+      if (field.id.startsWith(ORACLE_MULTI_ID_PREFIX)) {
+        await chooseOraclePills(page, within(), root(), field, options);
+        return;
+      }
+      if (field.kind === "select") {
+        const control = await locateField(field);
+        const shape = await control.evaluate((element) => ({
+          nativeMultiple: element instanceof HTMLSelectElement && element.multiple,
+          reactSelect: element.getAttribute("role") === "combobox" && Boolean(element.closest('[class*="select__control"]'))
+        }), undefined, { timeout: 10_000 });
+        if (shape.nativeMultiple) {
+          await control.selectOption(options.map((label) => ({ label })), { timeout: 10_000 });
+          const wanted = new Set(options.map(choiceText));
+          const exact = async (): Promise<boolean> => {
+            const chosen = await control.evaluate((element) => Array.from((element as HTMLSelectElement).selectedOptions)
+              .map((option) => option.label || option.value), undefined, { timeout: 2_000 }).catch(() => null);
+            if (!chosen) return false;
+            const shown = new Set(chosen.map(choiceText));
+            return shown.size === wanted.size && [...wanted].every((text) => shown.has(text));
+          };
+          await readBackExactSet(page, exact);
+          return;
+        }
+        if (shape.reactSelect) {
+          await chooseComboboxOptions(page, control, field, options);
+          return;
+        }
+        throw new FieldUnfillable("this list takes one option");
+      }
+      if (field.kind === "checkbox") {
+        // The group: its tag, else (Ashby redrew the form) the redrawn tagged group, else the element with its id, else the
+        // boxes sharing its name (Lever's "checkboxes" question).
+        const tagged = within().locator(`[data-ia-checkbox-group="${cssValue(field.id)}"]`);
+        let group: Locator | null = (await tagged.count().catch(() => 0)) === 1 ? tagged : null;
+        if (!group && TAGGED_CONTROL.test(field.id)) group = await redrawnTagged(field);
+        if (!group) {
+          const byId = within().locator(idSelector(field.id));
+          if ((await byId.count().catch(() => 0)) === 1) group = byId;
+        }
+        if (group) {
+          await setGroupOptions(page, group, root(), group.locator('input[type="checkbox"]'), options);
+          return;
+        }
+        const named = within().locator(`input[type="checkbox"][name="${cssValue(field.id)}"]`);
+        if ((await named.count().catch(() => 0)) >= 2) {
+          await setGroupOptions(page, within(), root(), named, options);
+          return;
+        }
+        throw new FieldUnfillable("the question is no longer on the page");
+      }
+      throw new FieldUnfillable("this question takes one option");
     },
     setChecked: async (field, checked) => {
       const box = await locateField(field);
@@ -1601,6 +1679,161 @@ async function chooseOraclePill(page: Page, scope: Page | Locator, rootLocator: 
     await page.waitForTimeout(200);
   }
   throw new FieldUnfillable("the site did not keep the choice");
+}
+
+/**
+ * (Track 111) Waits until `exact` reads true twice 200 ms apart (a site that puts a choice back does so after the click),
+ * up to 10 reads; otherwise the field is unfillable.
+ */
+async function readBackExactSet(page: Page, exact: () => Promise<boolean>): Promise<void> {
+  let seen = false;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const now = await exact();
+    if (now && seen) return;
+    seen = now;
+    await page.waitForTimeout(200);
+  }
+  throw new FieldUnfillable("the site did not keep the choices");
+}
+
+/** (Track 111) Whether an option read from the page is the wanted option: the same text, or a "…"-clipped option by its prefix. */
+function sameChoice(shown: string, wanted: string): boolean {
+  const current = choiceText(shown);
+  const target = choiceText(wanted);
+  if (current === target) return true;
+  return target.endsWith("…") && current.startsWith(target.slice(0, -1).trimEnd());
+}
+
+/**
+ * (Track 111) Leaves exactly `options` checked in a checkbox group (`boxes`, with `scope` holding their labels). Every
+ * wanted option must be exactly one box (tagged `data-ia-checkbox-option` by collectControlsIn, collected again once when a
+ * box lacks it), all before any click. Boxes checked but not wanted are cleared first, then the wanted unchecked ones are
+ * checked; a box already as wanted is never clicked. A box is clicked through its own `label[for]` (Ashby draws the
+ * choice from its own state), else set directly, else through its enclosing label. A disabled box that needs a change is
+ * unfillable. Then the group is read back until it shows exactly the set (readBackExactSet).
+ */
+async function setGroupOptions(page: Page, scope: Locator | Page, rootLocator: Locator, boxes: Locator, options: string[]): Promise<void> {
+  type BoxState = { option: string; checked: boolean; id: string; disabled: boolean };
+  const read = async (): Promise<BoxState[]> => boxes.evaluateAll((elements) => elements.map((element) => {
+    const box = element as HTMLInputElement;
+    const owner = box.id ? document.querySelector(`label[for="${CSS.escape(box.id)}"]`) : null;
+    const wrapper = box.closest(".ashby-application-form-input-checkbox-group-option");
+    return {
+      option: box.getAttribute("data-ia-checkbox-option") ?? (owner?.textContent ?? box.closest("label")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+      checked: box.checked || Boolean(wrapper?.hasAttribute("data-checked")),
+      id: box.id,
+      disabled: box.disabled
+    };
+  }));
+  await ensureNameShim(page);
+  const tagged = await boxes.evaluateAll((elements) => elements.every((element) => element.hasAttribute("data-ia-checkbox-option")));
+  if (!tagged) await rootLocator.evaluate(collectControlsIn).catch(() => []);
+  const states = await read();
+  if (states.length === 0) throw new FieldUnfillable("the question is no longer on the page");
+  const wanted = new Set<number>();
+  for (const option of options) {
+    const matches = states.flatMap((state, index) => (sameChoice(state.option, option) ? [index] : []));
+    if (matches.length === 0) throw new FieldUnfillable("the option was not found");
+    if (matches.length > 1) throw new FieldUnfillable("more than one option matched");
+    wanted.add(matches[0]!);
+  }
+  const changes = [
+    ...states.flatMap((state, index) => (state.checked && !wanted.has(index) ? [{ index, checked: false }] : [])),
+    ...states.flatMap((state, index) => (!state.checked && wanted.has(index) ? [{ index, checked: true }] : []))
+  ];
+  if (changes.some((change) => states[change.index]!.disabled)) throw new FieldUnfillable("the site does not let this choice be changed");
+  for (const change of changes) {
+    const box = boxes.nth(change.index);
+    const id = states[change.index]!.id;
+    const label = id ? scope.locator(`label[for="${cssValue(id)}"]`) : null;
+    if (label && (await label.count().catch(() => 0)) === 1) {
+      await label.click({ timeout: 10_000 });
+      continue;
+    }
+    try {
+      await box.setChecked(change.checked, { timeout: 10_000 });
+    } catch {
+      const enclosing = box.locator("xpath=ancestor::label[1]");
+      if ((await enclosing.count().catch(() => 0)) !== 1) throw new FieldUnfillable("the site did not keep the choices");
+      await enclosing.click({ timeout: 10_000 });
+    }
+  }
+  await readBackExactSet(page, async () => {
+    const now = await read().catch(() => null);
+    return now !== null && now.length === states.length && now.every((state, index) => state.checked === wanted.has(index));
+  });
+}
+
+/**
+ * (Track 111) Leaves exactly `options` chosen in a react-select isMulti list (Greenhouse's "mark all that apply"): each
+ * chip not wanted is removed with its own remove control, each wanted option not shown is chosen (chooseComboboxOption),
+ * the menu is closed, and the chips are read back until they show exactly the set. A list without react-select's multi
+ * value container takes one option and is unfillable here.
+ */
+async function chooseComboboxOptions(page: Page, control: Locator, field: BrowserField, options: string[]): Promise<void> {
+  const box = control.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), "select__control")][1]');
+  if ((await box.count().catch(() => 0)) !== 1) throw new FieldUnfillable("this list takes one option");
+  if ((await box.locator('[class*="value-container--is-multi"]').count().catch(() => 0)) === 0) throw new FieldUnfillable("this list takes one option");
+  const chips = box.locator('[class*="multi-value__label"]');
+  const shown = async (): Promise<string[]> => chips.allInnerTexts().catch(() => [] as string[]);
+  const wanted = (text: string): boolean => options.some((option) => sameChoice(text, option));
+  // Each removal redraws the chips, so they are read again after every click.
+  for (let removals = 0; removals < 100; removals += 1) {
+    const index = (await shown()).findIndex((text) => !wanted(text));
+    if (index < 0) break;
+    const remove = chips.nth(index).locator("xpath=..").locator('[class*="multi-value__remove"]');
+    if ((await remove.count().catch(() => 0)) !== 1) throw new FieldUnfillable("the site does not let this choice be changed");
+    await remove.click({ timeout: 10_000 });
+    await page.waitForTimeout(100);
+  }
+  for (const option of options) {
+    if ((await shown()).some((text) => sameChoice(text, option))) continue;
+    await chooseComboboxOption(page, control, field, option);
+  }
+  await settleOpenMenus(page);
+  await readBackExactSet(page, async () => {
+    const now = await shown();
+    return now.length === options.length && now.every(wanted) && options.every((option) => now.some((text) => sameChoice(text, option)));
+  });
+}
+
+/**
+ * (Track 111) Leaves exactly `options` pressed in Oracle CE's multi-select pill list (collectControlsIn tags it
+ * `data-ia-pill-group`): each wanted option must be exactly one pill, all before any click; each pill whose state differs
+ * from wanted is clicked once (a disabled one is unfillable), then the list is read back until it shows exactly the set.
+ * A list whose tag a redraw dropped is collected again once (tags only).
+ */
+async function chooseOraclePills(page: Page, scope: Page | Locator, rootLocator: Locator, field: BrowserField, options: string[]): Promise<void> {
+  const selector = `ul[data-ia-pill-group="${cssValue(field.id)}"]`;
+  let group = scope.locator(selector);
+  if ((await group.count().catch(() => 0)) !== 1) {
+    await ensureNameShim(page);
+    await rootLocator.evaluate(collectControlsIn).catch(() => []);
+    group = scope.locator(selector);
+    if ((await group.count().catch(() => 0)) !== 1) throw new FieldUnfillable("the question is no longer on the page");
+  }
+  const buttons = group.locator("button.cx-select-pill-section");
+  await ensureNameShim(page);
+  const read = () => buttons.evaluateAll((elements) => elements.map((element) => ({
+    text: element.querySelector(".cx-select-pill-name")?.textContent ?? element.textContent ?? "",
+    chosen: element.getAttribute("aria-checked") === "true" || element.getAttribute("aria-pressed") === "true" || element.classList.contains("cx-select-pill-section--selected"),
+    disabled: (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true"
+  })));
+  const states = await read();
+  const wanted = new Set<number>();
+  for (const option of options) {
+    const matches = states.flatMap((state, index) => (sameChoice(state.text, option) ? [index] : []));
+    if (matches.length === 0) throw new FieldUnfillable("the option was not found");
+    if (matches.length > 1) throw new FieldUnfillable("more than one option matched");
+    wanted.add(matches[0]!);
+  }
+  const changes = states.flatMap((state, index) => (state.chosen !== wanted.has(index) ? [index] : []));
+  if (changes.some((index) => states[index]!.disabled)) throw new FieldUnfillable("the site does not let this choice be changed");
+  for (const index of changes) await buttons.nth(index).click({ timeout: 10_000 });
+  await readBackExactSet(page, async () => {
+    const now = await read().catch(() => null);
+    return now !== null && now.length === states.length && now.every((state, index) => state.chosen === wanted.has(index));
+  });
 }
 
 /** A tag collectControlsIn gives a control with neither id nor name (refOf). */
@@ -2738,6 +2971,9 @@ export function collectControlsIn(root: Element): RawControl[] {
   const ORACLE_CHOICE = "oracle-choice-";
   const UNREAD_QUESTION = "unread-question-";
   const ORACLE_PILLS = 'ul.cx-select-pills-container[role="radiogroup"]';
+  // (Track 111) Copy of form-recognition.ts ORACLE_MULTI_ID_PREFIX; Oracle's multi-select pill list (cx-multiselectlist-form-element).
+  const ORACLE_MULTI = "oracle-multi-";
+  const ORACLE_MULTI_PILLS = 'ul.cx-select-pills-container[role="list"]';
   /** (Track 106) An Oracle CE question label marked required: Oracle draws the asterisk with CSS, so the class or the star span says it. */
   const oracleRequired = (label: Element | null | undefined): boolean => Boolean(label
     && (label.classList.contains("input-row__label--required") || label.querySelector(".input-row__label--required-star")));
@@ -2775,6 +3011,35 @@ export function collectControlsIn(root: Element): RawControl[] {
       required: oracleRequired(label) || group.getAttribute("aria-required") === "true" || MARKER.test(rawLabel),
       options,
       value: chosen ? pillText(chosen) || undefined : undefined
+    };
+  };
+  /**
+   * (Track 111) Oracle CE's multi-select pill list (`cx-multiselectlist-form-element`, public CE bundle 2607.26):
+   * `ul.cx-select-pills-container[role=list] > li > button.cx-select-pill-section[aria-pressed]`, no native input. One
+   * checkbox question that takes several options, read like oraclePillQuestion: id ORACLE_MULTI + the label's `for`, else
+   * the row's `data-qa`, else the list's data-ia-control tag; the list is tagged `data-ia-pill-group="<field id>"`. Null for
+   * a list with fewer than two options (Preact may not have filled it yet; that row stays an unread question).
+   */
+  const oracleMultiPillQuestion = (group: Element): RawControl | null => {
+    const buttons = Array.from(group.querySelectorAll("button")).filter((button) => button.closest("ul.cx-select-pills-container") === group);
+    const options = buttons.map(pillText).filter(Boolean);
+    if (options.length < 2) return null;
+    const row = group.closest(".input-row");
+    const label = oracleRowLabel(row);
+    const rawLabel = textOf(label) || collapse(group.getAttribute("aria-label"));
+    const key = collapse(label?.getAttribute("for")) || collapse(group.closest("[data-qa]")?.getAttribute("data-qa")) || refOf(group);
+    const id = `${ORACLE_MULTI}${key}`;
+    group.setAttribute("data-ia-pill-group", id);
+    const chosen = buttons.filter(pillChosen).map(pillText).filter(Boolean);
+    return {
+      tag: "input",
+      type: "checkbox",
+      multiple: true,
+      id,
+      label: unstar(rawLabel) || undefined,
+      required: oracleRequired(label) || group.getAttribute("aria-required") === "true" || MARKER.test(rawLabel),
+      options,
+      value: chosen.length ? chosen.join(", ") : undefined
     };
   };
   /**
@@ -2831,6 +3096,17 @@ export function collectControlsIn(root: Element): RawControl[] {
         if (!groupsDone.has(pills)) {
           groupsDone.add(pills);
           const question = oraclePillQuestion(pills);
+          if (question) controls.push(question);
+        }
+        continue;
+      }
+      // (Track 111) A button of Oracle's multi-select pill list: the list is read once, as one checkbox question; its
+      // buttons are never button controls.
+      const multiPills = element.closest(ORACLE_MULTI_PILLS);
+      if (multiPills && root.contains(multiPills)) {
+        if (!groupsDone.has(multiPills)) {
+          groupsDone.add(multiPills);
+          const question = oracleMultiPillQuestion(multiPills);
           if (question) controls.push(question);
         }
         continue;
@@ -2971,6 +3247,8 @@ export function collectControlsIn(root: Element): RawControl[] {
         namesDone.add(`checkbox:${input.name}`);
         const rawLabel = questionLabelNear(input) || nameLabel(input.name);
         const checked = boxes.filter((box) => box.checked).map(optionLabel).filter(Boolean);
+        // (Track 111) Each box is tagged with its own option text, as the fieldset branch does, so an option set is found by text.
+        for (const box of boxes) box.setAttribute("data-ia-checkbox-option", optionLabel(box));
         controls.push({
           tag: "input",
           type: "checkbox",
@@ -2995,8 +3273,11 @@ export function collectControlsIn(root: Element): RawControl[] {
     const describedBy = input.getAttribute("aria-describedby") ?? "";
     if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox"
       && (/(?:^|\s)select__input(?:\s|$)/.test(input.className) || describedBy.includes("react-select-"))) {
-      const shown = input.closest('[class*="select__control"]')?.querySelector('[class*="single-value"]')?.textContent?.trim();
-      controls.push({ tag: "select", widget: "combobox", id: input.id || undefined, name: input.name || undefined, label, required, options: [], value: shown || undefined });
+      const control = input.closest('[class*="select__control"]');
+      const shown = control?.querySelector('[class*="single-value"]')?.textContent?.trim();
+      // (Track 111) A react-select isMulti list ("mark all that apply") draws its value container with `value-container--is-multi`.
+      const multi = Boolean(control?.querySelector('[class*="value-container--is-multi"]'));
+      controls.push({ tag: "select", widget: "combobox", id: input.id || undefined, name: input.name || undefined, label, required, options: [], value: shown || undefined, ...(multi ? { multiple: true } : {}) });
       continue;
     }
     const options = input instanceof HTMLSelectElement
@@ -3028,11 +3309,14 @@ export function collectControlsIn(root: Element): RawControl[] {
       value: listbox ? collapse(input.value) || undefined : undefined,
       widget: input instanceof HTMLInputElement && typeAhead(input) ? "autocomplete" : undefined,
       ref: input.id || input.name ? undefined : refOf(input),
-      listbox
+      listbox,
+      // (Track 111) A native `<select multiple>` takes several options.
+      ...(input instanceof HTMLSelectElement && input.multiple ? { multiple: true } : {})
     });
   }
   // (Track 106) A required Oracle CE question whose row holds no control the agent reads (a native input, text area, list,
-  // or a single-choice pill list with options; e.g. a multi-select pill list or a widget drawn without an input) becomes
+  // a single-choice pill list with options, or (Track 111) a multi-select pill list with two or more options; e.g. a
+  // widget drawn without an input) becomes
   // one `unread-question` control, so planAutofill pauses on it instead of the site refusing the submit. Rows in the
   // profile-import box, the chatbot, or a cookie manager, hidden rows, and a row showing Oracle's loading placeholder
   // (`.cx-select--loading`, Track 104) are left out.
@@ -3045,6 +3329,8 @@ export function collectControlsIn(root: Element): RawControl[] {
     if (row.closest(CONSENT_ROOTS) || row.closest('.apply-flow-block--profile-import, .apply-flow-profile-import, [id^="oda-"], .oda-chat-wrapper')) continue;
     if (row.getClientRects().length === 0 || getComputedStyle(row).visibility === "hidden") continue;
     if (row.querySelector(`input:not([type="hidden"]), textarea, select, .cx-select--loading, ${ORACLE_PILLS} button`)) continue;
+    // (Track 111) A multi-select pill list with two or more options is read as a multi-select question; with 0–1 it stays unread.
+    if (Array.from(row.querySelectorAll(ORACLE_MULTI_PILLS)).some((list) => list.querySelectorAll("button").length >= 2)) continue;
     controls.push({ tag: "input", type: "unread-question", id: `${UNREAD_QUESTION}${refOf(row)}`, label: unstar(textOf(label)) || undefined, required: true });
   }
   return controls;

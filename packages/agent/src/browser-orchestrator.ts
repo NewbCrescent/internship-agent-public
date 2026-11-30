@@ -122,6 +122,7 @@ import {
   boundPauseQuestion,
   factDefinitions,
   highSchoolPlaceOf,
+  isMultiSelectField,
   isSteppedRun,
   isWorkdayErrorPauseId,
   manualOnly,
@@ -129,11 +130,15 @@ import {
   parseWorkdayUrl,
   planApplicationHistory,
   scopeKey,
+  SKILL_SET_FACT_KEYS,
+  skillSetKeysFor,
+  formatMultiSelectAnswer,
   standingConsentSettings,
   uncapturedSiteRun,
   workdaySiteKey,
   type QuestionAliasTarget,
   type QuestionResolution,
+  type SkillSetKey,
   type StandingConsentSettings
 } from "@internship-agent/domain";
 import type {
@@ -160,6 +165,7 @@ import {
 } from "./base-resume-service";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
 import { answerCandidateQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
+import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
 import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy";
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { greenhouseSecurityCodeLookup } from "./greenhouse-security-code";
@@ -800,6 +806,23 @@ async function resolveFields(
       }
       continue;
     }
+    // (Track 111) A check-all-that-apply question about programming languages or ML frameworks reads the saved skill sets
+    // (never the mapper, whose coursework rule would read "through coursework"); none saved waits for the candidate.
+    const skillKeys = isMultiSelectField(field) ? skillSetKeysFor(field.label) : [];
+    if (skillKeys.length > 0) {
+      const saved = savedSkillSet(database, LOCAL_CANDIDATE_ID, skillKeys);
+      if (saved) {
+        const joined = formatMultiSelectAnswer(saved.items);
+        resolutions.set(field.id, { status: "RESOLVED", key: saved.key, scope: "global", display: joined, value: joined });
+      } else {
+        resolutions.set(field.id, {
+          status: "NEEDS_INPUT",
+          key: skillKeys.length === 1 ? skillKeys[0]! : null,
+          scope: skillKeys.length === 1 ? "global" : null
+        });
+      }
+      continue;
+    }
     const resolution = await resolveCandidateQuestion(field.label, { ...context, fieldKind: field.kind }, { database });
     if (resolution.status === "RESOLVED" && resolution.fact) {
       resolutions.set(field.id, {
@@ -1367,7 +1390,14 @@ export async function answerRunPause(
   let outcome: PauseAnswerOutcome;
   // What the saved answer is, for recording this exact wording against it.
   let aliasTarget: QuestionAliasTarget | null = null;
-  if (plan.path === "fact") {
+  if (plan.path === "fact" && SKILL_SET_FACT_KEYS.has(plan.key)) {
+    // (Track 111) A skill set grows by the options the candidate chose; a "None"-only answer saves nothing. No wording is recorded.
+    if (!remember) outcome = usedOnce("not_requested");
+    else {
+      const saved = saveSkillSetAnswer(database, LOCAL_CANDIDATE_ID, plan.key as SkillSetKey, chosen.options ?? [], pause.label);
+      outcome = saved === null ? usedOnce("skill_set_none") : { saved: true, store: "fact", factKey: plan.key };
+    }
+  } else if (plan.path === "fact") {
     try {
       // (Track 92b) An own pronoun question is saved by its label; the wrapped question ("How should … be answered?") is not on the allow-list.
       const resolution: QuestionResolution = await answerCandidateQuestion({ question: plan.key === "pronouns" ? pause.label : pause.question, answer, remember, context }, { database });
@@ -1518,7 +1548,8 @@ export async function recheckRunPauses(
     // Planned as required: a pause record does not keep whether the field was optional.
     const field: BrowserField = {
       id: pause.fieldId, label: pause.label, kind: pause.fieldKind, required: true,
-      ...(pause.options?.length ? { options: pause.options } : {})
+      ...(pause.options?.length ? { options: pause.options } : {}),
+      ...(pause.multiple ? { multiple: true } : {})
     };
     const sensitiveRole = isSensitiveRole(classifyFieldRole(field));
     if (pause.sensitive || sensitiveRole) {
@@ -1601,7 +1632,8 @@ export async function recheckRunPauses(
     let targetText: string;
     switch (match.basis.kind) {
       case "fact":
-        target = { kind: "fact", factKey: match.basis.key, scopeKey: match.basis.scope };
+        // (Track 111) A skill set is matched by its question's kind, never by a recorded wording.
+        target = SKILL_SET_FACT_KEYS.has(match.basis.key) ? null : { kind: "fact", factKey: match.basis.key, scopeKey: match.basis.scope };
         targetText = savedAnswerTargetText({ kind: "fact", key: match.basis.key, scope: match.basis.scope });
         break;
       case "profile":
@@ -1826,7 +1858,8 @@ export async function continueBrowserRun(
         decisions.push(answered);
         continue;
       }
-      if (field && resolution?.status === "RESOLVED") {
+      // (Track 111) A saved skill set is planned by today's plan (fresh), which picks only the matching options.
+      if (field && resolution?.status === "RESOLVED" && !SKILL_SET_FACT_KEYS.has(resolution.key)) {
         const answered = answeredPauseDecision(field, resolution.display, { kind: "fact", key: resolution.key, scope: resolution.scope });
         if (answered) {
           decisions.push(answered.action === "skip" ? answered : { ...answered, reason: "Candidate memory now answers this pause." });

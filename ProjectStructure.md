@@ -14,6 +14,8 @@ Shared Zod schemas, candidate-fact definitions, provenance types, scope rules, a
 
 `answer-inbox.ts` holds the answer inbox's submission schema (Track 110).
 
+`multi-select.ts` (Track 111) holds check-all-that-apply questions: the multi-select field and pause tests, the "A; B" answer parser with its exclusive-option rule, and the saved skill sets' question classification, option matching, and union.
+
 `term-availability.ts` (Track 89) answers internship term lists, summer availability confirmations, and availability-dates boxes from the saved availability window (`internshipTermAnswer`), and `withoutCoveredTerm` reads away the summer term and spans the window covers; `on-site-relocation.ts` picks the one "Yes, I will relocate …" option for a saved on-site Yes with a saved U.S.-wide relocation Yes (`onSiteRelocationOption`).
 
 ## `packages/db`
@@ -46,6 +48,8 @@ Application orchestration: candidate workspace operations, deterministic semanti
 
 `src/answer-inbox.ts` (Track 110) lists held runs' open questions for the dashboard's answer inbox (`listAnswerInbox`, `openPauseRoute`, which `pnpm run:questions` also uses) and submits a batch through `answerRunPause` under the pipeline lock (`submitInboxAnswers`); `src/dashboard-schedule.ts` and `scripts/schedule-dashboard.ts` back `pnpm dashboard:schedule`.
 
+`src/skill-sets.ts` (Track 111) reads the candidate's saved skill sets (programming languages, ML frameworks) for check-all-that-apply questions and grows them only from the candidate's own answers.
+
 `src/captcha-holds.ts` (Track 113) lists the applications a CAPTCHA holds and why one cannot be solved in the dashboard; `src/captcha-session.ts` runs one candidate-assisted CAPTCHA session at a time (pipeline lock, reopen or cancel of the held run, a fresh automatic run with the policy's submit, timeline events); `src/captcha-handoff.ts` is the controller between the run and the candidate (frames in memory, the only input relay); `reopenForCandidateCaptcha` in `src/automatic-retry.ts` reopens an after-submit CAPTCHA hold behind a fresh receipt check; and `src/dashboard-schedule.ts` runs the dashboard service under `xvfb-run` when it is installed.
 
 `src/submit-evidence.ts` writes and reads post-submit evidence (the screenshot, redacted visible text, query-stripped URL, and invalid fields a submit click left when no confirmation was recognized; local, mode 600, never sent anywhere) and Workday evidence (a step Workday would not save, for the run; an account-step stop, for the job, with no run) and covering-dialog evidence (once per run, the first field a modal dialog over the form leaves unfilled: the dialog's redacted text, role, aria attributes, and button labels, read by `readCoveringDialogsIn` in the browser's `src/announcement-dialog.ts`); `scripts/run-evidence.ts` backs `pnpm run:evidence --run <ref>` and `--job <ref>`.
@@ -75,6 +79,8 @@ Posting ingestion and normalization: text normalization that defines the span co
 Workable application forms (`apply.workable.com`, Track 77) are the `workable` kind in `packages/browser/src/ats/classifier.ts` and `ats/adapters.ts`, read by the generic filler, whose `collectControlsIn` in `handshake-executor.ts` reads Workable's Yes/No options (native radios inside `role="radio"` elements) and skips newsletter and subscribe boxes by their container; `siteWallReason` in `site-navigation.ts` names Paycom's "Getting You Started" step as a wall; their fixtures are `testing-harness/browser/fixtures/workable-application.html`, `newsletter-footer-posting.html`, and `subscription-application.html`.
 
 `testing-harness/browser/fixtures/ashby-hear-about.html` (Track 88, modelled) is Ashby's "How did you hear about us?" type-ahead, driven by `greenhouse-fixture-run.ts`.
+
+`testing-harness/browser/fixtures/ashby-multi-select.html` (Track 111; group markup shape captured 2026-11-27, labels fictional) is two Ashby check-all-that-apply groups, driven by `greenhouse-fixture-run.ts`.
 
 `testing-harness/browser/fixtures/oracle-ce-address.html` (Track 103; phone row captured 2026-11-29, popups derived from Oracle's public CE bundle; Track 104: address-block markup captured 2026-11-27/29, dependent-list behaviour derived from the bundle) is an Oracle one-page section with the grid and listbox releases of its lists, driven by `oracle-apply-run.ts`.
 

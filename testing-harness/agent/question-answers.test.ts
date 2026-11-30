@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { planAutofill, type FieldResolution } from "@internship-agent/browser";
 import type { BrowserField, RecognizedForm } from "@internship-agent/domain";
 
-import { answeredPauseDecision } from "../../packages/agent/src/question-answers";
+import type { PauseRecord } from "@internship-agent/domain";
+
+import { answeredPauseDecision, answerForPause, planPauseMemory } from "../../packages/agent/src/question-answers";
 
 // Autofill planning with question-memory answers: pure planner checks, no database or browser.
 const ANSWER_ID = "6f1d0c1e-8f3a-4c2b-9d7e-1a2b3c4d5e6f";
@@ -124,5 +126,51 @@ describe("answered pause decisions", () => {
     expect(answeredPauseDecision(upload, "See attached", null)).toBeNull();
     const text: BrowserField = { id: "editor", label: "Favorite editor", kind: "text", required: true };
     expect(answeredPauseDecision(text, "Vim", null)).toMatchObject({ action: "fill", value: "Vim" });
+  });
+});
+
+describe("check-all-that-apply answers (Track 111)", () => {
+  // The options are the shape of two held Ashby questions (an Amplify posting); no candidate answer appears here.
+  const LANGUAGES = ["JavaScript / TypeScript", "Python", "Java", "C++", "Go / Rust", "HTML / CSS", "None of the Above"];
+  const LABEL = "Which programming languages do you have experience using through coursework, personal projects, or prior internships/co-ops?";
+  const MIXED = "Which programming languages and ML frameworks do you use regularly for data modeling or AI development?";
+  const pause = (label: string, extra: Partial<PauseRecord> = {}): PauseRecord => ({
+    fieldId: "ia-control-2", label, question: `How should "${label}" be answered?`, suggestedKey: null, suggestedScope: null,
+    safeguard: false, sensitive: false, upload: false, status: "open", answer: null, draft: null, fieldKind: "checkbox",
+    options: LANGUAGES, ...extra
+  });
+  const field: BrowserField = { id: "ia-control-2", label: LABEL, kind: "checkbox", required: true, options: LANGUAGES, multiple: true };
+
+  it("reads a several-option answer to a checkbox-group pause, in offered order", () => {
+    expect(answerForPause(pause(LABEL), "C++; python")).toEqual({ value: "Python; C++", offered: true, options: ["Python", "C++"] });
+    expect(answerForPause(pause(LABEL), "None of the Above")).toEqual({ value: "None of the Above", offered: true, options: ["None of the Above"] });
+  });
+
+  it("refuses an unknown option or None combined with another, without echoing the answer", () => {
+    expect(() => answerForPause(pause(LABEL), "Python; Fixturelang")).toThrow("Choice 2 of 2 is not one of the offered options");
+    expect(() => answerForPause(pause(LABEL), "Python; Fixturelang")).not.toThrow("Fixturelang");
+    expect(() => answerForPause(pause(LABEL), "Python; None of the Above")).toThrow("cannot be combined with other choices");
+  });
+
+  it("turns a several-option answer into a choose with exactly those values", () => {
+    expect(answeredPauseDecision(field, "Python; C++", null)).toMatchObject({ action: "choose", value: "Python; C++", values: ["Python", "C++"] });
+    expect(answeredPauseDecision(field, "Python; Fixturelang", null)).toBeNull();
+  });
+
+  it("lets the AI review answer one option only", () => {
+    expect(answeredPauseDecision(field, "Python; C++", null, { allowSet: false })).toBeNull();
+    const one = answeredPauseDecision(field, "Python", null, { allowSet: false });
+    expect(one).toMatchObject({ action: "choose", value: "Python" });
+    expect(one?.values).toBeUndefined();
+  });
+
+  it("saves a languages answer as the programming-languages fact, not as coursework", async () => {
+    await expect(planPauseMemory(pause(LABEL), { companyName: "Fixture Amplify", context: {} })).resolves.toEqual({ path: "fact", key: "programming_languages" });
+    await expect(planPauseMemory(pause(LABEL), { companyName: "Fixture Amplify", context: {}, answer: "Python; C++" })).resolves.toEqual({ path: "fact", key: "programming_languages" });
+  });
+
+  it("uses a mixed question's answer and a None-only answer for this run only", async () => {
+    await expect(planPauseMemory(pause(MIXED), { companyName: "Fixture Amplify", context: {}, answer: "Python" })).resolves.toEqual({ path: "once", reason: "skill_set_mixed" });
+    await expect(planPauseMemory(pause(LABEL), { companyName: "Fixture Amplify", context: {}, answer: "None of the Above" })).resolves.toEqual({ path: "once", reason: "skill_set_none" });
   });
 });

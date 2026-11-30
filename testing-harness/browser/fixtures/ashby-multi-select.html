@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><title>Robotics Software Intern @ Fixture Robotics</title>
+</head>
+<body>
+  <!--
+    A fictional Ashby application page ("Fixture Robotics"); every text, uuid, and host name here is fictional.
+    fixture: captured 2026-11-27 (structure only, Track 111): the markup shape of an Ashby check-all-that-apply group
+    from the stop evidence of a held run (Strava, run <run id>, an "(mark all that apply)" question). Ashby draws each
+    group as a fieldset `_container _fieldEntry ashby-application-form-input-checkbox-group` whose first child is the
+    question title label (for= the field path, which names no element); each option is a div
+    `ashby-application-form-input-checkbox-group-option` holding a span with an svg and the checkbox, whose id is
+    "<form render id>_<field path>-labeled-checkbox-<n>" and whose NAME IS ITS OWN OPTION TEXT, then the option's own
+    label[for]. The capture showed every box unchecked; the checked state here follows the native input and mirrors it
+    as the option's `data-checked` (modelled). The required title class `_required_fx3` is modelled from Ashby's other
+    titles. The question texts and options are fictional.
+    ?checked=Java   pre-checks "Java" in the first group (a saved draft's earlier choice).
+    ?keep=0         the site puts "C++" back unchecked a moment after it is checked (the choice is not kept).
+    window.fixture.groups records the checked option names per group, by question, on every change.
+  -->
+  <form class="ashby-application-form-container" onsubmit="return false">
+    <div data-field-path="33333333-aaaa-4bbb-8ccc-000000000001" data-field-entry-id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001">
+      <fieldset class="_container_fx3 _fieldEntry_fx3 ashby-application-form-input-checkbox-group" data-question="languages">
+        <label class="_heading_fx3 _required_fx3 _label_fx3 ashby-application-form-question-title" for="33333333-aaaa-4bbb-8ccc-000000000001">Which fixture programming languages have you used in class or projects?</label>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-0" name="Fixturescript / Typefixture"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-0" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Fixturescript / Typefixture</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-1" name="Python"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-1" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Python</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-2" name="Java"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-2" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Java</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-3" name="C++"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-3" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">C++</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-4" name="None of the Above"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000001-labeled-checkbox-4" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">None of the Above</label></div>
+      </fieldset>
+    </div>
+    <div data-field-path="33333333-aaaa-4bbb-8ccc-000000000002" data-field-entry-id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002">
+      <fieldset class="_container_fx3 _fieldEntry_fx3 ashby-application-form-input-checkbox-group" data-question="tools">
+        <label class="_heading_fx3 _label_fx3 ashby-application-form-question-title" for="33333333-aaaa-4bbb-8ccc-000000000002">Which fixture lab tools have you used? (mark all that apply)</label>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-0" name="Fixture Scope"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-0" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Fixture Scope</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-1" name="Fixture Bench"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-1" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Fixture Bench</label></div>
+        <div class="_option_fx3 ashby-application-form-input-checkbox-group-option"><span class="ashby-application-form-input-checkbox-group-option-checkbox _container_fx3"><svg></svg><input type="checkbox" id="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-2" name="Fixture Probe"></span><label for="44444444-dddd-4eee-8fff-000000000000_33333333-aaaa-4bbb-8ccc-000000000002-labeled-checkbox-2" class="_label_fx3 ashby-application-form-input-checkbox-group-option-label">Fixture Probe</label></div>
+      </fieldset>
+    </div>
+    <button type="submit" class="ashby-application-form-submit-button">Submit Application</button>
+  </form>
+  <script>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const keep = params.get("keep") !== "0";
+      const record = () => {
+        const groups = {};
+        for (const group of document.querySelectorAll("fieldset[data-question]")) {
+          groups[group.dataset.question] = Array.from(group.querySelectorAll('input[type="checkbox"]')).filter((box) => box.checked).map((box) => box.name);
+          // Ashby draws a chosen option from its own state; here the option wrapper mirrors the box.
+          for (const box of group.querySelectorAll('input[type="checkbox"]')) {
+            box.closest(".ashby-application-form-input-checkbox-group-option").toggleAttribute("data-checked", box.checked);
+          }
+        }
+        window.fixture = { groups };
+      };
+      const saved = params.get("checked");
+      if (saved) {
+        for (const box of document.querySelectorAll('fieldset[data-question="languages"] input[type="checkbox"]')) if (box.name === saved) box.checked = true;
+      }
+      record();
+      document.addEventListener("change", (event) => {
+        const box = event.target;
+        if (!keep && box instanceof HTMLInputElement && box.name === "C++" && box.checked) {
+          // The site refuses the choice a moment later.
+          setTimeout(() => { box.checked = false; record(); }, 50);
+        }
+        record();
+      });
+    })();
+  </script>
+</body>
+</html>

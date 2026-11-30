@@ -414,7 +414,8 @@ export function workdayErrorPauses(stepName: string, form: RecognizedForm, error
         answer: null,
         draft: null,
         fieldKind: field.kind,
-        ...(field.options?.length ? { options: field.options } : {})
+        ...(field.options?.length ? { options: field.options } : {}),
+        ...(field.multiple ? { multiple: true } : {})
       });
       continue;
     }
@@ -550,7 +551,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         return;
       }
       if ((await box.locator('input[type="checkbox"]').count()) >= 2) {
-        await chooseWorkdayCheckbox(page, box, option);
+        await chooseWorkdayCheckboxes(page, box, [option]);
         return;
       }
       if (!(await box.locator('button[aria-haspopup="listbox"]').count())) {
@@ -564,6 +565,15 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         // The option is never echoed: it may be a legal answer.
         throw new Error(`Workday's list for "${field.label}" did not offer the planned option.`);
       }
+    },
+    // (Track 111) A Workday checkbox group left with exactly the given options checked.
+    chooseOptions: async (field, options) => {
+      const box = container(field);
+      if ((await box.locator('input[type="checkbox"]').count()) >= 2) {
+        await chooseWorkdayCheckboxes(page, box, options);
+        return;
+      }
+      throw new FieldUnfillable("this question takes one option");
     },
     setChecked: async (field, checked) => {
       await container(field).locator('input[type="checkbox"]').first().setChecked(checked);
@@ -750,14 +760,14 @@ async function chooseWorkdayRadio(page: Page, box: Locator, option: string): Pro
 }
 
 /**
- * (Track 95) Checks the one box of a Workday checkbox group whose option label, read as collectWorkdayControlsIn reads it
- * (its label[for] text, else its wrapping label, else aria-label, else value), is the planned option, and unchecks every
- * other box (a saved draft's earlier choice), so the group ends with exactly that option. A box Playwright cannot check or
- * uncheck is clicked through its label (else a dispatched click), and the group is read back for up to 2 s. Throws
- * FieldUnfillable with a plain reason (the option is never echoed): no or several boxes carry the option, or the page did
- * not keep the choice.
+ * (Track 95) Checks the boxes of a Workday checkbox group whose option labels, read as collectWorkdayControlsIn reads them
+ * (its label[for] text, else its wrapping label, else aria-label, else value), are the planned options, and unchecks every
+ * other box (a saved draft's earlier choice), so the group ends with exactly those options ((Track 111) one option, as
+ * before, or several for a check-all-that-apply question). A box Playwright cannot check or uncheck is clicked through its
+ * label (else a dispatched click), and the group is read back for up to 2 s. Throws FieldUnfillable with a plain reason
+ * (the options are never echoed): no or several boxes carry an option, or the page did not keep the choices.
  */
-async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): Promise<void> {
+async function chooseWorkdayCheckboxes(page: Page, box: Locator, options: string[]): Promise<void> {
   await ensureNameShim(page);
   const read = () => box.evaluate((element, wanted) => {
     const textOf = (node: Element | null | undefined) => (node?.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -765,13 +775,17 @@ async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): 
       (input.id ? textOf(element.ownerDocument.querySelector(`label[for="${CSS.escape(input.id)}"]`)) : "") ||
       textOf(input.closest("label")) || input.getAttribute("aria-label")?.trim() || input.getAttribute("value") || "";
     const boxes = Array.from(element.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
-    const matches = boxes.map((input, position) => ({ position, label: labelOf(input) })).filter((entry) => entry.label === wanted);
-    const target = matches.length === 1 ? matches[0]!.position : matches.length === 0 ? -1 : -2;
-    return { target, checked: boxes.map((input, position) => (input.checked ? position : -1)).filter((position) => position >= 0) };
-  }, option);
+    const labels = boxes.map(labelOf);
+    const targets = wanted.map((option) => {
+      const matches = labels.flatMap((label, position) => (label === option ? [position] : []));
+      return matches.length === 1 ? matches[0]! : matches.length === 0 ? -1 : -2;
+    });
+    return { targets, checked: boxes.map((input, position) => (input.checked ? position : -1)).filter((position) => position >= 0) };
+  }, options);
   const first = await read();
-  if (first.target === -1) throw new FieldUnfillable("the option was not found");
-  if (first.target === -2) throw new FieldUnfillable("more than one option matched");
+  if (first.targets.includes(-1)) throw new FieldUnfillable("the option was not found");
+  if (first.targets.includes(-2)) throw new FieldUnfillable("more than one option matched");
+  const wanted = new Set(first.targets);
   const boxes = box.locator('input[type="checkbox"]');
   const viaLabel = async (input: Locator): Promise<boolean> => {
     const id = await input.getAttribute("id").catch(() => null);
@@ -783,7 +797,7 @@ async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): 
     return false;
   };
   for (const position of first.checked) {
-    if (position === first.target) continue;
+    if (wanted.has(position)) continue;
     const other = boxes.nth(position);
     try {
       await other.setChecked(false, { timeout: 10_000 });
@@ -791,8 +805,9 @@ async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): 
       await viaLabel(other);
     }
   }
-  const target = boxes.nth(first.target);
-  if (!(await target.isChecked().catch(() => false))) {
+  for (const position of wanted) {
+    const target = boxes.nth(position);
+    if (await target.isChecked().catch(() => false)) continue;
     try {
       await target.check({ timeout: 10_000 });
     } catch {
@@ -801,10 +816,10 @@ async function chooseWorkdayCheckbox(page: Page, box: Locator, option: string): 
   }
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const now = await read().catch(() => null);
-    if (now && now.checked.length === 1 && now.checked[0] === first.target) return;
+    if (now && now.checked.length === wanted.size && now.checked.every((position) => wanted.has(position))) return;
     await page.waitForTimeout(200);
   }
-  throw new FieldUnfillable("the site did not keep the choice");
+  throw new FieldUnfillable(options.length === 1 ? "the site did not keep the choice" : "the site did not keep the choices");
 }
 
 /**

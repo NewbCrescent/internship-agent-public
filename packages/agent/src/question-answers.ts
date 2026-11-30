@@ -5,11 +5,17 @@ import { getCurrentQuestionAnswer } from "@internship-agent/db";
 import {
   COURSEWORK_FACT_KEY,
   checkboxAnswer,
+  formatMultiSelectAnswer,
   genericSaveBlocker,
+  isExclusiveOption,
+  isMultiSelectField,
+  isMultiSelectPause,
   matchOfferedOption,
   normalizeQuestionText,
   notSavedReasonText,
+  parseMultiSelectAnswer,
   questionReuseBlocked,
+  skillSetKeysFor,
   type BrowserField,
   type CandidateFactKey,
   type FillDecision,
@@ -54,6 +60,20 @@ export async function planPauseMemory(
   if (mentionsPronouns(pause.label)) {
     return isOwnPronounsQuestion(pause.label) ? { path: "fact", key: "pronouns" } : { path: "once", reason: "blocked_protected" };
   }
+  // (Track 111) A check-all-that-apply question about programming languages or ML frameworks is a skill set, read by its
+  // label before the mapper (whose coursework rule reads "through coursework" as the coursework question). One kind is
+  // saved as that fact; a question asking for both, or a "None" answer, is used for this run only.
+  if (isMultiSelectPause(pause)) {
+    const keys = skillSetKeysFor(pause.label);
+    if (keys.length >= 2) return { path: "once", reason: "skill_set_mixed" };
+    if (keys.length === 1) {
+      if (input.answer !== undefined) {
+        const parsed = parseMultiSelectAnswer(pause.options ?? [], input.answer);
+        if (parsed.ok && parsed.options.every(isExclusiveOption)) return { path: "once", reason: "skill_set_none" };
+      }
+      return { path: "fact", key: keys[0]! };
+    }
+  }
   const mapper = input.mapper ?? new DeterministicQuestionMapper();
   const mapping = await mapper.map(pause.question, input.context);
   if (mapping.status === "MAPPED" && mapping.key === COURSEWORK_FACT_KEY) return { path: "once", reason: "coursework" };
@@ -82,9 +102,18 @@ export async function planPauseMemory(
   return { path: "question", questionKey: normalizeQuestionText(pause.label) };
 }
 
-/** The answer as the field takes it: an offered option's exact text for a select or radio, Yes/No for a single checkbox. */
-export function answerForPause(pause: PauseRecord, answer: string): { value: string; offered: boolean } {
+/**
+ * The answer as the field takes it: an offered option's exact text for a select or radio, Yes/No for a single checkbox,
+ * and (Track 111) for a check-all-that-apply question the offered options it names ("A; B"), joined by "; " in offered
+ * order, with `options` holding them.
+ */
+export function answerForPause(pause: PauseRecord, answer: string): { value: string; offered: boolean; options?: string[] } {
   if (answer.trim() === "") throw new Error("The answer is empty.");
+  if (isMultiSelectPause(pause)) {
+    const parsed = parseMultiSelectAnswer(pause.options ?? [], answer);
+    if (!parsed.ok) throw new Error(parsed.reason);
+    return { value: formatMultiSelectAnswer(parsed.options), offered: true, options: parsed.options };
+  }
   if ((pause.fieldKind === "select" || pause.fieldKind === "radio") && pause.options?.length) {
     const option = matchOfferedOption(pause.options, answer);
     if (!option) {
@@ -114,13 +143,21 @@ export function rememberedAnswerFor(
 /**
  * The fill decision for a pause the candidate answered, or null when the
  * answer does not fit the field (the pause then reopens): a type-ahead chooses
- * the offered option or types the answer into its suggestion list; a list,
- * radio set, or checkbox group chooses one exactly matching offered option and
- * is never typed into; a single checkbox is checked by a yes and left
- * unchecked by a no; a number box takes only a number; an upload is never
- * answered here; any other field is filled with the answer.
+ * the offered option or types the answer into its suggestion list; (Track 111)
+ * a check-all-that-apply question (a checkbox group, a multi-select list)
+ * chooses exactly the offered options the answer names ("A; B"; `values`),
+ * or, with `allowSet: false` (the AI pause review), one offered option only;
+ * a list or radio set chooses one exactly matching offered option and is never
+ * typed into; a single checkbox is checked by a yes and left unchecked by a
+ * no; a number box takes only a number; an upload is never answered here; any
+ * other field is filled with the answer.
  */
-export function answeredPauseDecision(field: BrowserField, answer: string, basis: FillDecision["basis"]): FillDecision | null {
+export function answeredPauseDecision(
+  field: BrowserField,
+  answer: string,
+  basis: FillDecision["basis"],
+  options: { allowSet?: boolean } = {}
+): FillDecision | null {
   const reason = "The candidate answered this pause during review.";
   const trimmed = answer.trim();
   if (trimmed === "") return null;
@@ -129,9 +166,13 @@ export function answeredPauseDecision(field: BrowserField, answer: string, basis
     const option = field.options?.length ? matchOfferedOption(field.options, answer) : null;
     return choose(option ?? trimmed);
   }
-  if (field.kind === "checkbox" && (field.options?.length ?? 0) >= 2) {
-    const option = matchOfferedOption(field.options!, answer);
-    return option ? choose(option) : null;
+  if (isMultiSelectField(field)) {
+    const parsed = parseMultiSelectAnswer(field.options!, answer);
+    if (!parsed.ok) return null;
+    if (options.allowSet !== false) {
+      return { fieldId: field.id, action: "choose", value: formatMultiSelectAnswer(parsed.options), values: parsed.options, basis, reason, pause: null };
+    }
+    return parsed.options.length === 1 ? choose(parsed.options[0]!) : null;
   }
   if (field.kind === "select" || field.kind === "radio") {
     if (!field.options?.length) return null;

@@ -27,6 +27,8 @@
     and drops the chosen option from the menu; no select__single-value is ever drawn. The
     transgender question is an ordinary single react-select. All option texts are fictional.
     window.fixture.selects records arrays for multi lists and a string for single lists.
+    ?tools=1 (Track 111) adds an optional, non-sensitive multi list "Which fixture tools have you used? (select all
+    that apply)" with the same assumed isMulti markup, for exact-set filling (chips added and removed).
   -->
   <main>
     <form id="application-form">
@@ -55,6 +57,15 @@
   <script>
     const state = { checked: [], selects: {} };
     window.fixture = state;
+    if (new URLSearchParams(location.search).get("tools") === "1") {
+      const tools = document.createElement("div");
+      tools.className = "field-wrapper";
+      tools.dataset.select = "question_7006";
+      tools.dataset.multi = "true";
+      tools.dataset.label = "Which fixture tools have you used? (select all that apply)";
+      tools.dataset.options = "Fixture Lathe|Fixture Mill|Fixture Router|Fixture Saw";
+      document.querySelector(".application--submit").before(tools);
+    }
     for (const host of document.querySelectorAll("[data-select]")) {
       const id = host.dataset.select;
       host.innerHTML = `<div class="select"><div class="select__container">

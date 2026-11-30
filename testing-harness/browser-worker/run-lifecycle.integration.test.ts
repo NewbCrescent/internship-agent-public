@@ -316,6 +316,41 @@ describe("browser run lifecycle", () => {
     database.close();
   });
 
+  it("continues an answered check-all-that-apply question by choosing exactly the answered options (Track 111)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = approvedJobId(database);
+    // The options are the shape of a held Ashby question (an Amplify posting); the label and answer are fictional.
+    const controls: RawControl[] = [
+      {
+        tag: "input", type: "checkbox", widget: "checkbox-group", id: "ia-control-2", required: true,
+        label: "Which programming languages have you used in fixture coursework or projects?",
+        options: ["JavaScript / TypeScript", "Python", "Java", "C++", "Go / Rust", "HTML / CSS", "None of the Above"]
+      },
+      { tag: "button", label: "Submit application" }
+    ];
+    const started = await startBrowserRun(jobId, "https://app.joinhandshake.com/apply/900001", {
+      database, dataDir, openPage: async () => fakePage({ controls }), voiceDrafter: null, pauseReviewer: null
+    });
+    expect(started.run.status).toBe("paused-needs-input");
+    expect(started.run.pauses[0]).toMatchObject({ fieldId: "ia-control-2", multiple: true });
+
+    await answerRunPause(started.run.id, "ia-control-2", "C++; Python", true, { database });
+    const chosen: Array<[string, string[]]> = [];
+    const single: string[] = [];
+    const page = { ...fakePage({ controls }) };
+    page.chooseOption = async (field: BrowserField) => { single.push(field.id); };
+    page.chooseOptions = async (field: BrowserField, options: string[]) => { chosen.push([field.id, options]); };
+    const continued = await continueBrowserRun(started.run.id, { database, dataDir, openPage: async () => page, voiceDrafter: null, pauseReviewer: null });
+    expect(chosen).toEqual([["ia-control-2", ["Python", "C++"]]]);
+    expect(single).toEqual([]);
+    expect(continued.run.status).toBe("awaiting-approval");
+    expect(continued.run.decisions.find((decision) => decision.fieldId === "ia-control-2")).toMatchObject({
+      action: "choose", value: "Python; C++", values: ["Python", "C++"]
+    });
+    database.close();
+  });
+
   it("refuses to start from unapproved packages and to submit without approval", async () => {
     const database = disposableDatabase();
     const dataDir = disposableDataDir();

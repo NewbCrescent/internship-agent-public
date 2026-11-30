@@ -3,6 +3,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { getBrowserRun, getJobPosting, listBrowserRunIdsByStatus, listFitScores } from "@internship-agent/db";
 import {
   factDefinitions,
+  isExclusiveOption,
+  isMultiSelectPause,
   manualOnly,
   normalizeQuestionText,
   notSavedReasonText,
@@ -65,7 +67,8 @@ export async function openPauseRoute(
   return { answerable: true, memory: "once", factKey: null, hint: `this run only (${notSavedReasonText(plan.reason)})` };
 }
 
-export type AnswerInboxInput = "confirm" | "choice" | "yesno" | "text" | "textarea";
+/** (Track 111) "choices": a check-all-that-apply question, answered with several options joined by "; ". */
+export type AnswerInboxInput = "confirm" | "choice" | "choices" | "yesno" | "text" | "textarea";
 
 export type AnswerInboxQuestion = {
   fieldId: string;
@@ -73,6 +76,8 @@ export type AnswerInboxQuestion = {
   label: string;
   input: AnswerInboxInput;
   options: string[];
+  /** (Track 111) For "choices": the options that exclude every other ("None of the Above"); [] otherwise. */
+  exclusive: string[];
   memory: "confirm" | "fact" | "question" | "once";
   hint: string;
   heldBecause: string;
@@ -135,6 +140,7 @@ export function answerInboxOrder(
 
 function inputFor(pause: PauseRecord, memory: AnswerInboxQuestion["memory"]): AnswerInboxInput {
   if (memory === "confirm") return "confirm";
+  if (isMultiSelectPause(pause)) return "choices";
   const offered = (pause.options?.length ?? 0) > 0;
   if ((pause.fieldKind === "select" || pause.fieldKind === "radio") && offered) return "choice";
   if (pause.fieldKind === "checkbox") return offered ? "choice" : "yesno";
@@ -193,7 +199,8 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
           number: index + 1,
           label: pause.label,
           input,
-          options: input === "choice" ? [...(pause.options ?? [])] : [],
+          options: input === "choice" || input === "choices" ? [...(pause.options ?? [])] : [],
+          exclusive: input === "choices" ? (pause.options ?? []).filter(isExclusiveOption) : [],
           memory: route.memory,
           hint: route.hint,
           heldBecause: heldBecause(run, pause),

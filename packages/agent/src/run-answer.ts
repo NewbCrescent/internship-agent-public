@@ -22,6 +22,7 @@ import {
   autoSubmitSettings,
   candidateFactKeySchema,
   factDefinitions,
+  isMultiSelectPause,
   formatFactValue,
   manualOnly,
   PROMOTABLE_FACT_KEYS,
@@ -71,7 +72,7 @@ export type RunCommandDeps = {
 export type ProfileAnswersDeps = Pick<RunCommandDeps, "open" | "close" | "log">;
 
 const QUESTIONS_USAGE = "Usage: pnpm run:questions (--run <id or 8-character prefix> | --digest <n>) [--profile real|demo]";
-const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--once] [--continue] [--profile real|demo]";
+const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--once] [--continue] [--profile real|demo] (several options of a check-all-that-apply question: --answer \"Option A; Option B\")";
 const PROFILE_ANSWERS_USAGE = "Usage: pnpm profile:answers [--profile real|demo] [--revoke <id or 8-character prefix> | --revoke-alias <id or 8-character prefix> | --promote <id or 8-character prefix> --key <fact key> [--dry-run]]";
 const QUESTIONS_RECHECK_USAGE = "Usage: pnpm questions:recheck [--profile real|demo] [--apply]";
 const FULL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -221,7 +222,8 @@ export async function runQuestionsCommand(argv: string[], deps: Partial<RunComma
     let count = 0;
     for (const { index, pause, kind: routing } of classifyOpenPauses(run.pauses)) {
       count += 1;
-      const kind = pause.fieldKind ?? "unknown kind";
+      // (Track 111) A check-all-that-apply question takes several options, separated by ";".
+      const kind = isMultiSelectPause(pause) ? `${pause.fieldKind ?? "list"}, several allowed ("A; B")` : pause.fieldKind ?? "unknown kind";
       let options = "";
       if (pause.options?.length) {
         const shown = pause.options.slice(0, 25).map((option) => clip(option, 60)).join(" | ");

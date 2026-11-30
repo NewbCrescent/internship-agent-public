@@ -1,5 +1,5 @@
 import type { BrowserField, BrowserFieldKind, RecognizedForm } from "@internship-agent/domain";
-import { browserFieldSchema } from "@internship-agent/domain";
+import { browserFieldSchema, hasMultiSelectWording } from "@internship-agent/domain";
 
 import { isCaptchaTokenControl } from "./challenge";
 
@@ -32,6 +32,12 @@ export type RawControl = {
    * (createPlaywrightPage.collectControls).
    */
   listbox?: "readonly" | "editable";
+  /**
+   * (Track 111) The control takes several options: a native `<select
+   * multiple>`, a react-select isMulti list, or an Oracle multi-select pill
+   * list. recognizeFields copies it onto the field as `multiple: true`.
+   */
+  multiple?: boolean;
 };
 
 /** Required markers sites append to labels: `*`, `∗`, `✱`, `＊`, or "(required)". */
@@ -132,14 +138,23 @@ export function recognizeFields(controls: RawControl[]): BrowserField[] {
     // An unknown control labelled only with an action word ("Discard", "Next") is a button, not a field.
     if (kindOf(control) === "unknown" && ACTION_WORD.test(label.trim())) continue;
     const options = control.options?.map((option) => clip(readableText(option), MAX_OPTION)).filter(Boolean).slice(0, MAX_OPTIONS);
+    const kind = kindOf(control);
+    // (Track 111) Several options: every checkbox group by markup, a list the
+    // collector read as multi-select, or a react-select list whose label says
+    // "select all that apply". Plural wording alone never flags a radio set.
+    const multiple =
+      (kind === "checkbox" && (options?.length ?? 0) >= 2) ||
+      (kind === "select" && control.multiple === true) ||
+      (control.widget === "combobox" && hasMultiSelectWording(label));
     fields.push(browserFieldSchema.parse({
       id: clip(control.id || control.name || control.ref || `${control.tag}-${fields.length}`, MAX_ID),
       label: clip(label || `Unlabeled ${control.tag} control ${fields.length + 1}`, MAX_LABEL),
-      kind: kindOf(control),
+      kind,
       required: (control.required ?? false) || stripped.marked || labelMarked,
       options,
       currentValue: control.value?.trim() ? clip(control.value.trim(), MAX_LABEL) : undefined,
-      widget: control.widget === "autocomplete" ? "autocomplete" : undefined
+      widget: control.widget === "autocomplete" ? "autocomplete" : undefined,
+      ...(multiple ? { multiple: true } : {})
     }));
   }
   return fields;
@@ -185,6 +200,8 @@ export const UNLABELED_CONTROL_LABEL = /^Unlabeled (?:input|textarea|select|butt
 
 /** (Track 106) Field-id prefix of an Oracle CE single-choice pill question (`cx-select-pills`), read by collectControlsIn (which keeps its own copy). */
 export const ORACLE_CHOICE_ID_PREFIX = "oracle-choice-";
+/** (Track 111) Field-id prefix of an Oracle CE multi-select pill question (collectControlsIn keeps its own copy). */
+export const ORACLE_MULTI_ID_PREFIX = "oracle-multi-";
 /** (Track 106) Field-id prefix of a required Oracle CE question whose answer control the agent does not read (collectControlsIn keeps its own copy). */
 export const UNREAD_QUESTION_ID_PREFIX = "unread-question-";
 /** (Track 106) A required question the agent saw but could not read the answer control of: it always pauses (planAutofill). Pure. */

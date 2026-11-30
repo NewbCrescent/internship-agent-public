@@ -10,6 +10,7 @@ import {
   listFitScores,
   LOCAL_CANDIDATE_ID,
   persistNormalizedPosting,
+  getCurrentFact,
   saveApplicationPackage,
   saveBrowserRun
 } from "@internship-agent/db";
@@ -440,5 +441,41 @@ describe("answer inbox contracts", () => {
     const withOrigin = dashboardSystemdService({ repository: "/tmp/repo", origin: "pcpcpcpc.example.ts.net" });
     expect(withOrigin).toContain("Environment=INTERNSHIP_AGENT_DASHBOARD_ORIGINS=pcpcpcpc.example.ts.net\n");
     expect(() => dashboardSystemdService({ repository: "/tmp/repo", origin: "*.ts.net" })).toThrow();
+  });
+});
+
+describe("check-all-that-apply questions in the inbox (Track 111)", () => {
+  // The options are the shape of a held Ashby question (an Amplify posting); the answers are fictional.
+  const LANGUAGES = ["JavaScript / TypeScript", "Python", "Java", "C++", "Go / Rust", "HTML / CSS", "None of the Above"];
+  const LANGUAGES_LABEL = "Which programming languages do you have experience using through coursework, personal projects, or prior internships/co-ops?";
+  const languages = (overrides: Partial<PauseRecord> = {}) => questionPause(LANGUAGES_LABEL, "ia-control-2", { fieldKind: "checkbox", options: LANGUAGES, ...overrides });
+
+  it("lists a checkbox group as several choices with its exclusive option, and the skill-set hint", async () => {
+    const ws = workspace();
+    // An older pause recorded without the flag still lists as several choices.
+    const run = heldRun(ws, [languages()]);
+    const inbox = await listAnswerInbox(ws.database);
+    const [question] = application(inbox.applications, run.id).questions;
+    expect(question).toMatchObject({
+      fieldId: "ia-control-2", input: "choices", options: LANGUAGES, exclusive: ["None of the Above"], memory: "fact",
+      hint: "would be saved as programming languages you have used"
+    });
+    const radio = heldRun(ws, [questionPause(SELECT_LABEL, "python")]);
+    expect(application((await listAnswerInbox(ws.database)).applications, radio.id).questions[0]).toMatchObject({ input: "choice", exclusive: [] });
+  });
+
+  it("saves a set of choices, and refuses None combined with another without changing anything", async () => {
+    const ws = workspace();
+    const run = heldRun(ws, [languages({ multiple: true })]);
+    const refused = done(await submitInboxAnswers([{ runId: run.id, fieldId: "ia-control-2", answer: "Python; None of the Above", once: false }], { database: ws.database, dataDir: ws.dataDir }));
+    expect(refused.runs[0]!.answers[0]).toMatchObject({ outcome: "refused", detail: "\"None of the Above\" cannot be combined with other choices." });
+    expect(getBrowserRun(ws.database, run.id)!.pauses[0]!.status).toBe("open");
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "programming_languages", { kind: "global" })).toBeNull();
+
+    const saved = done(await submitInboxAnswers([{ runId: run.id, fieldId: "ia-control-2", answer: "Python; Java", once: false }], { database: ws.database, dataDir: ws.dataDir }));
+    expect(saved.runs[0]!.answers[0]).toMatchObject({ outcome: "saved" });
+    expect(getBrowserRun(ws.database, run.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "Python; Java" });
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "programming_languages", { kind: "global" })?.value).toBe("Python; Java");
+    expect(JSON.stringify(saved)).not.toContain("Python; Java");
   });
 });

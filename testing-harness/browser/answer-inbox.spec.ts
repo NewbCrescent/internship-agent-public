@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { getDatabase, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, setJobStatus } from "@internship-agent/db";
+import { getDatabase, listBrowserRuns, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, setJobStatus } from "@internship-agent/db";
 import type { PauseRecord } from "@internship-agent/domain";
 
 /**
@@ -106,5 +106,52 @@ test("the answer inbox keeps answers across applications and submits them all at
   } finally {
     const database = getDatabase();
     for (const jobId of jobIds) database.prepare("DELETE FROM jobs WHERE id = ?").run(jobId);
+  }
+});
+
+test("a check-all-that-apply question shows checkboxes, None clears the others, and the set is submitted (Track 111)", async ({ page }) => {
+  const unique = randomUUID().slice(0, 8);
+  const company = `Fixture Inbox Gamma ${unique}`;
+  const label = `Which fixture tools have you used ${unique}?`;
+  const jobId = seedHeldApplication(company, unique, new Date().toISOString(), [
+    pause(label, "ia-control-2", { fieldKind: "checkbox", multiple: true, options: ["Fixture Alpha", "Fixture Beta", "Fixture Gamma", "None of the Above"] }),
+    // Left unanswered, so the application stays listed and the submit summary is shown.
+    pause(`Fixture favourite colour ${unique}?`, "colour", { fieldKind: "text" })
+  ]);
+  try {
+    await page.goto("/answers");
+    await expect(page.getByRole("heading", { name: "Answer inbox", level: 1 })).toBeVisible();
+    const sidebar = page.getByRole("complementary", { name: "Applications with questions" });
+    await sidebar.locator(".answer-app").filter({ hasText: company }).click();
+    const main = page.getByRole("region", { name: `Questions for ${company} — Software Intern` });
+    const group = main.getByRole("group", { name: label, exact: true });
+    await expect(group.getByRole("checkbox")).toHaveCount(4);
+    await expect(main.getByText("Check every option that applies. “None of the Above” clears the others.")).toBeVisible();
+    const box = (name: string) => group.getByRole("checkbox", { name, exact: true });
+
+    await box("Fixture Alpha").check();
+    await box("Fixture Gamma").check();
+    await expect(box("Fixture Alpha")).toBeChecked();
+    await expect(box("Fixture Gamma")).toBeChecked();
+    await box("None of the Above").check();
+    await expect(box("None of the Above")).toBeChecked();
+    await expect(box("Fixture Alpha")).not.toBeChecked();
+    await expect(box("Fixture Gamma")).not.toBeChecked();
+    await box("Fixture Beta").check();
+    await expect(box("None of the Above")).not.toBeChecked();
+    await expect(box("Fixture Beta")).toBeChecked();
+    await box("Fixture Beta").uncheck();
+    await box("Fixture Gamma").check();
+    await box("Fixture Alpha").check();
+
+    await page.getByRole("button", { name: "Submit all answers" }).click();
+    const summary = page.getByRole("status", { name: "Submit summary" });
+    await expect(summary).toBeVisible({ timeout: 30_000 });
+    await expect(summary).toContainText(company);
+    await expect(summary).not.toContainText("Fixture Alpha; Fixture Gamma");
+    const stored = listBrowserRuns(getDatabase(), jobId)[0];
+    expect(stored?.pauses[0]).toMatchObject({ status: "answered", answer: "Fixture Alpha; Fixture Gamma" });
+  } finally {
+    getDatabase().prepare("DELETE FROM jobs WHERE id = ?").run(jobId);
   }
 });

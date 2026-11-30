@@ -96,7 +96,9 @@ export const questionAnswerNotSavedReasonSchema = z.enum([
   "upload",
   "safeguard",
   "confirmation",
-  "coursework"
+  "coursework",
+  "skill_set_mixed",
+  "skill_set_none"
 ]);
 export type QuestionAnswerNotSavedReason = z.infer<typeof questionAnswerNotSavedReasonSchema>;
 
@@ -119,7 +121,10 @@ const NOT_SAVED_REASON_TEXT: Record<QuestionAnswerNotSavedReason, string> = {
   upload: "it needs a document",
   safeguard: "it is a safeguard challenge",
   confirmation: "it confirms the attached resume for this run",
-  coursework: "coursework answers come only from your saved courses (pnpm profile:coursework)"
+  coursework: "coursework answers come only from your saved courses (pnpm profile:coursework)",
+  skill_set_mixed:
+    "it asks for two kinds of skills at once (programming languages and ML frameworks), so neither saved list is changed",
+  skill_set_none: "a “None” answer says nothing about the skills you have, so it is not saved"
 };
 
 /** Why an answer was used for one run only, in plain words; never includes the answer. */

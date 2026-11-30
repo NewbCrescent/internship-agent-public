@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 
 import type { AnswerInboxQuestion } from "@internship-agent/agent";
 
-export type TypedAnswer = { answer: string; once: boolean };
+/** `choices` (Track 111): the options checked on a check-all-that-apply question; `answer` holds them joined by "; ". */
+export type TypedAnswer = { answer: string; once: boolean; choices?: string[] };
 
 /** Radio buttons up to this many options; a drop-down beyond it. */
 const RADIO_LIMIT = 6;
@@ -25,7 +26,40 @@ export function AnswerQuestionField({ name, question, value, onChange, sharedTyp
   const { label } = question;
 
   let input: ReactNode;
-  if (question.input === "choice" && question.options.length <= RADIO_LIMIT) {
+  if (question.input === "choices") {
+    // (Track 111) Several options; an exclusive option ("None of the Above") clears the others, and any other option clears it.
+    const chosen = new Set(value.choices ?? []);
+    const exclusive = new Set(question.exclusive);
+    const toggle = (option: string, checked: boolean) => {
+      const next = new Set(chosen);
+      if (!checked) next.delete(option);
+      else if (exclusive.has(option)) {
+        next.clear();
+        next.add(option);
+      } else {
+        for (const other of exclusive) next.delete(other);
+        next.add(option);
+      }
+      const ordered = question.options.filter((entry) => next.has(entry));
+      // The same separator as the domain's MULTI_SELECT_JOIN ("; ").
+      onChange({ ...value, choices: ordered, answer: ordered.join("; ") });
+    };
+    input = (
+      <>
+        <p className="answer-memory">
+          Check every option that applies.
+          {question.exclusive.length ? ` ${question.exclusive.map((option) => `“${option}”`).join(" or ")} clears the others.` : ""}
+        </p>
+        <div className="answer-options" role="group" aria-label={label}>
+          {question.options.map((option) => (
+            <label key={option}>
+              <input type="checkbox" name={name} value={option} checked={chosen.has(option)} onChange={(event) => toggle(option, event.target.checked)} /> {option}
+            </label>
+          ))}
+        </div>
+      </>
+    );
+  } else if (question.input === "choice" && question.options.length <= RADIO_LIMIT) {
     input = (
       <div className="answer-options" role="radiogroup" aria-label={label}>
         {question.options.map((option) => (

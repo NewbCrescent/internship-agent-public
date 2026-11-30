@@ -22,6 +22,9 @@
     multiple-choice custom questions as radios named cards[<uuid>][field0] wrapped in labels; a
     data-retention consent checkbox; and the hidden h-captcha-response field. The location results
     markup (div.dropdown-location inside .dropdown-results, ~300 ms after typing) is an assumption.
+    ?checkboxes=1 (Track 111, modelled from Lever's public form conventions, not captured) adds an optional
+    "checkboxes" custom question: boxes sharing one name cards[<uuid>][field2] outside any fieldset, each in its
+    own label with an application-answer-alternative span; state.checkboxes records the checked values.
   -->
   <div class="content">
     <h2>Software Engineer Intern</h2>
@@ -95,6 +98,7 @@
                 </ul>
               </div></div>
           </li>
+          <li id="fixture-checkboxes-slot" hidden></li>
           <li class="application-question custom-question">
             <label><input type="checkbox" name="consent[store]" value="1"><span class="application-answer-alternative">I agree that Fixture Robotics has my consent to retain my data and contact me about future roles for up to 3 years.</span></label>
           </li>
@@ -106,8 +110,20 @@
     </form>
   </div>
   <script>
-    const state = { uploads: {}, location: null, radios: {}, consent: false };
+    const state = { uploads: {}, location: null, radios: {}, consent: false, checkboxes: [] };
     window.fixture = state;
+    const CHECKBOXES = "cards[0b1c2d3e-0000-4000-8000-000000000001][field2]";
+    if (new URLSearchParams(location.search).get("checkboxes") === "1") {
+      const slot = document.getElementById("fixture-checkboxes-slot");
+      const question = document.createElement("li");
+      question.className = "application-question custom-question";
+      question.innerHTML = `<div><div class="application-label full-width multiple-choice"><div class="text">Which fixture frameworks have you used?</div></div>
+              <div class="application-field full-width">
+                <ul data-qa="checkboxes">`
+        + ["Fixture Flask", "Fixture React", "Fixture Torch"].map((option) => `<li><label><input type="checkbox" name="${CHECKBOXES}" value="${option}"><span class="application-answer-alternative">${option}</span></label></li>`).join("")
+        + `</ul></div></div>`;
+      slot.replaceWith(question);
+    }
     const PLACES = ["Berkeley, California, United States", "Berkeley, Missouri, United States", "Paris, Île-de-France, France"];
     const input = document.getElementById("location-input");
     const results = document.querySelector(".dropdown-results");
@@ -139,7 +155,9 @@
       const target = event.target;
       if (target.type === "file") state.uploads[target.id] = target.files[0]?.name ?? null;
       if (target.type === "radio") state.radios[target.name] = target.value;
-      if (target.type === "checkbox") state.consent = target.checked;
+      if (target.type === "checkbox" && target.name === CHECKBOXES) {
+        state.checkboxes = Array.from(document.querySelectorAll('input[type="checkbox"]')).filter((box) => box.name === CHECKBOXES && box.checked).map((box) => box.value);
+      } else if (target.type === "checkbox") state.consent = target.checked;
     });
     // ?confirm=thanks: the submit goes to Lever's /thanks page (lever-thanks.html). The click, not the
     // form's submit event, since the browser's required-field check would stop that event first.

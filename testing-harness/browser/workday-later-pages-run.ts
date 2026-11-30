@@ -15,7 +15,10 @@
  *       race/ethnicity checkbox group as one checkbox field with its eight
  *       options in order; a fictional saved answer checks its one option and
  *       unchecks the box a saved draft had checked; the walk reaches Review;
- *   (c) the group's checked box is read as its current value.
+ *   (c) the group's checked box is read as its current value;
+ *   (d) (Track 111) on the Voluntary Disclosures step (a walk held there), a
+ *       several-option choose leaves exactly its two options checked (the
+ *       saved draft's box unchecked), and then one option leaves only it.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -131,6 +134,47 @@ async function main(): Promise<void> {
 
     // (c) The group's checked box (the saved draft's first box when the step was read) is its current value.
     check(group?.currentValue === RACES[0], "(c) the group's checked box was not read as its current value");
+
+    // (d) (Track 111) A walk held on Voluntary Disclosures (the group's decision turned into an open pause), then exact sets.
+    {
+      const held = await context.newPage();
+      await held.goto(URL_UNDER_TEST);
+      const heldWorkday = createWorkdayPage(held);
+      const planHeld = async (step: unknown, form: RecognizedForm) => {
+        const planned = await planStep(step, form);
+        const field = form.fields.find((entry) => entry.id === GROUP_ID);
+        if (!field) return planned;
+        const question = "Fixture hold on the group.";
+        return {
+          decisions: planned.decisions.map((decision) => (decision.fieldId === GROUP_ID
+            ? { fieldId: GROUP_ID, action: "pause" as const, value: null, basis: null, reason: question, pause: { question, key: null, scope: null, safeguard: false } }
+            : decision)),
+          pauses: [...planned.pauses.filter((pause) => pause.fieldId !== GROUP_ID), {
+            fieldId: GROUP_ID, label: field.label, question, suggestedKey: null, suggestedScope: null, safeguard: false, sensitive: false,
+            upload: false, status: "open" as const, answer: null, draft: null, fieldKind: field.kind, options: field.options
+          }],
+          safeguardHalt: planned.safeguardHalt
+        };
+      };
+      const walk = await walkWorkdayApplication(heldWorkday, planHeld, { mode: "fill" });
+      check(walk.outcome === "paused", `(d) outcome: ${walk.outcome} (${walk.errors.join(" | ")})`);
+      const groupField = seen.get(GROUP_ID);
+      const checkedNow = () => held.evaluate((id) => Array.from(document.querySelectorAll(`[data-automation-id="${id}"] input[type=checkbox]`))
+        .filter((box) => (box as HTMLInputElement).checked)
+        .map((box) => document.querySelector(`label[for="${box.id}"]`)?.textContent ?? ""), GROUP_ID);
+      check(JSON.stringify(await checkedNow()) === JSON.stringify([RACES[0]]), `(d) the saved draft's box: ${(await checkedNow()).length}`);
+      if (groupField && heldWorkday.chooseOptions) {
+        const two = [RACES[1]!, RACES[7]!];
+        let error: unknown = null;
+        await heldWorkday.chooseOptions(groupField, two).catch((thrown: unknown) => { error = thrown; });
+        check(error === null && JSON.stringify(await checkedNow()) === JSON.stringify(two), `(d) two options: ${String(error)} ${(await checkedNow()).length}`);
+        await heldWorkday.chooseOptions(groupField, [RACES[6]!]).catch((thrown: unknown) => { error = thrown; });
+        check(error === null && JSON.stringify(await checkedNow()) === JSON.stringify([RACES[6]]), `(d) one option: ${String(error)} ${(await checkedNow()).length}`);
+      } else {
+        check(false, "(d) the group was not read or the Workday page cannot choose several options");
+      }
+      await held.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -140,7 +184,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":3}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":4}`);
 }
 
 main().catch((error) => {

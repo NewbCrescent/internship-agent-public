@@ -26,7 +26,8 @@
     multi-select variant (ul[role=list] > li[role=listitem] > button[aria-pressed]). Preact draws each list empty first and
     fills its buttons a moment later (here 400 ms after load). A small script stands in for Preact and Knockout.
     __KEEP__ "1" | "0" (0: the "18 years" question's model refuses a change, so its pill stays unchosen).
-    __UNREAD__ "1" | "0" (1 adds a required multi-select pill question).
+    __UNREAD__ "1" | "0" (1 adds a required multi-select pill question; Track 106 proved it paused as an unread question,
+    and since Track 111 the variant proves it is read as a multi-select question whose pills are pressed as an exact set).
     localStorage "fixture-oracle-pills" records { values: { q: text }, clicks: { q: n }, submitClicks: n }.
   -->
   <div id="fixture" data-keep="__KEEP__" data-unread="__UNREAD__"></div>

@@ -64,6 +64,17 @@ export const eeoDisabilityStatusSchema = z.enum(["no_disability", "has_disabilit
 export const eeoSexualOrientationSchema = z.enum(["heterosexual", "gay", "lesbian", "bisexual", "pansexual", "asexual", "queer"]);
 export const eeoTransgenderSchema = z.enum(["transgender", "not_transgender"]);
 
+/** (Track 111) A saved skill set: 1 to 60 items of 1 to 200 characters, joined by "; " (multi-select.ts MULTI_SELECT_JOIN). */
+const skillSetValueSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2_000)
+  .refine((value) => {
+    const items = value.split(";").map((item) => item.trim());
+    return items.length <= 60 && items.every((item) => item.length >= 1 && item.length <= 200);
+  }, "A skill list names 1 to 60 items separated by \";\".");
+
 export const factDefinitions = {
   willing_to_relocate: {
     label: "Willing to relocate",
@@ -227,6 +238,27 @@ export const factDefinitions = {
     label: "Relevant coursework",
     valueType: "text",
     valueSchema: z.string().trim().min(1).max(10_000),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 111) Skill sets: written only from the candidate's own answer to a
+  // check-all-that-apply question or by pnpm profile:facts; never from the
+  // resume, a model, or an inference. Items are joined by "; ".
+  programming_languages: {
+    label: "Programming languages you have used",
+    valueType: "text",
+    valueSchema: skillSetValueSchema,
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  ml_frameworks: {
+    label: "ML and AI frameworks you have used",
+    valueType: "text",
+    valueSchema: skillSetValueSchema,
     allowedScopes: ["global"],
     sensitivity: "standard",
     reusePolicy: "auto",
@@ -587,6 +619,8 @@ export const candidateFactKeySchema = z.enum([
   "willing_background_check",
   "willing_to_relocate_at_own_expense",
   "relevant_coursework",
+  "programming_languages",
+  "ml_frameworks",
   "eeo_gender",
   "eeo_race_ethnicity",
   "eeo_veteran_status",

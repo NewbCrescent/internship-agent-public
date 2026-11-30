@@ -8,6 +8,7 @@ import type {
 import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace } from "@internship-agent/domain";
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption } from "@internship-agent/domain";
+import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
@@ -308,6 +309,12 @@ function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecisi
 
 function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   const resolution = ownPronounsOnly(field, inputs.resolutions.get(field.id));
+  // (Track 111) A saved skill set (programming languages, ML frameworks) answers only a multi-select question.
+  if (resolution?.status === "RESOLVED" && SKILL_SET_FACT_KEYS.has(resolution.key) && !isMultiSelectField(field)) {
+    return field.required
+      ? pauseDecision(field, { question: `How should "${field.label}" be answered?`, key: null, scope: null, safeguard: false })
+      : skip(field, "Optional field with no known answer stays empty.");
+  }
 
   // A question that names high school or asks for every school comes first, so the contact and college rules never answer it; it returns null for every other label, so field-of-study and current-location lists still reach profileListDecision below.
   const school = schoolQuestionDecision(field, inputs.schools, resolution);
@@ -495,8 +502,12 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       safeguard: false
     });
   }
+  if (isMultiSelectField(field)) {
+    const multi = multiSelectDecision(field, resolution);
+    if (multi) return multi;
+  }
   if (field.kind === "checkbox" && (field.options?.length ?? 0) >= 2) {
-    // A checkbox group is one question answered with one option; it is never "checked" as a whole.
+    // (Track 111) A checkbox group takes several options; a saved single answer still picks one, and a saved set (multiSelectDecision, above) picks every matching option.
     if (resolution?.status === "RESOLVED") {
       const wanted = resolution.display.toLocaleLowerCase("en-US");
       const matches = field.options!.filter((option) => option.toLocaleLowerCase("en-US") === wanted);
@@ -1094,6 +1105,53 @@ function keepShown(field: BrowserField, resolution: FieldResolution | undefined)
     reason: settledByNothing ? SITE_VALUE_KEPT_REASON : UNCONFIRMED_SITE_VALUE_REASON,
     pause: null
   };
+}
+
+/**
+ * (Track 111) A multi-select question answered from a saved set: a saved skill set picks every offered option that matches
+ * one of its items and nothing else (skillSetOptions; never an exclusive "None" or "Other…" option), and a saved answer
+ * to this question naming two or more offered options picks exactly those. No match on a required question pauses (a
+ * missing option is not a "None"); an optional one stays untouched. Null leaves the field to the single-option rules.
+ */
+function multiSelectDecision(field: BrowserField, resolution: FieldResolution | undefined): FillDecision | null {
+  const options = field.options ?? [];
+  if (resolution?.status === "RESOLVED" && SKILL_SET_FACT_KEYS.has(resolution.key) && typeof resolution.value === "string") {
+    const picked = skillSetOptions(splitMultiSelectAnswer(resolution.value), options);
+    if (picked.length > 0 && formatMultiSelectAnswer(picked).length <= MULTI_SELECT_VALUE_MAX) {
+      const label = factDefinitions[resolution.key as CandidateFactKey].label.toLocaleLowerCase("en-US");
+      return {
+        fieldId: field.id,
+        action: "choose",
+        value: formatMultiSelectAnswer(picked),
+        values: picked,
+        basis: { kind: "fact", key: resolution.key, scope: resolution.scope },
+        reason: `Your saved ${label} match these offered options; only those are checked.`,
+        pause: null
+      };
+    }
+    if (!field.required) return skip(field, "Optional multi-select question: none of your saved answers is offered, so it stays untouched.");
+    return pauseDecision(field, {
+      question: clipDecisionText(`None of your saved answers for "${field.label}" is offered here. Choose every option that applies (a missing option is not a "None").`),
+      key: resolution.key,
+      scope: resolution.scope,
+      safeguard: false
+    });
+  }
+  if (resolution?.status === "REMEMBERED_ANSWER") {
+    const parsed = parseMultiSelectAnswer(options, resolution.answer);
+    if (parsed.ok && parsed.options.length >= 2) {
+      return {
+        fieldId: field.id,
+        action: "choose",
+        value: formatMultiSelectAnswer(parsed.options),
+        values: parsed.options,
+        basis: { kind: "question_answer", answerId: resolution.answerId },
+        reason: "Your saved answer to this question matches these offered options.",
+        pause: null
+      };
+    }
+  }
+  return null;
 }
 
 function skip(field: BrowserField, reason: string): FillDecision {
@@ -1790,7 +1848,8 @@ function pauseRecord(field: BrowserField, decision: FillDecision, sensitive: boo
     answer: null,
     draft: null,
     fieldKind: field.kind,
-    ...(field.options?.length ? { options: field.options } : {})
+    ...(field.options?.length ? { options: field.options } : {}),
+    ...(field.multiple ? { multiple: true } : {})
   };
 }
 

@@ -70,9 +70,13 @@
  * (21); a start run answers 18+, work authorization, and sponsorship from
  * saved facts, leaves the current-employment and Covered DoD questions to
  * the candidate, leaves Title empty, and pauses on a required multi-select
- * pill it cannot read, so auto-submit is blocked (22); and Oracle's refused
+ * pill question, so auto-submit is blocked (22); and Oracle's refused
  * submit names the questions it marked as invalid fields, a field-errors
- * hold, not a refusal (23).
+ * hold, not a refusal (23). Track 111: the required multi-select pill question
+ * (`cx-multiselectlist`, `__UNREAD__=1`) is read as one required multi-select
+ * checkbox question (`oracle-multi-…`), no longer an unread question; a set
+ * of two options presses both pills and a set of one leaves only it pressed,
+ * read back (21), and its run pause is an ordinary open question (22).
  *
  * Usage: pnpm test:browser:oracle-apply
  */
@@ -817,9 +821,21 @@ async function main(): Promise<void> {
       const form = recognizeForm(tab.url(), await tab.title(), await createPlaywrightPage(tab).collectControls());
       const fieldLine = JSON.stringify(form.fields.map((field) => [field.id, field.kind, field.label, field.required]));
       const unread = form.fields.filter((field) => field.id.startsWith("unread-question-"));
-      check(unread.length === 1 && unread[0]!.kind === "unknown" && unread[0]!.required && unread[0]!.label === UNREAD_LABEL, `${name}: unread ${fieldLine}`);
+      // (Track 111) The multi-select pill question is read as one required multi-select checkbox question, not unread.
+      check(unread.length === 0, `${name}: unread ${fieldLine}`);
       check(!form.fields.some((field) => field.kind === "radio" && field.label === UNREAD_LABEL), `${name}: the multi-select read as a radio (${fieldLine})`);
       check(form.fields.filter((field) => field.id.startsWith("oracle-choice-")).length === 6, `${name}: pill questions ${fieldLine}`);
+      const multi = form.fields.find((field) => field.label === UNREAD_LABEL);
+      check(multi?.kind === "checkbox" && multi.multiple === true && multi.required && multi.id.startsWith("oracle-multi-")
+        && multi.options?.join("|") === "Robotics|Platform" && multi.currentValue === undefined, `${name}: multi-select ${JSON.stringify(multi)}`);
+      const page = createPlaywrightPage(tab);
+      const set = (values: string[]) => applyDecisions(page, form, [{ ...decide(multi?.id ?? "missing-multi", "choose", values.join("; ")), values }]);
+      const both = await set(["Robotics", "Platform"]);
+      check(both.unfilled.length === 0 && (await pillRecord(tab)).values.q6 === "Robotics, Platform", `${name}: two options ${JSON.stringify({ both, values: (await pillRecord(tab)).values })}`);
+      const one = await set(["Platform"]);
+      check(one.unfilled.length === 0 && (await pillRecord(tab)).values.q6 === "Platform", `${name}: one option ${JSON.stringify({ one, values: (await pillRecord(tab)).values })}`);
+      const pressed = await tab.locator('ul[role="list"] button[aria-pressed="true"]').allInnerTexts();
+      check(pressed.map((text) => text.trim()).join("|") === "Platform", `${name}: pressed ${JSON.stringify(pressed)}`);
       await tab.close();
     }
 
@@ -841,8 +857,9 @@ async function main(): Promise<void> {
       check(JSON.stringify(pauses.map((pause) => pause.label).sort()) === JSON.stringify([...expectedLabels].sort()), `${name} run: pauses ${pauseLine(pauses)}`);
       if (unread) {
         const unreadPause = pauses.find((pause) => pause.label === UNREAD_LABEL);
-        check(unreadPause !== undefined && unreadPause.fieldId.startsWith("unread-question-")
-          && unreadPause.question.startsWith(`The agent could not fill "${UNREAD_LABEL}"`), `${name} run: unread pause ${pauseLine(unreadPause ? [unreadPause] : [])}`);
+        // (Track 111) An ordinary open question on a multi-select field, no longer an unread question.
+        check(unreadPause !== undefined && unreadPause.fieldId.startsWith("oracle-multi-") && unreadPause.fieldKind === "checkbox"
+          && unreadPause.multiple === true && unreadPause.options?.join("|") === "Robotics|Platform", `${name} run: multi-select pause ${pauseLine(unreadPause ? [unreadPause] : [])}`);
       }
       const decisions = report?.run.decisions ?? [];
       const decisionOf = (id: string) => decisions.find((decision) => decision.fieldId === id);

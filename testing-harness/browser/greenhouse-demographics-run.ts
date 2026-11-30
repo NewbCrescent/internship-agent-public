@@ -11,7 +11,10 @@
  * matching option is chosen and kept as a react-select chip (no "did not
  * accept the option"); choosing a chosen option again succeeds without a
  * click; the single transgender list takes "No" for a saved "not
- * transgender"; and no list menu is left open.
+ * transgender"; and no list menu is left open. (Track 111) The lists read as
+ * multi-select (`multiple`), and with ?tools=1 an optional "select all that
+ * apply" tools list takes an exact set: two options show exactly two chips, and
+ * then one other option removes both and shows only that one.
  *
  * Usage: pnpm test:browser:greenhouse-demographics
  */
@@ -85,6 +88,9 @@ async function main(): Promise<void> {
       const field = byId(id);
       check(field?.kind === "select" && field.widget === undefined && (field.options?.length ?? 0) >= 3, `${id}: ${JSON.stringify(field && { kind: field.kind, widget: field.widget, options: field.options?.length })}`);
     }
+    // (Track 111) The three "mark all that apply" lists read as multi-select; the single transgender list does not.
+    check(["question_7002", "question_7003", "question_7004"].every((id) => byId(id)?.multiple === true) && byId("question_7005")?.multiple === undefined,
+      `multi-select flags: ${JSON.stringify(form.fields.map((field) => [field.id, field.multiple ?? false]))}`);
     check(await menusOpen() === 0, "a list menu was left open after reading the lists");
 
     // Planning: terms under the standing setting; self-identification from the fictional answers.
@@ -125,6 +131,30 @@ async function main(): Promise<void> {
       check(JSON.stringify(after.selects.question_7002) === JSON.stringify(["Non-binary"]), "choosing a chosen option again changed the list");
       check(await menusOpen() === 0, "choosing a chosen option again left its menu open");
     }
+
+    // (Track 111) An optional, non-sensitive "select all that apply" list takes an exact set of options.
+    {
+      const toolsTab = await context.newPage();
+      await toolsTab.goto(`${URL_UNDER_TEST}?tools=1`);
+      const toolsPage = createPlaywrightPage(toolsTab);
+      const toolsForm = await recognizeCurrentForm(toolsPage);
+      const tools = toolsForm.fields.find((field) => field.id === "question_7006");
+      check(tools?.kind === "select" && tools.multiple === true && !tools.required && tools.options?.join("|") === "Fixture Lathe|Fixture Mill|Fixture Router|Fixture Saw",
+        `tools list: ${JSON.stringify(tools)}`);
+      const set = (values: string[]) => applyDecisions(toolsPage, toolsForm, [{
+        fieldId: "question_7006", action: "choose", value: values.join("; "), values, basis: null, reason: "fixture", pause: null
+      }]);
+      const toolsState = () => toolsTab.evaluate(() => (window as unknown as { fixture: FixtureState }).fixture.selects.question_7006);
+      const toolChips = () => toolsTab.locator('[data-shell="question_7006"] [class*="multi-value__label"]').allInnerTexts();
+      const two = await set(["Fixture Lathe", "Fixture Router"]);
+      check(two.unfilled.length === 0 && JSON.stringify(await toolsState()) === JSON.stringify(["Fixture Lathe", "Fixture Router"])
+        && (await toolChips()).join("|") === "Fixture Lathe|Fixture Router", `tools set of two: ${JSON.stringify({ unfilled: two.unfilled, state: await toolsState() })}`);
+      const one = await set(["Fixture Saw"]);
+      check(one.unfilled.length === 0 && JSON.stringify(await toolsState()) === JSON.stringify(["Fixture Saw"]) && (await toolChips()).join("|") === "Fixture Saw",
+        `tools set of one: ${JSON.stringify({ unfilled: one.unfilled, state: await toolsState() })}`);
+      check(await toolsTab.locator('[class*="select__menu"]').filter({ visible: true }).count() === 0, "the tools menu was left open");
+      await toolsTab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -134,7 +164,7 @@ async function main(): Promise<void> {
     console.error(`GREENHOUSE_DEMOGRAPHICS_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`GREENHOUSE_DEMOGRAPHICS_REPORT {"status":"passed","scenarios":6}`);
+  console.log(`GREENHOUSE_DEMOGRAPHICS_REPORT {"status":"passed","scenarios":8}`);
 }
 
 main().catch((error) => {

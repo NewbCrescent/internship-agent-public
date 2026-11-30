@@ -24,6 +24,7 @@ import {
   normalizeAnswerText,
   questionSaveBlocker,
   scopeKey,
+  SKILL_SET_FACT_KEYS,
   STANDARD_ANSWER_KEYS,
   type AtsKind,
   type BrowserField,
@@ -316,7 +317,8 @@ export async function applyPauseReview(
         continue;
       }
       const { key, scope, text } = failed;
-      const decision = answeredPauseDecision(field, text, { kind: "fact", key, scope: scopeKey(scope) });
+      // (Track 111) The AI review never produces a several-option answer.
+      const decision = answeredPauseDecision(field, text, { kind: "fact", key, scope: scopeKey(scope) }, { allowSet: false });
       if (!decision) {
         mark(review.id, { outcome: "refused", check: "field fit" });
         note(entry, "AI review suggested a saved answer, but it did not pass the checks (field fit); answer it yourself.");
@@ -361,7 +363,8 @@ async function savedAnswerCheck(
   const key = parsed.data;
   const definition = factDefinitions[key];
   if (definition.sensitivity !== "standard") return { failed: "sensitive answer" };
-  if (key === COURSEWORK_FACT_KEY || STANDARD_ANSWER_KEYS.has(key)) return { failed: "standard answer" };
+  // (Track 111) A saved skill set answers only check-all-that-apply questions, through the planner, never the AI review.
+  if (key === COURSEWORK_FACT_KEY || STANDARD_ANSWER_KEYS.has(key) || SKILL_SET_FACT_KEYS.has(key)) return { failed: "standard answer" };
   const mapping = await deps.mapper.map(field.label, { ...request.context, fieldKind: field.kind });
   if (mapping.status !== "UNMAPPED") {
     return { failed: "mapped question", mapper: mapping.status === "MAPPED" ? `MAPPED ${mapping.key}` : mapping.status === "BLOCKED" ? `BLOCKED ${mapping.policy}` : mapping.status };

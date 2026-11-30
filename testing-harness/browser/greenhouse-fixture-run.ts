@@ -26,6 +26,11 @@
  * keeps its data-ia-control tag and is picked.
  * Ashby's how-heard type-ahead (fixtures/ashby-hear-about.html, modelled, Track 88) takes the candidate's rule over what
  * job-board, LinkedIn, N/A, and Other searches show when the saved answer is not offered, never a referral, and pauses when nothing fits.
+ * (Track 111) Ashby's check-all-that-apply group (fixtures/ashby-multi-select.html, markup shape captured 2026-11-27, labels
+ * fictional) is one required multi-select question; a saved programming-languages set leaves exactly its matching options
+ * checked (a saved draft's other box unchecked, "None of the Above" never) and reads them back, and a site that does not
+ * keep a choice leaves the field unfilled. Lever's "checkboxes" question (lever-application.html?checkboxes=1, modelled)
+ * is one multi-select question keyed by the boxes' shared name, and a set of two options leaves exactly those checked.
  * Dover (fixtures/dover-application.html, reduced from the 2026-11-20
  * read-only jobs.dover.com captures, served at jobs.dover.com where
  * app.dover.io links redirect) takes each label from the sibling
@@ -206,6 +211,8 @@ const ASHBY_SURVEY = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-400
 const ASHBY_EDUCATION = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a5/application";
 /** Ashby's "How did you hear about us?" type-ahead (fixtures/ashby-hear-about.html, modelled, Track 88). */
 const ASHBY_HEAR_ABOUT = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a6/application";
+/** (Track 111) Ashby's check-all-that-apply groups (fixtures/ashby-multi-select.html, shape captured 2026-11-27). */
+const ASHBY_MULTI = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a7/application";
 /** The Visa Support question's field path in fixtures/ashby-value-select.html (its field id; its entry id is "<render id>_<path>"). */
 const ASHBY_VISA_PATH = "9a0b1c2d-0000-4000-8000-0000000000d1";
 const LEVER = "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000b1/apply";
@@ -281,6 +288,7 @@ async function main(): Promise<void> {
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a4/application": fixture("ashby-survey-autofill.html"),
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a5/application": fixture("ashby-education-history.html"),
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a6/application": fixture("ashby-hear-about.html"),
+      "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000a7/application": fixture("ashby-multi-select.html"),
       // The cross-site reCAPTCHA frame of fixtures/ashby-value-select.html?network=frame-token (Track 27).
       "www.recaptcha.net/recaptcha/enterprise/anchor": RECAPTCHA_ANCHOR_FRAME,
       // Post-submit confirmation pages.
@@ -779,6 +787,56 @@ async function main(): Promise<void> {
       check(referral.unfilled.length === 1 && referral.unfilled[0]!.reason === `no suggestion matched "${SAVED}"` && referral.box === "" && referral.heard === null,
         `Ashby how-heard referral-only: ${JSON.stringify({ unfilled: referral.unfilled, heard: referral.heard, box: referral.box })}`);
       check(engine.unfilled.length === 0 && engine.heard === "Search Engine", `Ashby how-heard saved answer offered: ${JSON.stringify({ unfilled: engine.unfilled, heard: engine.heard })}`);
+    }
+
+    // (Track 111) Ashby's check-all-that-apply groups (fixtures/ashby-multi-select.html): one multi-select question each; a saved
+    // programming-languages set checks exactly its matching options and unchecks a saved draft's other box, read back.
+    {
+      const LANGUAGES = "Which fixture programming languages have you used in class or projects?";
+      type MultiState = { groups: Record<string, string[]> };
+      const multiWith = async (query: string) => {
+        const tab = await open(`${ASHBY_MULTI}${query}`);
+        const page = createPlaywrightPage(tab);
+        const form = await recognizeCurrentForm(page);
+        const field = form.fields.find((entry) => entry.label === LANGUAGES);
+        const resolutions = new Map<string, FieldResolution>(field ? [[field.id, { status: "RESOLVED", key: "programming_languages", scope: "global", display: "Python; C++", value: "Python; C++" }]] : []);
+        const plan = planAutofill(form, { profile: PROFILE, resolutions, packageAnswers: [], variantId: VARIANT_ID });
+        const decision = plan.decisions.find((entry) => entry.fieldId === field?.id);
+        const result = await applyDecisions(page, form, decision ? [decision] : []);
+        const state = await tab.evaluate(() => (window as unknown as { fixture: MultiState }).fixture);
+        await tab.close();
+        return { form, field, decision, unfilled: result.unfilled, state };
+      };
+      const [draft, refused] = await Promise.all([multiWith("?checked=Java"), multiWith("?keep=0")]);
+      const tools = draft.form.fields.find((entry) => entry.label.startsWith("Which fixture lab tools"));
+      check(draft.field?.kind === "checkbox" && draft.field.multiple === true && draft.field.required && /^ia-control-\d+$/.test(draft.field.id)
+        && draft.field.options?.join("|") === "Fixturescript / Typefixture|Python|Java|C++|None of the Above", `Ashby multi-select field: ${JSON.stringify(draft.field)}`);
+      check(tools?.kind === "checkbox" && tools.multiple === true && !tools.required, `Ashby optional multi-select field: ${JSON.stringify(tools)}`);
+      check(draft.decision?.action === "choose" && draft.decision.values?.join("|") === "Python|C++" && draft.decision.basis?.kind === "fact",
+        `Ashby multi-select decision: ${JSON.stringify(draft.decision)}`);
+      check(draft.unfilled.length === 0 && draft.state.groups.languages?.join("|") === "Python|C++" && draft.state.groups.tools?.length === 0,
+        `Ashby multi-select checked: ${JSON.stringify({ unfilled: draft.unfilled, groups: draft.state.groups })}`);
+      check(refused.unfilled.length === 1 && refused.unfilled[0]!.reason === "the site did not keep the choices",
+        `Ashby multi-select not kept: ${JSON.stringify(refused.unfilled)}`);
+    }
+
+    // (Track 111) Lever's "checkboxes" question (lever-application.html?checkboxes=1, modelled): boxes sharing one name outside a
+    // fieldset are one multi-select question keyed by that name; a set of two options leaves exactly those two checked.
+    {
+      const tab = await open(`${LEVER}?checkboxes=1`);
+      const page = createPlaywrightPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = form.fields.find((entry) => entry.label === "Which fixture frameworks have you used?");
+      check(field?.kind === "checkbox" && field.multiple === true && field.id === "cards[0b1c2d3e-0000-4000-8000-000000000001][field2]"
+        && field.options?.join("|") === "Fixture Flask|Fixture React|Fixture Torch", `Lever checkboxes field: ${JSON.stringify(field)}`);
+      const result = await applyDecisions(page, form, [{
+        fieldId: field?.id ?? "missing-checkboxes", action: "choose", value: "Fixture Flask; Fixture Torch", values: ["Fixture Flask", "Fixture Torch"],
+        basis: null, reason: "fixture", pause: null
+      }]);
+      const checked = await tab.evaluate(() => (window as unknown as { fixture: { checkboxes: string[]; consent: boolean } }).fixture);
+      check(result.unfilled.length === 0 && checked.checkboxes.join("|") === "Fixture Flask|Fixture Torch" && !checked.consent,
+        `Lever checkboxes checked: ${JSON.stringify({ unfilled: result.unfilled, checked })}`);
+      await tab.close();
     }
 
     // Ashby's text-message consent (fixtures/ashby-texting-consent.html): the radios inside the phone field's entry take the
@@ -1369,7 +1427,7 @@ async function main(): Promise<void> {
     console.error(`GREENHOUSE_FIXTURE_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`GREENHOUSE_FIXTURE_REPORT {"status":"passed","scenarios":25}`);
+  console.log(`GREENHOUSE_FIXTURE_REPORT {"status":"passed","scenarios":27}`);
 }
 
 main().catch((error) => {

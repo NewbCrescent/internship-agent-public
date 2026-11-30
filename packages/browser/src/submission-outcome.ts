@@ -563,7 +563,8 @@ export function invalidFieldPauses(
         answer: null,
         draft: null,
         fieldKind: field.kind,
-        ...(field.options?.length ? { options: field.options } : {})
+        ...(field.options?.length ? { options: field.options } : {}),
+        ...(field.multiple ? { multiple: true } : {})
       };
     } else {
       unmatched += 1;
