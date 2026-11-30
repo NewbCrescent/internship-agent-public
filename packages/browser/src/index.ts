@@ -2,6 +2,8 @@ export * from "./apply-entry";
 export * from "./ats/index";
 export * from "./autofill-planner";
 export * from "./challenge";
+export * from "./candidate-surface";
+export * from "./candidate-handoff";
 export * from "./form-recognition";
 export * from "./handshake-executor";
 export * from "./run-files";

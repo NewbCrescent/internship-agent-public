@@ -36,6 +36,8 @@ const repository = resolve(import.meta.dirname, "../../..");
 const label = DASHBOARD_SERVICE_LABEL;
 const directory = join(homedir(), ".config", "systemd", "user");
 const service = join(directory, label + ".service");
+// Track 113: CAPTCHA sessions open the agent's visible browser from the dashboard: Xvfb's virtual screen when installed.
+const virtualDisplay = ["/usr/bin/xvfb-run", "/usr/local/bin/xvfb-run"].find((path) => existsSync(path)) ?? null;
 
 const run = (command: string, commandArgs: string[], quiet = false) => {
   try {
@@ -48,10 +50,10 @@ const run = (command: string, commandArgs: string[], quiet = false) => {
 
 if (action === "install") {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(service, dashboardSystemdService({ repository, origin }));
+  writeFileSync(service, dashboardSystemdService({ repository, origin, virtualDisplay }));
   run("systemctl", ["--user", "daemon-reload"]);
   run("systemctl", ["--user", "enable", "--now", label + ".service"]);
-  console.log(`Installed ${label}.service: serves http://127.0.0.1:3110 (loopback only; Restart=on-failure; starts at login). The first start builds the dashboard, which takes a few minutes. Log: journalctl --user -u ${label}`);
+  console.log(`Installed ${label}.service: serves http://127.0.0.1:3110 (loopback only; Restart=on-failure; starts at login${virtualDisplay ? "; the agent's browser for CAPTCHA sessions runs on an Xvfb virtual screen" : ""}). The first start builds the dashboard, which takes a few minutes. Log: journalctl --user -u ${label}`);
 } else if (action === "remove") {
   run("systemctl", ["--user", "disable", "--now", label + ".service"], true);
   if (existsSync(service)) rmSync(service);

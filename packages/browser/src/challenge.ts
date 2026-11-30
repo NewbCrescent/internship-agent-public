@@ -38,6 +38,32 @@ export function isTurnstileFrameSource(source: string): boolean {
   }
 }
 
+/** Track 113: whether a frame address is a challenge widget's frame (the same patterns findVisibleChallengeIn reads); the invisible reCAPTCHA badge is not one. */
+export function isChallengeFrameSource(source: string): boolean {
+  if (/\/recaptcha\/(?:api2|enterprise)\/anchor/i.test(source)) return !/[?&#]size=invisible\b/i.test(source);
+  return /\/recaptcha\/(?:api2|enterprise)\/bframe/i.test(source)
+    || /hcaptcha\.com/i.test(source)
+    || /challenges\.cloudflare\.com/i.test(source)
+    || /captcha-delivery\.com/i.test(source);
+}
+
+/**
+ * Track 113: runs inside the page (passed to `page.evaluate` directly, so self-contained like findVisibleChallengeIn):
+ * whether any textarea or input of the top document whose name or id is a CAPTCHA token control
+ * (g-recaptcha-response, h-captcha-response, cf-turnstile-response, with an optional -<n> suffix; the CAPTCHA_TOKEN_NAME pattern,
+ * declared again inside) holds a non-empty value. A solved widget stays visible; its token is what changes.
+ * The value is only tested for presence, never returned.
+ */
+export function findCaptchaTokenIn(): boolean {
+  const tokenName = /^(?:g-recaptcha-response|h-captcha-response|cf-turnstile-response)(?:-\d+)?$/i;
+  for (const control of Array.from(document.querySelectorAll("textarea, input"))) {
+    const element = control as HTMLInputElement | HTMLTextAreaElement;
+    const named = tokenName.test(element.getAttribute("name") ?? "") || tokenName.test(element.id ?? "");
+    if (named && element.value.trim() !== "") return true;
+  }
+  return false;
+}
+
 /**
  * Runs inside the page (passed to `page.evaluate` directly), so it is
  * self-contained: every helper and pattern is declared here. Reads the

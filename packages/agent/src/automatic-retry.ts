@@ -320,9 +320,11 @@ const CAPTCHA_REOPENED_ONCE = "it was already reopened once after a CAPTCHA bloc
  * included) is reopened at most once per posting, and a never-clicked submit
  * needs no receipt check. `skipReceiptCheck` leaves out only the receipt
  * check, so the command can tell whether that is all that is missing.
+ * `candidateSolving` (Track 113) leaves out only the once-per-posting CAPTCHA
+ * rule: the candidate solves the CAPTCHA themselves in the dashboard now.
  */
 export function reopenUnsubmittedBlocker(
-  database: DatabaseSync, dataDir: string, run: BrowserRun, options: { skipReceiptCheck?: boolean } = {}
+  database: DatabaseSync, dataDir: string, run: BrowserRun, options: { skipReceiptCheck?: boolean; candidateSolving?: boolean } = {}
 ): string | null {
   const held = run.status === "paused-needs-input";
   if (run.status !== "failed" && !held) {
@@ -354,7 +356,7 @@ export function reopenUnsubmittedBlocker(
   if (evidence === null) {
     return `there is no evidence the site did not complete it (${unsubmittedEvidenceRefusal(database, dataDir, run)}); check the application on the site.`;
   }
-  if (CHALLENGE_NOT_SENT_KINDS.has(evidence.kind as NeverTakenKind)) {
+  if (CHALLENGE_NOT_SENT_KINDS.has(evidence.kind as NeverTakenKind) && !options.candidateSolving) {
     const texts = [...CHALLENGE_NOT_SENT_KINDS].map((kind) => NEVER_TAKEN_TEXT[kind]);
     const reopenedBefore = listApplicationEvents(database, run.jobId).some((event) => (event.detail ?? "").startsWith(REOPENED_UNSUBMITTED_PREFIX)
       && texts.some((text) => event.detail!.includes(text)));
@@ -394,19 +396,20 @@ function freshAbsentReceiptCheck(database: DatabaseSync, dataDir: string, run: B
  * after a fix: reopened as not submitted (<evidence>): <reason>". The
  * AUTOMATIC_RETRY_PREFIX keeps the pipeline's retry semantics (stops before
  * it no longer block). Throws AutomaticRetryRefused (with the reason) otherwise.
+ * `candidateSolving` (Track 113) is passed to the blocker.
  */
 export function reopenUnsubmittedRun(
   database: DatabaseSync,
   dataDir: string,
   runId: string,
-  options: { reason: string }
+  options: { reason: string; candidateSolving?: boolean }
 ): { run: BrowserRun; evidence: UnsubmittedEvidence } {
   const reason = options.reason.replace(/\s+/g, " ").trim();
   if (!reason) throw new Error("A reopen needs a reason.");
   return withApplicationHoldTransaction(database, () => {
     const run = getBrowserRun(database, runId);
     if (!run) throw new Error("The browser run is unknown.");
-    const blocker = reopenUnsubmittedBlocker(database, dataDir, run);
+    const blocker = reopenUnsubmittedBlocker(database, dataDir, run, { candidateSolving: options.candidateSolving });
     if (blocker) throw new AutomaticRetryRefused(blocker);
     const evidence = reopenEvidence(database, dataDir, run)!;
     const cancelled = cancelBrowserRun(run.id, database);
@@ -499,6 +502,50 @@ export async function reopenOnCandidateVerdict(
   if (result !== "absent") return { kind: "held", receipt: result, reason: `its fresh receipt check is ${result}, so it stays held as a possible submission` };
   if (options.dryRun) return { kind: "would-reopen" };
   return { kind: "reopened", run: applyCandidateVerdictReopen(database, dataDir, run.id, reason, options.now ?? new Date()) };
+}
+
+/** Track 113: what reopenForCandidateCaptcha found. */
+export type CandidateCaptchaReopen = { kind: "reopened"; run: BrowserRun } | { kind: "receipt-found" } | { kind: "refused"; reason: string };
+
+/**
+ * Track 113: reopens a failed submit a CAPTCHA blocked (Track 100) so the
+ * candidate can solve the CAPTCHA in the dashboard: the checks of
+ * --reopen-unsubmitted except the once-per-posting CAPTCHA rule, the
+ * evidence must be one of CHALLENGE_NOT_SENT_KINDS, and the fresh receipt
+ * check always runs here first (a trusted receipt is recorded as
+ * `pnpm mail:scan --receipt` records it, and nothing is reopened).
+ */
+export async function reopenForCandidateCaptcha(
+  database: DatabaseSync,
+  dataDir: string,
+  runId: string,
+  options: { mailbox: MailSessionFactory | null; now?: Date }
+): Promise<CandidateCaptchaReopen> {
+  const run = getBrowserRun(database, runId);
+  if (!run) throw new Error("The browser run is unknown.");
+  const blocker = reopenUnsubmittedBlocker(database, dataDir, run, { skipReceiptCheck: true, candidateSolving: true });
+  if (blocker) return { kind: "refused", reason: blocker };
+  const evidence = unsubmittedEvidence(database, dataDir, run);
+  if (!evidence || !CHALLENGE_NOT_SENT_KINDS.has(evidence.kind as NeverTakenKind)) {
+    return { kind: "refused", reason: "its evidence does not show a CAPTCHA that blocked the submit." };
+  }
+  if (!options.mailbox) {
+    return { kind: "refused", reason: "the receipt mailbox is not set up (INTERNSHIP_AGENT_GMAIL_*), so the agent cannot rule out that you already finished it by hand." };
+  }
+  const result = await catchUpSubmissionReceipt({
+    runId: run.id, store: retryReceiptStore(database, dataDir, run.id, false), connect: options.mailbox,
+    ...(options.now ? { now: options.now } : {})
+  });
+  if (result === "confirmed") return { kind: "receipt-found" };
+  if (result === null) return { kind: "refused", reason: "no pending receipt attempt was found for its receipt check." };
+  if (result !== "absent") return { kind: "refused", reason: `its fresh receipt check is ${result}, so it stays held.` };
+  try {
+    const reopened = reopenUnsubmittedRun(database, dataDir, run.id, { reason: "you solve its CAPTCHA in the dashboard (Track 113)", candidateSolving: true });
+    return { kind: "reopened", run: reopened.run };
+  } catch (error) {
+    if (error instanceof AutomaticRetryRefused) return { kind: "refused", reason: error.message };
+    throw error;
+  }
 }
 
 /**

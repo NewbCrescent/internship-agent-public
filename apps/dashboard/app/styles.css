@@ -358,6 +358,30 @@ section.project-evidence { display: grid; }
 .workday-sites > .workday-site { display: grid; gap: 6px; }
 .workday-site-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 
+/* CAPTCHAs tab (Track 113) */
+.captcha-page { display: grid; gap: 18px; }
+.captcha-workspace { display: grid; gap: 14px; }
+.captcha-empty { margin: 0; color: var(--muted); }
+.captcha-hold-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.captcha-hold { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.captcha-hold-main { display: grid; gap: 3px; min-width: 0; }
+.captcha-hold-meta { color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.captcha-kind { font-weight: 600; }
+.captcha-hold-blocker { margin: 4px 0 0; color: var(--muted); font-size: 0.85rem; }
+.captcha-session { display: grid; gap: 6px; }
+.captcha-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.captcha-session-heading h2 { margin: 0; font-size: 1rem; }
+.captcha-session-message { margin: 0; }
+.captcha-session-detail { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.captcha-session-outcome { margin: 0; font-weight: 600; }
+.captcha-screen { display: grid; gap: 8px; }
+.captcha-screen-frame { outline: none; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--subtle); }
+.captcha-screen-frame:focus-visible { border-color: var(--text); }
+.captcha-screen-image { display: block; width: 100%; height: auto; cursor: pointer; user-select: none; touch-action: none; }
+.captcha-screen-placeholder { margin: 0; padding: 40px 16px; color: var(--muted); text-align: center; }
+.captcha-screen-hint { margin: 0; color: var(--muted); font-size: 0.85rem; }
+.captcha-refusal { margin: 0; color: var(--muted); font-size: 0.85rem; }
+
 /* Answer inbox (Track 110) */
 .answer-page { max-width: 1400px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .answer-layout { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 16px; align-items: start; }

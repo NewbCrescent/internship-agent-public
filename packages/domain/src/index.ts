@@ -33,6 +33,7 @@ export * from "./company-policy";
 export * from "./application-intent";
 export * from "./question-answer-memory";
 export * from "./answer-inbox";
+export * from "./captcha-session";
 export * from "./coursework";
 export * from "./standing-consent";
 export * from "./export-control";

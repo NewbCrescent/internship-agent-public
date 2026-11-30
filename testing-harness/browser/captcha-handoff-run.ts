@@ -1,0 +1,318 @@
+/**
+ * Track 113: the dashboard's CAPTCHA handoff in real Chromium against
+ * fictional, modelled fixtures (fixture: modelled; no real site): a "Fixture
+ * Labs" application at https://jobs.fixture-ats.test/apply
+ * (fixtures/captcha-handoff-application.html) and the "fixture challenge"
+ * (fixtures/captcha-handoff-challenge.html) served as a cross-origin frame at
+ * a reCAPTCHA-shaped address on challenge.fixture-captcha.test, so the DOM
+ * read names it like a real one. Every host resolves to nothing, every
+ * document is served by `context.route`, and every other request is aborted:
+ * no network. The context is traced (screenshots on) as real runs are. Proves:
+ * (a) before the click: the run's challenge read waits for the candidate; the
+ *     page is streamed as JPEG frames over the DevTools protocol; nothing
+ *     clicks the challenge by itself; a press on the form's Submit and a key
+ *     are refused; a relayed press and release on the challenge's button is
+ *     one trusted click that clears it, and the read then reports nothing;
+ * (b) a turn without input gives up after its idle time and the challenge
+ *     stays (the hold stays as it was);
+ * (c) after the agent's submit click: the challenge appears, the candidate
+ *     solves it, the site sends the form 6 s later, and submitAndConfirm
+ *     still reads the confirmation (its wait restarts after the candidate's
+ *     turn) with the agent's one click;
+ * (d) watching: when the form is back with its Submit after the solve, the
+ *     candidate's own relayed click on Submit sends it; the agent still
+ *     clicked once and the page counted two clicks;
+ * (e) a checkbox widget that stays visible after the solve counts as solved
+ *     by its filled token box, while the page read without a handoff still
+ *     reports it.
+ *
+ * Usage: pnpm test:browser:captcha-handoff
+ */
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright-core";
+
+import {
+  createApplicationPage,
+  submitAndConfirm,
+  withChallengeHandoff,
+  type BrowserPage
+} from "@internship-agent/browser";
+import { createHandoffController, type HandoffController } from "@internship-agent/agent";
+import type { CaptchaInput } from "@internship-agent/domain";
+
+const PREFIX = "internship-agent-captcha-handoff-";
+const FORM = "https://jobs.fixture-ats.test/apply";
+const CHALLENGE_HOST = "challenge.fixture-captcha.test";
+
+type Result = { name: string; ok: boolean; notes: string[] };
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function until(check: () => boolean | Promise<boolean>, label: string, ms = 15_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+    await sleep(50);
+  }
+}
+
+function challengeFrame(page: Page): Frame | null {
+  return page.frames().find((frame) => frame.url().includes(CHALLENGE_HOST)) ?? null;
+}
+
+async function frameCounts(page: Page): Promise<{ trusted: number; untrusted: number }> {
+  const frame = challengeFrame(page);
+  if (!frame) return { trusted: -1, untrusted: -1 };
+  return frame.evaluate(() => {
+    const counts = window as unknown as { __trusted: number; __untrusted: number };
+    return { trusted: counts.__trusted, untrusted: counts.__untrusted };
+  });
+}
+
+async function pageCounts(page: Page): Promise<{ submitClicks: number; posted: boolean }> {
+  return page.evaluate(() => {
+    const counts = window as unknown as { __submitClicks?: number; __posted?: boolean };
+    return { submitClicks: counts.__submitClicks ?? -1, posted: counts.__posted ?? false };
+  });
+}
+
+/** A page point as fractions of the controller's latest frame (the frames are CSS pixels of the viewport). */
+function normalized(controller: HandoffController, point: { x: number; y: number }): { x: number; y: number } {
+  const frame = controller.frame();
+  if (!frame) throw new Error("no frame yet");
+  return { x: point.x / frame.width, y: point.y / frame.height };
+}
+
+/** The center of the challenge frame's "I am the candidate" button, in page pixels. */
+async function humanButtonCenter(page: Page): Promise<{ x: number; y: number }> {
+  const box = await page.locator("#challenge").boundingBox();
+  if (!box) throw new Error("the challenge frame has no box");
+  // The button sits at left 20, top 30, 200 x 50 inside the frame (fixtures/captcha-handoff-challenge.html).
+  return { x: box.x + 1 + 20 + 100, y: box.y + 1 + 30 + 25 };
+}
+
+async function submitButtonCenter(page: Page): Promise<{ x: number; y: number }> {
+  const box = await page.locator("#submit").boundingBox();
+  if (!box) throw new Error("the Submit button has no box");
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+function click(point: { x: number; y: number }): CaptchaInput[] {
+  return [
+    { type: "pointer", action: "move", ...point },
+    { type: "pointer", action: "down", ...point },
+    { type: "pointer", action: "up", ...point }
+  ];
+}
+
+type Opened = { page: Page; adapter: BrowserPage; controller: HandoffController; agentClicks: () => number };
+
+async function open(context: BrowserContext, query: string, idleMs = 60_000): Promise<Opened> {
+  const page = await context.newPage();
+  await page.goto(FORM + query);
+  const adapter = createApplicationPage(page);
+  let clicks = 0;
+  const clickSubmit = adapter.clickSubmit.bind(adapter);
+  adapter.clickSubmit = async () => {
+    clicks += 1;
+    await clickSubmit();
+  };
+  const controller = createHandoffController({ idleMs, pollMs: 200 });
+  withChallengeHandoff(adapter, controller);
+  return { page, adapter, controller, agentClicks: () => clicks };
+}
+
+async function close(opened: Opened): Promise<void> {
+  await opened.controller.close().catch(() => undefined);
+  await opened.adapter.close().catch(() => undefined);
+}
+
+async function preClick(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "");
+  const { page, adapter, controller } = opened;
+  try {
+    await until(() => challengeFrame(page) !== null, "the challenge frame");
+    const read = adapter.visibleChallenge!();
+    await until(() => controller.phase() === "challenge", "the candidate's turn");
+    const frame = await controller.waitForFrame(0, 10_000);
+    if (!frame || frame.jpeg[0] !== 0xff || frame.jpeg[1] !== 0xd8 || frame.width <= 0 || frame.height <= 0) notes.push("no JPEG frame of the page arrived");
+    await sleep(2_000);
+    const idle = await frameCounts(page);
+    if (idle.trusted !== 0 || idle.untrusted !== 0) notes.push(`the challenge was clicked without the candidate: ${JSON.stringify(idle)}`);
+    const submit = normalized(controller, await submitButtonCenter(page));
+    const outside = await controller.relay([{ type: "pointer", action: "down", ...submit }]);
+    if (outside.accepted !== 0 || outside.refused[0]?.reason !== "outside the CAPTCHA") notes.push(`a press on Submit was not refused: ${JSON.stringify(outside)}`);
+    if ((await pageCounts(page)).submitClicks !== 0) notes.push("the form's Submit was clicked");
+    const key = await controller.relay([{ type: "key", action: "down", key: "Enter" }]);
+    if (key.refused[0]?.reason !== "typing is not relayed for this CAPTCHA") notes.push(`a key was not refused: ${JSON.stringify(key)}`);
+    const relayed = await controller.relay(click(normalized(controller, await humanButtonCenter(page))));
+    if (relayed.accepted !== 3) notes.push(`the candidate's click was not relayed: ${JSON.stringify(relayed)}`);
+    const after = await Promise.race([read, sleep(10_000).then(() => "still waiting" as const)]);
+    if (after !== null) notes.push(`the read after the solve was ${JSON.stringify(after)}`);
+    const solved = await frameCounts(page);
+    if (solved.trusted !== 1 || solved.untrusted !== 0) notes.push(`expected exactly one trusted click, got ${JSON.stringify(solved)}`);
+    if (controller.turns() !== 1) notes.push(`expected one candidate turn, got ${controller.turns()}`);
+    if (controller.phase() !== "running") notes.push(`the agent did not get the page back (${controller.phase()})`);
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function timeout(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "", 1_500);
+  const { page, adapter, controller } = opened;
+  try {
+    await until(() => challengeFrame(page) !== null, "the challenge frame");
+    const started = Date.now();
+    const seen = await adapter.visibleChallenge!();
+    if (seen?.detail !== "a reCAPTCHA image challenge") notes.push(`the timed-out read returned ${JSON.stringify(seen)}`);
+    if (Date.now() - started < 1_400) notes.push("the turn ended before its idle time");
+    const again = await adapter.visibleChallenge!();
+    if (again?.detail !== "a reCAPTCHA image challenge") notes.push("a second read after the timeout did not return the challenge at once");
+    const counts = await frameCounts(page);
+    if (counts.trusted !== 0 || counts.untrusted !== 0) notes.push(`the challenge was clicked: ${JSON.stringify(counts)}`);
+    if (controller.phase() !== "running") notes.push(`phase ${controller.phase()} after the timeout`);
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function afterClick(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "?after=1");
+  const { page, adapter, controller } = opened;
+  try {
+    await page.fill("#name", "Fixture Candidate");
+    const submitting = submitAndConfirm(adapter, { timeoutMs: 5_000, pollMs: 200 });
+    await until(() => controller.phase() === "challenge", "the challenge after the click");
+    if (!controller.afterSubmitClick()) notes.push("the turn did not know the agent had clicked Submit");
+    await controller.waitForFrame(0, 10_000);
+    const relayed = await controller.relay(click(normalized(controller, await humanButtonCenter(page))));
+    if (relayed.accepted !== 3) notes.push(`the candidate's click was not relayed: ${JSON.stringify(relayed)}`);
+    const confirmation = await submitting.catch((error: unknown) => `ERROR ${error instanceof Error ? error.message : String(error)}`);
+    if (!/thank you for applying to fixture labs/i.test(confirmation)) notes.push(`no confirmation: ${confirmation.slice(0, 200)}`);
+    if (opened.agentClicks() !== 1) notes.push(`the agent clicked Submit ${opened.agentClicks()} times`);
+    await controller.endWatching();
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function watching(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "?after=1&manual=1");
+  const { page, adapter, controller } = opened;
+  try {
+    await page.fill("#name", "Fixture Candidate");
+    const submitting = submitAndConfirm(adapter, { timeoutMs: 5_000, pollMs: 200 });
+    await until(() => controller.phase() === "challenge", "the challenge after the click");
+    await controller.waitForFrame(0, 10_000);
+    await controller.relay(click(normalized(controller, await humanButtonCenter(page))));
+    await until(() => controller.phase() === "watching", "the watching phase");
+    const before = await pageCounts(page);
+    if (before.submitClicks !== 1 || before.posted) notes.push(`before the candidate's click: ${JSON.stringify(before)}`);
+    const relayed = await controller.relay(click(normalized(controller, await submitButtonCenter(page))));
+    if (relayed.accepted !== 3) notes.push(`the candidate's click on Submit was not relayed: ${JSON.stringify(relayed)}`);
+    const confirmation = await submitting.catch((error: unknown) => `ERROR ${error instanceof Error ? error.message : String(error)}`);
+    if (!/thank you for applying to fixture labs/i.test(confirmation)) notes.push(`no confirmation: ${confirmation.slice(0, 200)}`);
+    if (opened.agentClicks() !== 1) notes.push(`the agent clicked Submit ${opened.agentClicks()} times`);
+    const counts = await page.evaluate(() => (window as unknown as { __submitClicks?: number }).__submitClicks ?? null).catch(() => null);
+    // The confirmation replaced the form's body; its counter lives on in the window.
+    if (counts !== 2) notes.push(`the page counted ${counts} Submit clicks, expected 2 (the agent's and the candidate's)`);
+    await controller.endWatching();
+    if (controller.phase() !== "running") notes.push("the stream did not stop after the run read the answer");
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function widget(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "?widget=1");
+  const { page, adapter, controller } = opened;
+  try {
+    await until(() => challengeFrame(page) !== null, "the widget frame");
+    const read = adapter.visibleChallenge!();
+    await until(() => controller.phase() === "challenge", "the widget's turn");
+    const shown = controller.challenge();
+    if (shown?.detail !== "a reCAPTCHA checkbox") notes.push(`the widget read as ${JSON.stringify(shown)}`);
+    await controller.waitForFrame(0, 10_000);
+    const relayed = await controller.relay(click(normalized(controller, await humanButtonCenter(page))));
+    if (relayed.accepted !== 3) notes.push(`the candidate's click was not relayed: ${JSON.stringify(relayed)}`);
+    const after = await Promise.race([read, sleep(10_000).then(() => "still waiting" as const)]);
+    if (after !== null) notes.push(`a solved widget still read as ${JSON.stringify(after)}`);
+    if (!(await page.locator("#challenge").isVisible())) notes.push("the widget frame was hidden; the fixture should keep it visible");
+    const plain = await createApplicationPage(page).visibleChallenge!();
+    if (plain?.detail !== "a reCAPTCHA checkbox") notes.push(`without a handoff the page read ${JSON.stringify(plain)}`);
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function main(): Promise<void> {
+  const temp = mkdtempSync(join(tmpdir(), PREFIX));
+  const results: Result[] = [];
+  let browser: Browser | null = null;
+  try {
+    const fixture = (name: string) => readFileSync(join(process.cwd(), "testing-harness/browser/fixtures", name), "utf8");
+    const application = fixture("captcha-handoff-application.html");
+    const challenge = fixture("captcha-handoff-challenge.html");
+    browser = await chromium.launch({ args: ["--host-resolver-rules=MAP * ~NOTFOUND"], tracesDir: temp });
+    const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    await context.tracing.start({ screenshots: true, snapshots: false });
+    await context.route("**/*", async (route) => {
+      let url: URL | null = null;
+      try { url = new URL(route.request().url()); } catch { url = null; }
+      if (url?.hostname === "jobs.fixture-ats.test" && url.pathname === "/apply") {
+        await route.fulfill({ status: 200, contentType: "text/html", body: application });
+      } else if (url?.hostname === CHALLENGE_HOST && /^\/recaptcha\/api2\/(?:anchor|bframe)$/.test(url.pathname)) {
+        await route.fulfill({ status: 200, contentType: "text/html", body: challenge });
+      } else {
+        await route.abort();
+      }
+    });
+    const scenarios: Array<[string, (context: BrowserContext) => Promise<string[]>]> = [
+      ["a-pre-click-relay", preClick],
+      ["b-idle-timeout", timeout],
+      ["c-after-click-restarted-wait", afterClick],
+      ["d-watching-candidate-submit", watching],
+      ["e-widget-token", widget]
+    ];
+    for (const [name, run] of scenarios) {
+      try {
+        const notes = await run(context);
+        results.push({ name, ok: notes.length === 0, notes });
+      } catch (error) {
+        results.push({ name, ok: false, notes: [error instanceof Error ? error.message : String(error)] });
+      }
+    }
+    await context.tracing.stop().catch(() => undefined);
+    await context.close();
+  } finally {
+    await browser?.close().catch(() => undefined);
+    if (basename(temp).startsWith(PREFIX)) rmSync(temp, { recursive: true, force: true });
+  }
+  const status = results.length > 0 && results.every((result) => result.ok) ? "passed" : "failed";
+  const line = `CAPTCHA_HANDOFF_REPORT ${JSON.stringify({ schemaVersion: 1, status, scenarios: results })}`;
+  if (status === "passed") {
+    console.log(line);
+  } else {
+    console.error(line);
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  console.error(`CAPTCHA_HANDOFF_REPORT ${JSON.stringify({ schemaVersion: 1, status: "failed", scenarios: [], error: error instanceof Error ? error.message : String(error) })}`);
+  process.exit(1);
+});

@@ -45,7 +45,8 @@ import {
 } from "./ats/ashby-submit";
 import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
 import { matchSuggestion } from "./autofill-planner";
-import { findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
+import { createCandidateSurface, type CandidateSurface } from "./candidate-surface";
+import { findCaptchaTokenIn, findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
 import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
 import {
   capturePostSubmitEvidence,
@@ -120,6 +121,14 @@ export type BrowserPage = {
   waitForFormReady?(): Promise<void>;
   /** A CAPTCHA challenge the candidate would see, read from the DOM only (challenge.ts); null otherwise. */
   visibleChallenge?(): Promise<VisibleChallenge | null>;
+  /** Track 113: the live page for a candidate-assisted CAPTCHA session (candidate-surface.ts): its frames and the candidate's relayed input. */
+  candidateSurface?(): Promise<CandidateSurface>;
+  /** Track 113: whether a CAPTCHA token control on the page holds a value (challenge.ts findCaptchaTokenIn); a solved widget stays visible. */
+  captchaTokenPresent?(): Promise<boolean>;
+  /** Track 113: how many times the candidate's turn moved the submit on (a handed-off challenge cleared, or the candidate's click after the submit click). */
+  candidateTurns?(): number;
+  /** Track 113: hands a whole-page check shown on opening to the candidate (candidate-handoff.ts). */
+  handOffPageCheck?(): Promise<void>;
   /**
    * The visible modal dialogs over the page (announcement-dialog.ts
    * readCoveringDialogsIn), read from the DOM without clicking anything; []
@@ -535,6 +544,9 @@ export async function applyDecisions(
   return { applied, skipped, unfilled };
 }
 
+/** Track 113: how long the submit waits for the site's answer, at least, after the candidate's turn (a solved CAPTCHA sends the form only then). */
+export const AFTER_CANDIDATE_TURN_MS = 120_000;
+
 /**
  * Terminal submission. Callers must hold a recorded human approval; the
  * function itself refuses safeguard-tainted pages by checking the page for a
@@ -581,7 +593,11 @@ export async function applyDecisions(
  */
 export async function submitAndConfirm(
   page: BrowserPage,
-  options: { timeoutMs?: number; pollMs?: number; securityCode?: SecurityCodeLookup | null; atsKind?: AtsKind | null } = {}
+  options: {
+    timeoutMs?: number; pollMs?: number; securityCode?: SecurityCodeLookup | null; atsKind?: AtsKind | null;
+    /** Tests only (Track 113): the least wait after the candidate's turn (default AFTER_CANDIDATE_TURN_MS). */
+    afterCandidateTurnMs?: number;
+  } = {}
 ): Promise<string> {
   const ashby = isAshbyApplication(page.url(), options.atsKind);
   // Ashby's submit is judged by its server's answer too: record its GraphQL calls from before the first click.
@@ -608,6 +624,7 @@ export async function submitAndConfirm(
   // scrubbed from every text this function returns or keeps.
   let secret: string | null = null;
   const scrubbed = (evidence: PostSubmitEvidence): PostSubmitEvidence => (secret === null ? evidence : withoutSecret(evidence, secret));
+  let turns = page.candidateTurns?.() ?? 0;
   try {
     for (;;) {
       // A read during a navigation never ends the wait.
@@ -626,6 +643,12 @@ export async function submitAndConfirm(
           `After the submit click the site showed ${challenge.detail}. The agent never solves CAPTCHAs or site checks, so this is the only step left for you: check this application in your own browser and finish it there. The run is not marked submitted.`,
           scrubbed(await capturePostSubmitEvidence(page, "challenged", { bodyText: body, challenge: challenge.detail }))
         );
+      }
+      // Track 113: the candidate's turn (a CAPTCHA they cleared in the dashboard, or their click after it) restarts the wait: a solved CAPTCHA sends the form only then.
+      const nowTurns = page.candidateTurns?.() ?? 0;
+      if (nowTurns !== turns) {
+        turns = nowTurns;
+        deadline = Date.now() + Math.max(timeoutMs, options.afterCandidateTurnMs ?? AFTER_CANDIDATE_TURN_MS);
       }
       // Ashby's server answer to the submit (ats/ashby-network.ts), read before its page feedback.
       let network: AshbySubmitNetwork | null = null;
@@ -1219,6 +1242,15 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       }
       // Turnstile's frame in a closed shadow root is invisible to the read above.
       return findShadowTurnstileFrame(page).catch(() => null);
+    },
+    candidateSurface: () => createCandidateSurface(page),
+    captchaTokenPresent: async () => {
+      try {
+        await ensureNameShim(page);
+        return await page.evaluate(findCaptchaTokenIn);
+      } catch {
+        return false;
+      }
     },
     coveringDialogs: async () => {
       // The top document, like the challenge read: clickBareList's modal check reads it there too.

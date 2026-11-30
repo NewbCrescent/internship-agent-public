@@ -6,11 +6,19 @@ import { shellQuote } from "./pipeline-schedule";
  * from a login shell so node and pnpm are on PATH, restarts on failure, and
  * stops retrying after three failed starts in 15 minutes (a broken build must
  * not loop). An optional origin is the exact tailnet host name Tailscale Serve
- * answers on, allowed to post server actions; never a wildcard.
+ * answers on, allowed to post server actions; never a wildcard. Since
+ * Track 113 the service runs under `xvfb-run -a` when it is installed
+ * (`virtualDisplay`), so the agent's browser for the dashboard's CAPTCHA
+ * sessions has a virtual screen.
  */
 export const DASHBOARD_SERVICE_LABEL = "com.internship-agent.dashboard.real";
 
-export type DashboardServiceOptions = { repository: string; origin?: string | null };
+export type DashboardServiceOptions = {
+  repository: string;
+  origin?: string | null;
+  /** Track 113: absolute path of `xvfb-run`, when installed; the dashboard then runs on its own virtual X screen. */
+  virtualDisplay?: string | null;
+};
 
 export const DASHBOARD_ORIGIN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
 
@@ -21,6 +29,8 @@ export function dashboardSystemdService(options: DashboardServiceOptions): strin
   }
   const command = `cd ${shellQuote(options.repository)} && exec pnpm dashboard:serve`.replace(/%/g, "%%");
   const environment = origin ? `Environment=INTERNSHIP_AGENT_DASHBOARD_ORIGINS=${origin}\n` : "";
+  const virtual = options.virtualDisplay && /^\/[A-Za-z0-9._/-]+$/.test(options.virtualDisplay) ? options.virtualDisplay : null;
+  const launcher = virtual ? `${virtual} -a ` : "";
   return `[Unit]
 Description=Internship agent dashboard (real profile, loopback only)
 After=network-online.target
@@ -30,7 +40,7 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
-${environment}ExecStart=/bin/bash -lc ${JSON.stringify(command)}
+${environment}ExecStart=${launcher}/bin/bash -lc ${JSON.stringify(command)}
 Restart=on-failure
 RestartSec=30
 

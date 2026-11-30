@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture challenge</title>
+  <!-- Track 113, fictional: the "fixture challenge". Only a trusted click (real input) solves it; every click is counted. -->
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #human { position: absolute; left: 20px; top: 30px; width: 200px; height: 50px; }
+  </style>
+</head>
+<body>
+  <button id="human" type="button">I am the candidate</button>
+  <script>
+    window.__trusted = 0;
+    window.__untrusted = 0;
+    document.getElementById("human").addEventListener("click", (event) => {
+      if (!event.isTrusted) {
+        window.__untrusted += 1;
+        return;
+      }
+      window.__trusted += 1;
+      parent.postMessage({ fixtureChallenge: "solved" }, "*");
+    });
+  </script>
+</body>
+</html>

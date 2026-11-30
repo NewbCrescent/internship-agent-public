@@ -33,6 +33,7 @@
     "test:answers:local": "vitest --root ../.. run testing-harness/agent/question-answers.integration.test.ts",
     "test:aliases:local": "vitest --root ../.. run testing-harness/agent/question-aliases.integration.test.ts",
     "test:answer-inbox:local": "vitest --root ../.. run testing-harness/agent/answer-inbox.integration.test.ts",
+    "test:captcha-session:local": "vitest --root ../.. run testing-harness/agent/captcha-session.integration.test.ts",
     "test:pause-review:local": "vitest --root ../.. run testing-harness/agent/pause-review.integration.test.ts",
     "test:profile-coursework": "vitest --root ../.. run testing-harness/agent/profile-coursework.integration.test.ts",
     "test:profile-address": "vitest --root ../.. run testing-harness/agent/profile-address.integration.test.ts",

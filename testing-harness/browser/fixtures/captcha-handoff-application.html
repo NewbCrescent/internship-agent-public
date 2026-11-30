@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Fixture Labs application</title>
+  <!--
+    Track 113, fictional and modelled (no real site): a one-field application
+    for the CAPTCHA handoff fixture run (captcha-handoff-run.ts). The challenge
+    frame (captcha-handoff-challenge.html) is served from another fictional
+    host at a reCAPTCHA-shaped address, so the DOM read names it like a real
+    one. ?after=1 shows it only after the Submit click and posts the form 6 s
+    after it reports solved; &manual=1 posts only on the next Submit click;
+    ?widget=1 shows a checkbox-shaped frame that stays visible after the
+    solve and fills the token box, as a solved widget does.
+  -->
+  <style>
+    body { font-family: sans-serif; margin: 24px; }
+    label { display: block; margin-bottom: 6px; }
+    #apply { margin-bottom: 16px; }
+    #challenge { display: none; border: 1px solid #ccc; width: 320px; height: 120px; }
+  </style>
+</head>
+<body>
+  <h1>Fixture Labs - Robotics Intern</h1>
+  <form id="apply">
+    <label for="name">Full name</label>
+    <input id="name" name="name" type="text">
+    <textarea id="g-recaptcha-response" name="g-recaptcha-response" style="display:none"></textarea>
+    <p><button type="submit" id="submit">Submit application</button></p>
+  </form>
+  <iframe id="challenge" title="Fixture challenge"></iframe>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const after = params.get("after") === "1";
+    const manual = params.get("manual") === "1";
+    const widget = params.get("widget") === "1";
+    const frame = document.getElementById("challenge");
+    const source = widget
+      ? "https://challenge.fixture-captcha.test/recaptcha/api2/anchor?fixture=1"
+      : "https://challenge.fixture-captcha.test/recaptcha/api2/bframe?fixture=1";
+    window.__submitClicks = 0;
+    window.__posted = false;
+    let solved = false;
+    let clicked = false;
+    function showChallenge() {
+      frame.src = source;
+      frame.style.display = "block";
+    }
+    function post() {
+      if (window.__posted) return;
+      window.__posted = true;
+      document.body.innerHTML = "<h1>Thank you for applying to Fixture Labs.</h1><p>We received your application.</p>";
+    }
+    if (!after) showChallenge();
+    document.getElementById("apply").addEventListener("submit", (event) => {
+      event.preventDefault();
+      window.__submitClicks += 1;
+      if (after && !solved) {
+        clicked = true;
+        showChallenge();
+        return;
+      }
+      if (solved) setTimeout(post, 500);
+    });
+    window.addEventListener("message", (event) => {
+      if (!event.data || event.data.fixtureChallenge !== "solved") return;
+      solved = true;
+      if (widget) document.getElementById("g-recaptcha-response").value = "fixture-token-value";
+      else frame.style.display = "none";
+      if (after && clicked && !manual) setTimeout(post, 6000);
+    });
+  </script>
+</body>
+</html>

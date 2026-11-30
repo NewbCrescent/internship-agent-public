@@ -7,6 +7,7 @@ import { getActiveProfile } from "@/lib/active-profile";
 const navigation = [
   { href: "/", label: "Overview", active: true },
   { href: "/answers", label: "Answer inbox", active: true },
+  { href: "/captchas", label: "CAPTCHAs", active: true },
   { href: "/profile", label: "Profile & Memory", active: true },
   { href: "/resume", label: "Resume", active: true },
   { href: "/jobs", label: "Jobs", active: true },

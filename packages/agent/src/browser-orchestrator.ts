@@ -95,9 +95,11 @@ import {
   traceSnapshotsWanted,
   unfilledPause,
   veteranClassificationLeftEmpty,
+  withChallengeHandoff,
   wrapUntracedMethods,
   type ApplyDecisionsOptions,
   type BrowserPage,
+  type ChallengeHandoff,
   type EducationInputs,
   type FieldResolution,
   type IcimsAccountSteps,
@@ -296,6 +298,16 @@ function requireApprovedPackage(database: DatabaseSync, jobId: string, automatic
  * it has an id, and the saved account values the kept trace must not hold.
  */
 type RunTraceTarget = { database: DatabaseSync; jobId: string; runId: string | null; neverStored?: (url: string) => string[] };
+
+/** Track 113: with a candidate handoff, every page the run opens hands a visible challenge to the candidate (withChallengeHandoff), and a whole-page check shown on opening is handed over before anything is read. */
+function withHandoff(openPage: PageFactory, handoff: ChallengeHandoff | null | undefined): PageFactory {
+  if (!handoff) return openPage;
+  return async (url) => {
+    const page = withChallengeHandoff(await openPage(url), handoff);
+    await page.handOffPageCheck?.();
+    return page;
+  };
+}
 
 async function defaultOpenPage(url: string, dataDir: string, trace: RunTraceTarget | null = null): Promise<BrowserPage> {
   // The Playwright page plus iCIMS's account steps and Jobvite's consent step (taken only when their settings are on).
@@ -921,6 +933,8 @@ export async function startBrowserRun(
     oracleEmailStep?: OracleEmailStepSettings | null;
     /** Greenhouse's public board API, asked whether an employer page's gh_jid job is a Greenhouse job whose embed serves its application (greenhouse-embed-board.ts); undefined asks it only when the run opens its own browser (no openPage given), null never. */
     greenhouseEmbeds?: GreenhouseEmbedLookup | null;
+    /** Track 113: the dashboard's CAPTCHA session; a visible challenge is handed to the candidate instead of holding the run. */
+    challengeHandoff?: ChallengeHandoff | null;
   } = {}
 ): Promise<RunReport> {
   const database = options.database ?? getDatabase();
@@ -935,10 +949,10 @@ export async function startBrowserRun(
     throw new AutomaticRunStopped(`${posting.companyName} already received your transcript profile, and no 2029 graduation date is recorded. Answer the graduation question for the 2029 profile in candidate memory, then start the run again.`);
   }
   const dataDir = resolveDataDir(options.dataDir);
-  const openPage = options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
+  const openPage = withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
     database, jobId, runId: null,
     neverStored: (current) => (automatic && options.icimsAccounts ? icimsAccountPassword(options.icimsAccounts, icimsHostOf(current)) : [])
-  }));
+  })), options.challengeHandoff);
   const renderPdf = options.renderPdf ?? renderHtmlToPdf;
   if (parseWorkdayUrl(applicationUrl)) {
     const report = await startWorkdayRun(database, { jobId, candidateId, applicationUrl, posting, current, variantId: variant.id, automatic, lock }, {
@@ -1989,8 +2003,8 @@ export async function submitBrowserRun(
     applicationRecord?: ApplicationRecordWriter | null;
     /** The company's pinned profile (the auto-submit path); a Workday walk that meets a transcript step on a default-pinned company stops instead of switching. */
     companyProfile?: ApplicationProfile | null;
-    /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms). */
-    submitWait?: { timeoutMs?: number; pollMs?: number };
+    /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms; Track 113: at least 2 minutes after the candidate's turn). */
+    submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number };
     /**
      * Reads Greenhouse's emailed security code after a submit click. Default:
      * the Gmail mailbox from INTERNSHIP_AGENT_GMAIL_* (none when unset); null
@@ -2005,6 +2019,8 @@ export async function submitBrowserRun(
     oracleEmailStep?: OracleEmailStepSettings | null;
     /** Set by the pipeline's auto-submit path: the page must be on the recorded ATS kind's own site (Track 38). */
     policyApproval?: boolean;
+    /** Track 113: the dashboard's CAPTCHA session; a visible challenge is handed to the candidate instead of holding the run. */
+    challengeHandoff?: ChallengeHandoff | null;
   } = {}
 ): Promise<BrowserRun> {
   const database = options.database ?? getDatabase();
@@ -2062,10 +2078,11 @@ export async function submitBrowserRun(
   if (isSteppedRun(run)) {
     // Track 74/80: re-walked to its last step and submitted there with the candidate's or the auto-submit policy's approval.
     return submitSteppedRun(database, steppedRunDeps(database, { candidateId: LOCAL_CANDIDATE_ID, candidate: getCandidate(database, LOCAL_CANDIDATE_ID), dataDir, renderPdf: options.renderPdf ?? renderHtmlToPdf, standing, applicationRecord: options.applicationRecord }), run, {
-      openPage: options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval
+      openPage: withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), options.challengeHandoff),
+      dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval
     });
   }
-  const openPage = options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id }));
+  const openPage = withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), options.challengeHandoff);
   const channel = runChannel(
     getJobPosting(database, run.jobId)?.source.applicationType,
     usesTranscript(run.decisions) || run.applicationProfile === "transcript"
