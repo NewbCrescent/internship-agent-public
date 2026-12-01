@@ -170,7 +170,7 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
     for (const run of liveRuns) {
       if (run.status !== "failed" || run.confirmationText || applicationReceiptConfirmed(database, run.id)) continue;
       const own = evidence.filter((item) => item.runId === run.id);
-      if (challengeNotSent(run, own)) notSent.set(run.id, "challenge");
+      if (challengeNotSent(run, own, timeline)) notSent.set(run.id, "challenge");
       // A pruned capture must not read as never clicked: the run's earlier hold then named its evidence.
       else if (neverClickedNote(run, timeline, own) && !prior.find((hold) => hold.runId === run.id)?.evidenceRef) notSent.set(run.id, "never-clicked");
     }

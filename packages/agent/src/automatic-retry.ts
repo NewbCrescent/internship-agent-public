@@ -56,7 +56,7 @@ import {
 import { catchUpSubmissionReceipt, type ReceiptStore } from "./submission-receipts";
 import { readJobEvidence, readSubmitEvidence, type StoredSubmitEvidence } from "./submit-evidence";
 import {
-  CHALLENGE_NOT_SENT_KINDS, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE, showsClosedPosting,
+  CHALLENGE_NOT_SENT_KINDS, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE, showsClosedPosting, solvedInDashboard,
   type CaptureVerdict, type NeverTakenKind
 } from "./unsubmitted-evidence";
 import { resolveWorkdayAccounts, workdayAccountSettings } from "./workday-account-service";
@@ -220,7 +220,7 @@ export function unsubmittedEvidence(database: DatabaseSync, dataDir: string, run
   const captured = readSubmitEvidence(dataDir, run).some((entry) => entry.outcome === "verification-code" && Date.parse(entry.capturedAt) >= approvedAt);
   if (captured) return { kind: "verification-code-evidence", text: VERIFICATION_EVIDENCE_TEXT };
   // Every capture after the approval must show the site never took the click: an older confirmation or error vetoes a newer clean one.
-  const captures = capturesAfterApproval(dataDir, run);
+  const captures = capturesAfterApproval(database, dataDir, run);
   if (captures.length === 0) {
     // Track 100: a submit the timeline shows was never clicked; a hold that named evidence means a capture was pruned.
     const note = neverClickedNote(run, listApplicationEvents(database, run.jobId), readSubmitEvidence(dataDir, run));
@@ -238,19 +238,23 @@ export function unsubmittedEvidence(database: DatabaseSync, dataDir: string, run
 
 type JudgedCapture = { entry: StoredSubmitEvidence & { dir: string }; verdict: CaptureVerdict };
 
-/** The run's stored captures saved at or after its submit approval, newest first, each judged by judgeSubmitCapture. */
-function capturesAfterApproval(dataDir: string, run: BrowserRun): JudgedCapture[] {
+/**
+ * The run's stored captures saved at or after its submit approval, newest first, each judged by judgeSubmitCapture
+ * (with whether the candidate solved a CAPTCHA in the dashboard before it, Track 116).
+ */
+function capturesAfterApproval(database: DatabaseSync, dataDir: string, run: BrowserRun): JudgedCapture[] {
   const approvedAt = Date.parse(run.submissionApprovedAt ?? "");
   if (Number.isNaN(approvedAt)) return [];
+  const timeline = listApplicationEvents(database, run.jobId);
   return readSubmitEvidence(dataDir, run)
     .filter((entry) => Date.parse(entry.capturedAt) >= approvedAt)
-    .map((entry) => ({ entry, verdict: judgeSubmitCapture(run, entry) }));
+    .map((entry) => ({ entry, verdict: judgeSubmitCapture(run, entry, { solvedInDashboard: solvedInDashboard(timeline, approvedAt, entry.capturedAt) }) }));
 }
 
 /** Why unsubmittedEvidence found nothing, naming the missing signal (meaningful only when it returned null). */
-export function unsubmittedEvidenceRefusal(_database: DatabaseSync, dataDir: string, run: BrowserRun): string {
+export function unsubmittedEvidenceRefusal(database: DatabaseSync, dataDir: string, run: BrowserRun): string {
   if (!run.submissionApprovedAt || Number.isNaN(Date.parse(run.submissionApprovedAt))) return "its submit was never approved";
-  const captures = capturesAfterApproval(dataDir, run);
+  const captures = capturesAfterApproval(database, dataDir, run);
   if (captures.length === 0) return "no security-code email after the submit click and no post-submit evidence saved after it";
   // Newest first, so this is the newest capture that fails.
   const failing = captures.find(({ verdict }) => "refusal" in verdict) ?? captures[0]!;

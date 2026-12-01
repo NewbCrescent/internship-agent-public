@@ -44,6 +44,9 @@ Track 75: the first three real reset requests (2026-11-27) got no answer from Wo
 
 Move to bugs/resolved/ once a real pass resets the password on one of these hosts and signs in.
 
+Confirmed live 2026-12-01 (automatic timed pass, no manual retry; events in the real DB, read-only): General Motors (generalmotors.wd5) asked for the reset at 02:27:55Z, reset the password through the emailed link at 02:28:33Z and signed in at 02:28:40Z; Motorola Solutions (motorolasolutions.wd5) at 02:37:48Z, 02:38:17Z and 02:38:24Z; NVIDIA (nvidia.wd5) at 02:48:45Z, 02:49:13Z and 02:49:20Z; Cadence (cadence.wd1) at 02:50:07Z, 02:50:37Z and 02:50:46Z; Carrier's posting (carrier.wd5) had closed (02:29:08Z), so its reset was not needed.
+The password was reset and the agent signed in on General Motors, Motorola Solutions and Cadence (the hosts of the first reset requests, jobs <run id>, <run id> and <run id>) and on NVIDIA.
+
 ## Refuted causes
 
 - The verification email was missed. Evidence: no Workday mail for these two hosts in INBOX, Spam, All Mail or Trash since 2026-11-17 (read-only scout, 2026-11-26).

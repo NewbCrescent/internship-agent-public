@@ -24,6 +24,9 @@ Related: workdays-neutral-password-reset-notice-was-read-as-an-error.md (Track 1
 
 Move to bugs/resolved/ once a live pass gets Workday's answer to a reset-page submit (a reset, or the diagnostic event naming what the page showed) on one of these hosts.
 
+Confirmed live 2026-12-01 (automatic timed pass, no manual retry; events in the real DB, read-only): General Motors (generalmotors.wd5) asked for the reset at 02:27:55Z, reset the password through the emailed link at 02:28:33Z and signed in at 02:28:40Z; Motorola Solutions (motorolasolutions.wd5) at 02:37:48Z, 02:38:17Z and 02:38:24Z; NVIDIA (nvidia.wd5) at 02:48:45Z, 02:49:13Z and 02:49:20Z; Cadence (cadence.wd1) at 02:50:07Z, 02:50:37Z and 02:50:46Z; Carrier's posting (carrier.wd5) had closed (02:29:08Z), so its reset was not needed.
+Each reset-page submit got Workday's answer: the password was reset and the next sign-in with it succeeded.
+
 ## Refuted causes
 
 - The reset email was not read or its link not opened. Evidence: each host's reset-request event is followed by the reset-page no-answer, which completeWorkdayPasswordReset reaches only after opening the link (events 2026-11-30, real DB).

@@ -372,6 +372,7 @@ section.project-evidence { display: grid; }
 .captcha-session-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .captcha-session-heading h2 { margin: 0; font-size: 1rem; }
 .captcha-session-message { margin: 0; }
+.captcha-session-step { margin: 0; padding: 8px 10px; border: 1px solid var(--accent-border); border-radius: 6px; background: var(--accent-soft); font-weight: 700; font-size: 1.05rem; }
 .captcha-session-detail { margin: 0; color: var(--muted); font-size: 0.85rem; }
 .captcha-session-outcome { margin: 0; font-weight: 600; }
 .captcha-screen { display: grid; gap: 8px; }

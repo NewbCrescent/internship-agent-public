@@ -1,6 +1,6 @@
 import type { CandidateSurface } from "./candidate-surface";
 import type { VisibleChallenge } from "./challenge";
-import type { BrowserPage } from "./handshake-executor";
+import type { BrowserPage, CandidateResubmitState } from "./handshake-executor";
 import { runTraceOf } from "./run-trace";
 
 /**
@@ -24,7 +24,14 @@ export type HandoffRequest = {
   afterSubmitClick: boolean;
 };
 
-export type ChallengeHandoff = { solve(request: HandoffRequest): Promise<HandoffOutcome>; turns(): number };
+export type ChallengeHandoff = {
+  solve(request: HandoffRequest): Promise<HandoffOutcome>;
+  turns(): number;
+  /** Track 116: how many challenges shown after the agent's submit click the candidate's own input cleared. */
+  solvedAfterClick?(): number;
+  /** Track 116: what the run does after such a solve (the agent's one Submit click, or the candidate's), for the tab's status line. */
+  noteResubmit?(state: CandidateResubmitState): void;
+};
 
 /** Mutates and returns the same adapter object, so `runTraceOf(page)` (keyed by the adapter) still finds its trace. */
 export function withChallengeHandoff<T extends BrowserPage>(page: T, handoff: ChallengeHandoff): T {
@@ -71,6 +78,8 @@ export function withChallengeHandoff<T extends BrowserPage>(page: T, handoff: Ch
     await clickSubmit();
   };
   page.candidateTurns = () => handoff.turns();
+  if (handoff.solvedAfterClick) page.candidateSolvedAfterClick = () => handoff.solvedAfterClick!();
+  page.noteCandidateResubmit = (state) => handoff.noteResubmit?.(state);
   page.handOffPageCheck = async () => {
     // Only a whole-page check is handed over on opening; widgets wait for the run's own reads.
     const seen = await read().catch(() => null);

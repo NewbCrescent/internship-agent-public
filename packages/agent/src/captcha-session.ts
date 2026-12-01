@@ -5,6 +5,7 @@ import {
   getBrowserRun,
   getJobPosting,
   getSemanticFit,
+  listApplicationEvents,
   listBrowserRuns,
   LOCAL_CANDIDATE_ID,
   logApplicationEvent,
@@ -38,6 +39,7 @@ import { acquirePipelineLock } from "./pipeline-lock";
 import { automaticSubmissionsSince, pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
 import { resolveIcimsAccounts } from "./icims-account-service";
 import { readJobEvidence } from "./submit-evidence";
+import { challengeNotSent } from "./unsubmitted-evidence";
 import type { VoiceDrafter } from "./voice-drafting";
 import { resolveWorkdayAccounts } from "./workday-account-service";
 import { browserProfileBusy } from "./workday-session-service";
@@ -50,9 +52,11 @@ import type { VerificationMailboxFactory } from "./workday-verification-mail";
  * its kind needs, then starts a fresh automatic run with the same calls a
  * pipeline pass makes; when the site shows a CAPTCHA the run hands it to the
  * candidate (captcha-handoff.ts) and continues once it is gone. The agent
- * never solves or touches a challenge, and never clicks Submit again after a
- * CAPTCHA the candidate handled after the submit click: it only reads the
- * site's answer. A turn without the candidate's input ends after 10 minutes
+ * never solves or touches a challenge. After a CAPTCHA the candidate solved
+ * after the submit click it clicks Submit at most once more, under the
+ * policy's approval and only while the page still shows the filled form
+ * unsent (Track 116, submitAndConfirm); otherwise the tab asks the candidate
+ * to click it. A turn without the candidate's input ends after 10 minutes
  * and the application is held as before.
  * Track 114: account-step and pre-form step CAPTCHAs (iCIMS's account step, Oracle's email step, Jobvite's data-consent step) are handed over by the adapters' own steps.
  */
@@ -95,6 +99,8 @@ export type CaptchaSessionView = {
   message: string;
   challenge: string | null;
   afterSubmitClick: boolean;
+  /** Track 116: the status line after the candidate solved a CAPTCHA shown after the submit click; null otherwise. */
+  step: string | null;
   keyboard: boolean;
   idleDeadline: string | null;
   startedAt: string;
@@ -116,7 +122,7 @@ export type CaptchaSessionOptions = {
   pauseReviewer?: PauseReviewer | null;
   greenhouseEmbeds?: GreenhouseEmbedLookup | null;
   /** Tests only: the submit's waits (submitBrowserRun's submitWait). */
-  submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number };
+  submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number; resubmitSettleMs?: number };
   securityCodeMailbox?: VerificationMailboxFactory | null;
   applicationRecord?: ApplicationRecordWriter | null;
   env?: Record<string, string | undefined>;
@@ -172,13 +178,19 @@ function liveView(state: SessionState): CaptchaSessionView {
         ? "The agent is taking the site's account step in its browser. The CAPTCHA appears here when the site shows it."
         : "The agent is filling the application in its browser. The CAPTCHA appears here when the site shows it.")
         : phase === "challenge" ? `Solve the CAPTCHA below. Only your clicks reach the page; the agent waits.${widget ? " Clicks outside the CAPTCHA are not sent." : ""}`
-          : phase === "watching" ? "The agent clicked Submit before the CAPTCHA appeared. It is reading the site's answer and will not click Submit again; if the form still shows its submit button, click it here."
+          : phase === "watching" ? "The agent clicked Submit before the CAPTCHA appeared and is reading the site's answer; the picture stays live until it has it."
             : state.outcome?.text ?? "The session ended.";
+  const resubmit = phase === "watching" ? state.controller?.resubmit() ?? null : null;
+  const step = phase !== "watching" || resubmit === null ? null
+    : resubmit === "deciding" ? "CAPTCHA done — checking whether the site sent the form…"
+      : resubmit.by === "agent" ? "CAPTCHA done — submitting… The agent clicked the site's Submit button once and is reading the answer."
+        : `Click the site's Submit button now: click '${resubmit.label ?? "Submit application"}' in the page below.`;
   const deadline = phase === "challenge" ? state.controller?.idleDeadline() ?? null : null;
   return {
     id: state.id, jobId: state.jobId, company: state.company, title: state.title, kind: state.kind, phase, message,
     challenge: challenge?.detail ?? state.lastChallenge,
     afterSubmitClick: state.controller?.afterSubmitClick() ?? false,
+    step,
     keyboard: phase === "challenge" && challenge?.kind === "challenge-page",
     idleDeadline: deadline === null ? null : new Date(deadline).toISOString(),
     startedAt: state.startedAt, finishedAt: state.finishedAt, outcome: state.outcome,
@@ -452,6 +464,12 @@ async function runSession(
     logApplicationEvent(database, { jobId: state.jobId, fromStatus: status, toStatus: status, detail: (AUTO_SUBMIT_FAILURE + reason).slice(0, 600) });
     const ended = turnEndedOutcome();
     if (ended) return ended;
+    // Track 116: the unchanged form after the candidate's solve shows nothing was sent; the tab lists it again.
+    const failed = getBrowserRun(database, run.id);
+    const timeline = listApplicationEvents(database, state.jobId);
+    if (failed?.status === "failed" && challengeNotSent(failed, readJobEvidence(dataDir, state.jobId).filter((entry) => entry.runId === failed.id), timeline)) {
+      return { result: "held", text: "The site did not take the form after the CAPTCHA, so nothing was sent; the application is listed here again so you can try once more." };
+    }
     return error instanceof SubmissionHeld
       ? { result: "held", text: reason.trim().slice(0, 500) }
       : { result: "failed", text: `The submit failed: ${reason.trim().slice(0, 400)}` };

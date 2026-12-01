@@ -35,7 +35,12 @@
  *     account and reaches the application without a second Next or create
  *     click;
  * (g) Track 114: the same step without the candidate's input gives up after
- *     its idle time and holds the host exactly as before (nothing created).
+ *     its idle time and holds the host exactly as before (nothing created);
+ * (h) Track 116, a Lever-shaped form (?lever=1, the frame at an
+ *     hCaptcha-shaped address) whose solve fills its token box but sends
+ *     nothing: under the policy's approval the agent clicks Submit exactly
+ *     once more after the solve and reads the confirmation (two agent clicks,
+ *     two page clicks, one trusted click on the challenge, none untrusted).
  *
  * Usage: pnpm test:browser:captcha-handoff
  */
@@ -253,6 +258,42 @@ async function watching(context: BrowserContext): Promise<string[]> {
     if (counts !== 2) notes.push(`the page counted ${counts} Submit clicks, expected 2 (the agent's and the candidate's)`);
     await controller.endWatching();
     if (controller.phase() !== "running") notes.push("the stream did not stop after the run read the answer");
+    // Track 116: without the policy's one-click option the tab asked the candidate to click.
+    const asked = controller.resubmit();
+    if (asked === null || asked === "deciding" || asked.by !== "candidate") notes.push(`the tab was not told to ask the candidate: ${JSON.stringify(asked)}`);
+  } finally {
+    await close(opened);
+  }
+  return notes;
+}
+
+async function leverResubmit(context: BrowserContext): Promise<string[]> {
+  const notes: string[] = [];
+  const opened = await open(context, "?after=1&lever=1");
+  const { page, adapter, controller } = opened;
+  try {
+    await page.fill("#name", "Fixture Candidate");
+    const fieldIds = (await adapter.readFields!()).filter((field) => /full name/i.test(field.label)).map((field) => field.id);
+    if (fieldIds.length !== 1) notes.push(`the name field was read as ${JSON.stringify(fieldIds)}`);
+    const submitting = submitAndConfirm(adapter, { timeoutMs: 5_000, pollMs: 200, resubmitAfterSolve: { fieldIds, settleMs: 1_000 } });
+    await until(() => controller.phase() === "challenge", "the hCaptcha-shaped challenge after the click");
+    if (controller.challenge()?.detail !== "an hCaptcha challenge") notes.push(`the challenge read as ${JSON.stringify(controller.challenge())}`);
+    await controller.waitForFrame(0, 10_000);
+    const relayed = await controller.relay(click(normalized(controller, await humanButtonCenter(page))));
+    if (relayed.accepted !== 3) notes.push(`the candidate's click was not relayed: ${JSON.stringify(relayed)}`);
+    const solved = await frameCounts(page);
+    if (solved.trusted !== 1 || solved.untrusted !== 0) notes.push(`expected exactly one trusted click on the challenge, got ${JSON.stringify(solved)}`);
+    await until(() => controller.phase() === "watching", "the watching phase");
+    const sentBySolve = await pageCounts(page);
+    if (sentBySolve.submitClicks !== 1 || sentBySolve.posted) notes.push(`the solve alone changed the form: ${JSON.stringify(sentBySolve)}`);
+    const confirmation = await submitting.catch((error: unknown) => `ERROR ${error instanceof Error ? error.message : String(error)}`);
+    if (!/thank you for applying to fixture labs/i.test(confirmation)) notes.push(`no confirmation: ${confirmation.slice(0, 200)}`);
+    if (opened.agentClicks() !== 2) notes.push(`the agent clicked Submit ${opened.agentClicks()} times, expected 2 (the first and the one after the solve)`);
+    const counts = await page.evaluate(() => (window as unknown as { __submitClicks?: number }).__submitClicks ?? null).catch(() => null);
+    if (counts !== 2) notes.push(`the page counted ${counts} Submit clicks, expected 2`);
+    const state = controller.resubmit();
+    if (state === null || state === "deciding" || state.by !== "agent") notes.push(`the tab was not told the agent submits: ${JSON.stringify(state)}`);
+    await controller.endWatching();
   } finally {
     await close(opened);
   }
@@ -437,7 +478,7 @@ async function main(): Promise<void> {
       try { url = new URL(route.request().url()); } catch { url = null; }
       if (url?.hostname === "jobs.fixture-ats.test" && url.pathname === "/apply") {
         await route.fulfill({ status: 200, contentType: "text/html", body: application });
-      } else if (url?.hostname === CHALLENGE_HOST && /^\/recaptcha\/api2\/(?:anchor|bframe)$/.test(url.pathname)) {
+      } else if (url?.hostname === CHALLENGE_HOST && /^\/(?:recaptcha\/api2\/(?:anchor|bframe)|hcaptcha\.com\/challenge)$/.test(url.pathname)) {
         await route.fulfill({ status: 200, contentType: "text/html", body: challenge });
       } else if (url && /^careers-fixture\d*\.icims\.com$/.test(url.hostname) && route.request().resourceType() === "document") {
         // As account-consent-run.ts: the wrapper for a login path without in_iframe=1, else the account flow.
@@ -456,7 +497,8 @@ async function main(): Promise<void> {
       ["d-watching-candidate-submit", watching],
       ["e-widget-token", widget],
       ["f-icims-account-step", (current) => icimsAccountStep(current, temp)],
-      ["g-icims-idle-timeout", (current) => icimsIdleTimeout(current, temp)]
+      ["g-icims-idle-timeout", (current) => icimsIdleTimeout(current, temp)],
+      ["h-lever-one-resubmit", leverResubmit]
     ];
     for (const [name, run] of scenarios) {
       try {

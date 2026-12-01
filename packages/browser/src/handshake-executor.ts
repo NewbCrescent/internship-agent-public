@@ -51,6 +51,7 @@ import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, ORACLE_MULTI_ID_PREFIX, reada
 import {
   capturePostSubmitEvidence,
   classifyUnconfirmed,
+  invalidFieldKey,
   isSecurityCodeStep,
   postSubmitEvidenceOf,
   readNewConfirmationUrl,
@@ -136,6 +137,10 @@ export type BrowserPage = {
   candidateTurns?(): number;
   /** Track 113: hands a whole-page check shown on opening to the candidate (candidate-handoff.ts). */
   handOffPageCheck?(): Promise<void>;
+  /** Track 116: how many challenges shown after the submit click the candidate solved in the dashboard (candidate-handoff.ts). */
+  candidateSolvedAfterClick?(): number;
+  /** Track 116: tells the dashboard who clicks Submit after that solve (candidate-handoff.ts). */
+  noteCandidateResubmit?(state: CandidateResubmitState): void;
   /** Track 114: hands a challenge seen by `read` (default: visibleChallenge's own read) to the candidate in a dashboard session; "none" when no challenge is seen. Set only by withChallengeHandoff. */
   handOffChallenge?(read?: () => Promise<VisibleChallenge | null>): Promise<"cleared" | "timed-out" | "cancelled" | "none">;
   /** Track 114: inside a dashboard session, adapters count a widget whose token control holds a value as gone (candidate-reads.ts). */
@@ -571,6 +576,61 @@ export async function applyDecisions(
 export const AFTER_CANDIDATE_TURN_MS = 120_000;
 
 /**
+ * Track 116: how long the page is watched after the candidate solved a CAPTCHA shown after the submit click, before the
+ * agent's one further Submit click: a site that sends the form from the CAPTCHA's own callback has moved on by then.
+ */
+export const RESUBMIT_SETTLE_MS = 5_000;
+
+/** Track 116: who clicks Submit after the candidate's solve: the agent once (`agent`), or the candidate in the picture, with why. */
+export type CandidateResubmitState = { by: "agent" } | { by: "candidate"; label: string | null; reason: string };
+
+/**
+ * Track 116: the one Submit click the agent may make after the candidate solved a CAPTCHA shown after its submit click.
+ * Passed only under the auto-submit policy's approval; `fieldIds` are the run's filled fields, which must all still be on
+ * the form.
+ */
+export type ResubmitAfterSolve = { fieldIds: string[]; settleMs?: number };
+
+function withoutHash(url: string): string {
+  const index = url.indexOf("#");
+  return index < 0 ? url : url.slice(0, index);
+}
+
+/**
+ * Track 116: why the agent may not click Submit once more after the candidate's solve, or null when it may: the
+ * policy's approval, no click since the first one (the agent's or, in the picture, the candidate's), the same address,
+ * the CAPTCHA's token in the form, no confirmation, no invalid field or error text, the submit control and every filled
+ * field still shown, and no submit request in Ashby's record. Reads the page only; clicks nothing.
+ */
+async function resubmitHoldReason(page: BrowserPage, input: {
+  option: ResubmitAfterSolve | null | undefined; resubmitted: boolean; clicks: number; turnsAtSolve: number; beforeUrl: string;
+  before: string; successBefore: string; invalidBefore: InvalidField[]; ashby: boolean;
+}): Promise<string | null> {
+  if (!input.option) return "the agent clicks Submit again only under the auto-submit policy's approval on a one-page form";
+  if (input.resubmitted) return "the agent already clicked Submit once more after a CAPTCHA, and never does it twice";
+  if (input.clicks !== 1) return "Submit was already clicked more than once";
+  if ((page.candidateTurns?.() ?? 0) !== input.turnsAtSolve) return "you clicked in the page after the CAPTCHA";
+  if (withoutHash(page.url()) !== withoutHash(input.beforeUrl)) return "the page moved on after the CAPTCHA";
+  if (!page.captchaTokenPresent || !(await page.captchaTokenPresent().catch(() => false))) return "the form holds no CAPTCHA token";
+  const body = await page.bodyText().catch(() => "");
+  if (readNewConfirmation(input.before, body)) return "the page shows a confirmation";
+  if (!input.successBefore && page.successText && (await page.successText().catch(() => "")).trim()) return "the page shows a confirmation";
+  const known = new Set(input.invalidBefore.map(invalidFieldKey));
+  const invalid = page.invalidFields ? await page.invalidFields().catch((): InvalidField[] => []) : [];
+  if (invalid.some((field) => !known.has(invalidFieldKey(field)))) return "the site marks fields invalid";
+  if (page.alertText && (await page.alertText().catch(() => "")).trim()) return "the site shows an error";
+  if (!page.submitControlShown || !(await page.submitControlShown().catch(() => false))) return "the form's submit button is not shown";
+  if (input.option.fieldIds.length === 0 || !page.readFields) return "the run's filled fields cannot be read back";
+  const shown = new Set((await page.readFields().catch(() => [])).map((field) => field.id));
+  if (!input.option.fieldIds.every((id) => shown.has(id))) return "the run's filled fields are not all on the page";
+  if (input.ashby) {
+    const network = page.ashbySubmitNetwork ? await page.ashbySubmitNetwork(0).catch(() => null) : null;
+    if (ashbySubmitSentAfter(network, 1)) return "the site's record shows a submit request after the click";
+  }
+  return null;
+}
+
+/**
  * Terminal submission. Callers must hold a recorded human approval; the
  * function itself refuses safeguard-tainted pages by checking the page for a
  * confirmation rather than assuming the click worked. Outcomes, read
@@ -610,6 +670,12 @@ export const AFTER_CANDIDATE_TURN_MS = 120_000;
  *   read-only diagnostics (ats/ashby-diagnostics.ts) prove the click reached
  *   Ashby's own submit button and Ashby sent no submit request, the run is
  *   held as a site safeguard (`SubmissionChallenged`), never retried.
+ * - Track 116: a CAPTCHA after the click that the candidate solved in the
+ *   dashboard (candidate-handoff.ts) is followed by at most one more agent
+ *   click, only with `resubmitAfterSolve` (the auto-submit policy's
+ *   approval) and only when, RESUBMIT_SETTLE_MS after the solve, the page
+ *   still shows the same form unsent (resubmitHoldReason); otherwise the
+ *   dashboard asks the candidate to click Submit in the picture.
  *
  * Every error after the click carries the page's evidence; the agent writes it
  * to the run's local folder.
@@ -620,6 +686,8 @@ export async function submitAndConfirm(
     timeoutMs?: number; pollMs?: number; securityCode?: SecurityCodeLookup | null; atsKind?: AtsKind | null;
     /** Tests only (Track 113): the least wait after the candidate's turn (default AFTER_CANDIDATE_TURN_MS). */
     afterCandidateTurnMs?: number;
+    /** Track 116: the auto-submit policy's one Submit click after the candidate's solve; without it the candidate clicks. */
+    resubmitAfterSolve?: ResubmitAfterSolve | null;
   } = {}
 ): Promise<string> {
   const ashby = isAshbyApplication(page.url(), options.atsKind);
@@ -648,6 +716,10 @@ export async function submitAndConfirm(
   let secret: string | null = null;
   const scrubbed = (evidence: PostSubmitEvidence): PostSubmitEvidence => (secret === null ? evidence : withoutSecret(evidence, secret));
   let turns = page.candidateTurns?.() ?? 0;
+  // Track 116: a CAPTCHA after the click that the candidate solved in the dashboard, waiting for the one decision on who clicks Submit next.
+  let solved = page.candidateSolvedAfterClick?.() ?? 0;
+  let pendingSolve: { at: number; turns: number } | null = null;
+  let resubmitted = false;
   try {
     for (;;) {
       // A read during a navigation never ends the wait.
@@ -672,6 +744,37 @@ export async function submitAndConfirm(
       if (nowTurns !== turns) {
         turns = nowTurns;
         deadline = Date.now() + Math.max(timeoutMs, options.afterCandidateTurnMs ?? AFTER_CANDIDATE_TURN_MS);
+      }
+      // Track 116: after the candidate's solve the agent clicks Submit once more, only when nothing shows the form was sent
+      // (resubmitHoldReason) and only after the site had time to send it itself; otherwise the tab asks the candidate to click.
+      const nowSolved = page.candidateSolvedAfterClick?.() ?? 0;
+      if (nowSolved !== solved) {
+        solved = nowSolved;
+        pendingSolve = { at: Date.now(), turns: page.candidateTurns?.() ?? 0 };
+      }
+      const settleMs = options.resubmitAfterSolve ? options.resubmitAfterSolve.settleMs ?? RESUBMIT_SETTLE_MS : 0;
+      if (pendingSolve && Date.now() - pendingSolve.at >= settleMs) {
+        const reason = await resubmitHoldReason(page, {
+          option: options.resubmitAfterSolve, resubmitted, clicks, turnsAtSolve: pendingSolve.turns, beforeUrl, before, successBefore,
+          invalidBefore, ashby
+        });
+        pendingSolve = null;
+        if (reason === null) {
+          page.noteCandidateResubmit?.({ by: "agent" });
+          // Counted before the click: a click that throws may still have reached the page. Never a second one.
+          resubmitted = true;
+          clicks += 1;
+          try {
+            await page.clickSubmit();
+          } catch {
+            // No submit control any more: keep reading the outcome until the deadline.
+          }
+          // The wait never shrinks: it lasts at least timeoutMs after this click.
+          deadline = Math.max(deadline, Date.now() + timeoutMs);
+          continue;
+        }
+        const label = page.submitControlLabel ? await page.submitControlLabel().catch(() => null) : null;
+        page.noteCandidateResubmit?.({ by: "candidate", label, reason });
       }
       // Ashby's server answer to the submit (ats/ashby-network.ts), read before its page feedback.
       let network: AshbySubmitNetwork | null = null;

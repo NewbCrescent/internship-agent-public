@@ -1,4 +1,6 @@
-import type { CandidateSurface, ChallengeHandoff, HandoffOutcome, HandoffRequest, ScreenFrame, VisibleChallenge } from "@internship-agent/browser";
+import type {
+  CandidateResubmitState, CandidateSurface, ChallengeHandoff, HandoffOutcome, HandoffRequest, ScreenFrame, VisibleChallenge
+} from "@internship-agent/browser";
 import { CAPTCHA_KEYS, pointInCaptchaBoxes, scaleCaptchaPoint, type CaptchaInput } from "@internship-agent/domain";
 
 /**
@@ -30,6 +32,11 @@ export type HandoffController = ChallengeHandoff & {
   phase(): "running" | "challenge" | "watching";
   challenge(): VisibleChallenge | null;
   afterSubmitClick(): boolean;
+  /**
+   * Track 116: who clicks Submit after the candidate's solve of a CAPTCHA shown after the submit click: "deciding" until
+   * the run decided; null when the candidate solved none.
+   */
+  resubmit(): CandidateResubmitState | "deciding" | null;
   /** When the current turn gives up without input (epoch ms), while the candidate has the challenge; null otherwise. */
   idleDeadline(): number | null;
   frame(): CaptchaFrame | null;
@@ -65,6 +72,8 @@ export function createHandoffController(options: HandoffControllerOptions = {}):
   let ended: "timed-out" | "cancelled" | null = null;
   let cancelled = false;
   let turns = 0;
+  let solvedAfterClick = 0;
+  let resubmit: CandidateResubmitState | "deciding" | null = null;
   let surface: CandidateSurface | null = null;
   let latest: CaptchaFrame | null = null;
   let seq = 0;
@@ -144,6 +153,11 @@ export function createHandoffController(options: HandoffControllerOptions = {}):
     pressed = false;
     idleDeadline = null;
     options.onCleared?.(request.challenge.detail, inputsThisTurn > 0);
+    if (afterClick && inputsThisTurn > 0) {
+      // Track 116: the run decides who clicks Submit next; the status line waits for that decision.
+      solvedAfterClick += 1;
+      resubmit = "deciding";
+    }
     if (afterClick) {
       // The agent's submit click came first: the stream stays live while the run reads the site's answer.
       phase = "watching";
@@ -222,6 +236,11 @@ export function createHandoffController(options: HandoffControllerOptions = {}):
   return {
     solve,
     turns: () => turns,
+    solvedAfterClick: () => solvedAfterClick,
+    noteResubmit: (state) => {
+      resubmit = state;
+    },
+    resubmit: () => resubmit,
     phase: () => phase,
     challenge: () => challenge,
     afterSubmitClick: () => afterClick,

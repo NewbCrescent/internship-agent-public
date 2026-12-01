@@ -20,6 +20,9 @@ Move to bugs/resolved/ once a live pass asks Workday for a password-reset email 
 
 Live 2026-11-30: the reset request ran on all five hosts with the one-second wait, without typing the refused password, and each got Workday's reset email; the new-password submit on the reset page then got no answer (workdays-password-reset-page-submit-got-no-answer-on-five-hosts.md, Track 108). Kept open until a live reset signs in (the manager's follow-up).
 
+Confirmed live 2026-12-01 (automatic timed pass, no manual retry; events in the real DB, read-only): General Motors (generalmotors.wd5) asked for the reset at 02:27:55Z, reset the password through the emailed link at 02:28:33Z and signed in at 02:28:40Z; Motorola Solutions (motorolasolutions.wd5) at 02:37:48Z, 02:38:17Z and 02:38:24Z; NVIDIA (nvidia.wd5) at 02:48:45Z, 02:49:13Z and 02:49:20Z; Cadence (cadence.wd1) at 02:50:07Z, 02:50:37Z and 02:50:46Z; Carrier's posting (carrier.wd5) had closed (02:29:08Z), so its reset was not needed.
+The refused-password holds reopened by themselves, and each reset signed in.
+
 ## Refuted causes
 
 - The reset was asked for after the clear and failed (no email, CAPTCHA, refusal). Evidence: no reset-request event after the 00:50:58Z clear on any of the five hosts, and every resetAt is still the 2026-11-27 value (real accounts file and application_events, read-only, 2026-11-28).

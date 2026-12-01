@@ -27,7 +27,11 @@ import {
 import { AUTO_SUBMIT_EVENT, standingConsentSettings, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import {
   isChallengeFrameSource,
+  recognizeFields,
+  SubmissionUnconfirmed,
+  submitAndConfirm,
   withChallengeHandoff,
+  type AshbySubmitNetwork,
   type BrowserPage,
   type CandidateSurface,
   type IcimsAccountScreen,
@@ -77,12 +81,14 @@ import {
   waitForCaptchaSession,
   type CaptchaSessionOptions,
   type CaptchaSessionView,
+  type HandoffController,
   type PageFactory,
   type PipelineSettings,
   type VerificationMailboxFactory
 } from "@internship-agent/agent";
 
 import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { CANDIDATE_SOLVED_NOTE, challengeNotSent, judgeSubmitCapture } from "../../packages/agent/src/unsubmitted-evidence";
 import { dashboardSystemdService } from "../../packages/agent/src/dashboard-schedule";
 import type { MailHeader, } from "../../packages/agent/src/mail-outcomes";
 import type { MailSession, MailSessionFactory } from "../../packages/agent/src/mail-watch";
@@ -344,7 +350,7 @@ function sessionOptions(database: DatabaseSync, dataDir: string, openPage: PageF
   return {
     database, dataDir, settings: autoOn, receiptMailbox: fakeMailbox([]).connect, openPage, renderPdf: async () => ({ pages: 1 }),
     voiceDrafter: null, pauseReviewer: null, greenhouseEmbeds: null, securityCodeMailbox: null, applicationRecord: null,
-    submitWait: { timeoutMs: 100, pollMs: 5, afterCandidateTurnMs: 300 }, env: { HEADLESS: "1" },
+    submitWait: { timeoutMs: 100, pollMs: 5, afterCandidateTurnMs: 300, resubmitSettleMs: 20 }, env: { HEADLESS: "1" },
     timing: { pollMs: 5, clearedReads: 2, lockPollMs: 10, idleMs: 10_000 },
     ...extra
   };
@@ -716,8 +722,13 @@ describe("a CAPTCHA session", () => {
     const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, scenePages(state)));
     await until(inPhase("challenge"), "the challenge after the click");
     expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
-    const watching = await until(inPhase("watching"), "the watching phase");
-    expect(watching.message).toMatch(/will not click Submit again/);
+    await until(inPhase("watching"), "the watching phase");
+    // Track 116: no CAPTCHA token in the form, so the agent does not click again and the tab asks the candidate to.
+    const asked = await until(() => {
+      const view = currentCaptchaSession();
+      return view?.phase === "watching" && view.step?.startsWith("Click the site's Submit button now") ? view : null;
+    }, "the candidate's step");
+    expect(asked.step).toBe("Click the site's Submit button now: click 'Submit application' in the page below.");
     const done = await waitForCaptchaSession(started.id);
     expect(["failed", "possible-submission"]).toContain(done.outcome?.result);
     expect(state.clicks).toBe(1);
@@ -734,7 +745,7 @@ describe("a CAPTCHA session", () => {
     const { jobId } = await onFormHold(database, dataDir);
     const state = scene("after-click", false);
     const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, scenePages(state), {
-      submitWait: { timeoutMs: 100, pollMs: 5, afterCandidateTurnMs: 2_000 }
+      submitWait: { timeoutMs: 100, pollMs: 5, afterCandidateTurnMs: 2_000, resubmitSettleMs: 20 }
     }));
     await until(inPhase("challenge"), "the challenge after the click");
     expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
@@ -972,6 +983,250 @@ describe("the handoff controller and page wrapper", () => {
     expect(isChallengeFrameSource("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/fixture")).toBe(true);
     expect(isChallengeFrameSource("https://geo.captcha-delivery.com/captcha/?initialCid=FIXTURE")).toBe(true);
     expect(isChallengeFrameSource("https://www.youtube.com/embed/fixture")).toBe(false);
+  });
+});
+
+/**
+ * Track 116: Lever-shaped pages (fictional) whose hCaptcha after the submit click clears only on a relayed press and
+ * release inside its box. Like the Zoox run <run id>, a solve fills the token box but sends nothing: the form is posted
+ * only by a fresh Submit click after the token arrived. Each field changes one thing the agent's guard reads.
+ */
+type LeverState = {
+  url: string;
+  clicks: number;
+  shown: boolean;
+  solved: boolean;
+  sent: boolean;
+  solves: number;
+  tokenOnSolve: boolean;
+  token: boolean;
+  confirmOnSolve: boolean;
+  challengeAgain: boolean;
+  urlAfterSolve: string | null;
+  fieldsShown: boolean;
+  invalidAfterSolve: boolean;
+  alertAfterSolve: string;
+  submitShown: boolean;
+  network: AshbySubmitNetwork | null;
+  dispatched: SurfaceInput[];
+};
+
+function leverState(change: Partial<LeverState> = {}): LeverState {
+  return {
+    url: LEVER_RUN_URL, clicks: 0, shown: false, solved: false, sent: false, solves: 0, tokenOnSolve: true, token: false, confirmOnSolve: false,
+    challengeAgain: false, urlAfterSolve: null, fieldsShown: true, invalidAfterSolve: false, alertAfterSolve: "", submitShown: true, network: null,
+    dispatched: [], ...change
+  };
+}
+
+const LEVER_CONTROLS: RawControl[] = [
+  { tag: "input", type: "text", id: "q1", label: "What is your available start date?", required: true },
+  { tag: "button", label: "Submit application" }
+];
+const LEVER_FIELD_IDS = recognizeFields(LEVER_CONTROLS).map((field) => field.id);
+
+function leverPage(state: LeverState): BrowserPage {
+  // Each page opens with no challenge shown (the fill and the submit open their own pages).
+  state.shown = false;
+  let pressedInside = false;
+  const surface: CandidateSurface = {
+    startFrames: async (onFrame) => { onFrame({ jpeg: JPEG, width: 1000, height: 800 }); },
+    stopFrames: async () => {},
+    dispatch: async (input) => {
+      state.dispatched.push(input);
+      if (input.kind !== "mouse") return;
+      const inside = input.x >= REGION.x && input.x <= REGION.x + REGION.width && input.y >= REGION.y && input.y <= REGION.y + REGION.height;
+      if (input.type === "mousePressed") pressedInside = inside;
+      if (input.type === "mouseReleased" && inside && pressedInside && state.shown) {
+        state.shown = false;
+        state.solved = true;
+        state.solves += 1;
+        if (state.tokenOnSolve) state.token = true;
+        if (state.confirmOnSolve) state.sent = true;
+        if (state.urlAfterSolve) state.url = state.urlAfterSolve;
+      }
+    },
+    challengeRegions: async () => (state.shown ? [REGION] : []),
+    close: async () => {}
+  };
+  return {
+    ...fakePage(state.url, LEVER_CONTROLS),
+    url: () => state.url,
+    bodyText: async () => (state.sent ? "Thank you! Your application was received." : LEVER_FORM),
+    clickSubmit: async () => {
+      state.clicks += 1;
+      // The first click asks hCaptcha for a token; with challengeAgain the agent's second click shows it again.
+      if (!state.solved || (state.challengeAgain && state.clicks === 2)) {
+        // A challenge shown again starts with an empty token box, as hCaptcha's reset does.
+        state.solved = false;
+        state.token = false;
+        state.shown = true;
+        return;
+      }
+      if (state.token) state.sent = true;
+    },
+    visibleChallenge: async () => (state.shown ? HCAPTCHA : null),
+    captchaTokenPresent: async () => state.token,
+    candidateSurface: async () => surface,
+    readFields: async () => (state.fieldsShown ? recognizeFields(LEVER_CONTROLS) : []),
+    invalidFields: async () => (state.invalidAfterSolve && state.solved ? [{ ref: "q1", label: "What is your available start date?", error: "This field is required." }] : []),
+    alertText: async () => (state.solved ? state.alertAfterSolve : ""),
+    submitControlShown: async () => state.submitShown && !state.sent,
+    submitControlLabel: async () => "Submit application",
+    ashbySubmitNetwork: async () => state.network
+  };
+}
+
+/** submitAndConfirm on a wrapped Lever page: the candidate solves the challenge after the agent's click (and again when it comes back). */
+async function submitWithSolve(
+  state: LeverState,
+  options: { resubmit?: boolean; atsKind?: "ashby" | "lever"; afterSolve?: (controller: HandoffController) => Promise<void> } = {}
+): Promise<{ result: string | Error; controller: HandoffController }> {
+  const controller = createHandoffController({ pollMs: 5, clearedReads: 2, idleMs: 10_000 });
+  const page = withChallengeHandoff(leverPage(state), controller);
+  const submitting = submitAndConfirm(page, {
+    timeoutMs: 150, pollMs: 5, afterCandidateTurnMs: 600, atsKind: options.atsKind ?? "lever",
+    resubmitAfterSolve: options.resubmit === false ? null : { fieldIds: LEVER_FIELD_IDS, settleMs: 150 }
+  }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+  let handled = 0;
+  const solveWhenShown = async (): Promise<void> => {
+    await until(() => controller.phase() === "challenge" || state.sent, "the challenge after the click");
+    if (state.sent) return;
+    expect(await controller.relay([press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+    handled += 1;
+    await until(() => controller.phase() === "watching", "the watching phase");
+    if (handled === 1 && options.afterSolve) await options.afterSolve(controller);
+  };
+  await solveWhenShown();
+  if (state.challengeAgain) await solveWhenShown();
+  const result = await submitting;
+  await controller.endWatching();
+  return { result, controller };
+}
+
+// Each case waits on real timers (the settle and the restarted wait), so a loaded machine gets more than the default 5 s.
+describe("Track 116: the agent's one Submit click after the candidate's solve", { timeout: 20_000 }, () => {
+  it("clicks Submit exactly once more when the solved form is still unsent, and reads the site's confirmation", async () => {
+    const state = leverState();
+    const { result, controller } = await submitWithSolve(state);
+    expect(result).toBe("Thank you! Your application was received.");
+    expect(state.clicks).toBe(2);
+    expect(controller.resubmit()).toEqual({ by: "agent" });
+    // Only the candidate's press and release ever reached the challenge.
+    expect(state.dispatched.map((input) => (input.kind === "mouse" ? input.type : input.kind))).toEqual(["mousePressed", "mouseReleased"]);
+  });
+
+  it("never clicks a second time: a challenge after its one click that the candidate solves again goes back to the candidate", async () => {
+    const state = leverState({ challengeAgain: true });
+    const { result, controller } = await submitWithSolve(state);
+    expect(result).toBeInstanceOf(SubmissionUnconfirmed);
+    expect(state.solves).toBe(2);
+    expect(state.clicks).toBe(2);
+    expect(controller.resubmit()).toMatchObject({ by: "candidate", label: "Submit application", reason: expect.stringMatching(/never does it twice/) });
+  });
+
+  it("reads the site's own send after the solve as the confirmation and does not click", async () => {
+    const state = leverState({ confirmOnSolve: true });
+    const { result, controller } = await submitWithSolve(state);
+    expect(result).toBe("Thank you! Your application was received.");
+    expect(state.clicks).toBe(1);
+    expect(controller.resubmit()).toBe("deciding");
+  });
+
+  const guards: Array<[string, Partial<LeverState>, { resubmit?: boolean; atsKind?: "ashby" | "lever"; candidateClicks?: boolean }, RegExp]> = [
+    ["without the auto-submit policy's approval", {}, { resubmit: false }, /auto-submit policy's approval/],
+    ["with no CAPTCHA token in the form", { tokenOnSolve: false }, {}, /no CAPTCHA token/],
+    ["when the page moved on", { urlAfterSolve: `${LEVER_RUN_URL}/step-2` }, {}, /page moved on/],
+    ["when the run's filled fields are gone", { fieldsShown: false }, {}, /filled fields are not all on the page/],
+    ["when the site marks a field invalid", { invalidAfterSolve: true }, {}, /marks fields invalid/],
+    ["when the site shows an error", { alertAfterSolve: "Something went wrong." }, {}, /shows an error/],
+    ["when the form's submit button is gone", { submitShown: false }, {}, /submit button is not shown/],
+    ["when the candidate clicked in the page after the solve", {}, { candidateClicks: true }, /you clicked in the page/],
+    ["when Ashby's record shows a submit request after the click", {
+      network: {
+        calls: [], recaptchaTokenRequests: 0, recaptchaTokenStatuses: [],
+        submits: [{
+          operation: "ApiSubmitSingleApplicationFormAction", status: null, failed: false, clicks: 1, recaptchaToken: "present", resultType: null,
+          success: false, errorCodes: [], errorMessages: [], formErrorMessages: [], fieldErrors: [], blockMessage: false
+        }]
+      }
+    }, { atsKind: "ashby" }, /submit request after the click/]
+  ];
+  for (const [name, change, options, reason] of guards) {
+    it(`does not click again ${name}, and asks the candidate to click Submit`, async () => {
+      const state = leverState(change);
+      const { result, controller } = await submitWithSolve(state, {
+        resubmit: options.resubmit, atsKind: options.atsKind,
+        afterSolve: options.candidateClicks
+          ? async (handoff) => { expect(await handoff.relay([press(OUTSIDE), release(OUTSIDE)])).toEqual({ accepted: 2, refused: [] }); }
+          : undefined
+      });
+      // Unconfirmed, or the site's own refusal or field errors: never a confirmation.
+      expect(result).toBeInstanceOf(Error);
+      expect(state.clicks).toBe(1);
+      expect(controller.resubmit()).toMatchObject({ by: "candidate", label: "Submit application", reason: expect.stringMatching(reason) });
+    });
+  }
+
+  it("reads Lever's unchanged form after the candidate's solve as not sent, only with the solve on the timeline", () => {
+    expect(CANDIDATE_SOLVED_NOTE).toBe(`${CANDIDATE_SOLVED_PREFIX} (`);
+    const run = { applicationUrl: LEVER_RUN_URL, submissionApprovedAt: "2026-11-30T22:40:37.916Z" };
+    const capture = {
+      outcome: "unknown" as const, url: LEVER_RUN_URL, invalidFields: [], alertText: "", challenge: null, text: LEVER_FORM, detail: null,
+      capturedAt: "2026-11-30T22:43:35.964Z"
+    };
+    const solvedAt = [{ detail: `${CANDIDATE_SOLVED_PREFIX} (an hCaptcha challenge).`, createdAt: "2026-11-30T22:41:35.411Z" }];
+    expect(judgeSubmitCapture(run, capture)).toEqual({ refusal: "is read as never taken on Lever only with its hCaptcha challenge after the click" });
+    expect(judgeSubmitCapture(run, capture, { solvedInDashboard: true })).toMatchObject({ kind: "lever-solved-unsent-evidence" });
+    expect(challengeNotSent(run, [capture])).toBeNull();
+    expect(challengeNotSent(run, [capture], solvedAt)).toMatchObject({ kind: "lever-solved-unsent-evidence" });
+    // A solve before the approval, a confirmation, or another page proves nothing.
+    expect(challengeNotSent(run, [capture], [{ ...solvedAt[0]!, createdAt: "2026-11-30T22:40:00.000Z" }])).toBeNull();
+    expect(challengeNotSent(run, [{ ...capture, text: `${LEVER_FORM}\nThank you for applying!` }], solvedAt)).toBeNull();
+    expect(challengeNotSent(run, [{ ...capture, url: "https://jobs.lever.co/fixture-robotics/3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c" }], solvedAt)).toBeNull();
+    expect(challengeNotSent({ ...run, applicationUrl: "https://boards.greenhouse.io/example/jobs/2" }, [{ ...capture, url: "https://boards.greenhouse.io/example/jobs/2" }], solvedAt)).toBeNull();
+  });
+
+  it("in a session on Lever: the agent clicks Submit once more after the candidate's solve and the site confirms", async () => {
+    const { database, dataDir } = workspace();
+    const { jobId } = await afterSubmitHold(database, dataDir);
+    const state = leverState();
+    const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, async () => leverPage(state), {
+      submitWait: { timeoutMs: 100, pollMs: 5, afterCandidateTurnMs: 2_000, resubmitSettleMs: 150 }
+    }));
+    await until(inPhase("challenge"), "the challenge after the click");
+    expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+    const deciding = await until(() => {
+      const view = currentCaptchaSession();
+      return view?.phase === "watching" && view.step ? view : null;
+    }, "the status line after the solve");
+    expect(deciding.step).toBe("CAPTCHA done — checking whether the site sent the form…");
+    const done = await waitForCaptchaSession(started.id);
+    expect(done.outcome).toEqual({ result: "submitted", text: "Submitted; the site confirmed it." });
+    expect(state.clicks).toBe(2);
+    expect(statusOf(database, jobId)).toBe("SUBMITTED");
+    database.close();
+  });
+
+  it("in a session on Lever: an unchanged form after the solve with no token ends as not sent and is listed in the tab again", async () => {
+    const { database, dataDir } = workspace();
+    const { jobId } = await afterSubmitHold(database, dataDir);
+    const state = leverState({ tokenOnSolve: false });
+    const started = startCaptchaSession(jobId, sessionOptions(database, dataDir, async () => leverPage(state)));
+    await until(inPhase("challenge"), "the challenge after the click");
+    expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+    const done = await waitForCaptchaSession(started.id);
+    expect(done.outcome).toEqual({
+      result: "held", text: "The site did not take the form after the CAPTCHA, so nothing was sent; the application is listed here again so you can try once more."
+    });
+    expect(state.clicks).toBe(1);
+    const run = listBrowserRuns(database, jobId)[0]!;
+    expect(run.status).toBe("failed");
+    expect(readJobEvidence(dataDir, jobId).find((entry) => entry.runId === run.id)).toMatchObject({ outcome: "unknown", challenge: null });
+    expect(storedActiveHolds(database, jobId)).toEqual([{ runId: run.id, reason: "manual-challenge" }]);
+    expect(captchaHoldFor(database, dataDir, jobId, { settings: autoOn, receiptMailbox: true }))
+      .toMatchObject({ kind: "after-submit", runId: run.id, solvable: true, blocker: null });
+    database.close();
   });
 });
 

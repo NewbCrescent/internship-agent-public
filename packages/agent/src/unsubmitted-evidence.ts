@@ -29,6 +29,10 @@ import type { StoredSubmitEvidence } from "./submit-evidence";
  *   shows Lever's form heading (Track 100): Lever's apply page sends the form
  *   only from hCaptcha's success callback, so a visible challenge means
  *   nothing was posted (Lever's public apply page script, read 2026-11-28);
+ * - Lever's form unchanged on the run's own /apply page with Lever's form
+ *   heading and no challenge, captured after the candidate solved Lever's
+ *   hCaptcha in the dashboard (Track 116, `solvedInDashboard`): a Lever form
+ *   that is sent leaves that page (Zoox run <run id>, 2026-11-30);
  * - an older capture (outcome "unknown", no detail) on an Ashby or Dover
  *   application page that still shows the filled form (the uploaded resume
  *   above the submit control), with, on Dover, a Turnstile marker in its text;
@@ -70,7 +74,7 @@ export const DOVER_CAPTCHA_ALERT = /^please complete the captcha verification\.?
 
 export type NeverTakenKind =
   | "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence" | "ashby-captcha-evidence" | "lever-hcaptcha-evidence"
-  | "oracle-validation-evidence";
+  | "oracle-validation-evidence" | "lever-solved-unsent-evidence";
 
 export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "ashby-busy-evidence": "its post-submit evidence shows Ashby's \"We're updating your application\" notice at the last submit click, with the form still shown",
@@ -78,13 +82,32 @@ export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "intact-form-evidence": "its post-submit evidence shows the filled form still on the application page with its submit control, and no confirmation, error, or challenge",
   "ashby-captcha-evidence": "its post-submit evidence shows a reCAPTCHA image challenge after the submit click, and Ashby's network record shows no submit request was sent",
   "lever-hcaptcha-evidence": "its post-submit evidence shows Lever's hCaptcha challenge after the submit click, still on the application page; Lever sends the form only once hCaptcha returns a token",
+  "lever-solved-unsent-evidence": "its post-submit evidence shows Lever's application form unchanged on its /apply page after you solved its hCaptcha in the dashboard, with no confirmation, error, or challenge; a Lever form that is sent leaves that page",
   "oracle-validation-evidence": "its post-submit evidence shows Oracle's own validation summary (\"You have N issues that need to be fixed before you can submit your application.\") with its Submit control still on the form; Oracle checks the form before it sends anything"
 };
 
-/** The kinds that are a CAPTCHA shown after the submit click with proof the form was not sent (Track 100). */
+/** The kinds that are a CAPTCHA shown after the submit click with proof the form was not sent (Track 100; Track 116's solved Lever form). */
 export const CHALLENGE_NOT_SENT_KINDS: ReadonlySet<NeverTakenKind> = new Set<NeverTakenKind>([
-  "ashby-captcha-evidence", "lever-hcaptcha-evidence", "dover-turnstile-evidence"
+  "ashby-captcha-evidence", "lever-hcaptcha-evidence", "dover-turnstile-evidence", "lever-solved-unsent-evidence"
 ]);
+
+/** The timeline note of a CAPTCHA the candidate solved in the dashboard (captcha-session.ts CANDIDATE_SOLVED_PREFIX, the same literal). */
+export const CANDIDATE_SOLVED_NOTE = "CAPTCHA solved by you in the dashboard (";
+
+/**
+ * (Track 116) Whether the timeline logs a CAPTCHA the candidate solved in the dashboard at or after the run's approval
+ * (epoch ms) and at or before a capture's time. Pure.
+ */
+export function solvedInDashboard(
+  timeline: ReadonlyArray<{ detail: string | null; createdAt: string }>, approvedAt: number, capturedAt: string
+): boolean {
+  const captured = Date.parse(capturedAt);
+  if (Number.isNaN(approvedAt) || Number.isNaN(captured)) return false;
+  return timeline.some(({ detail, createdAt }) => {
+    const at = Date.parse(createdAt);
+    return (detail ?? "").startsWith(CANDIDATE_SOLVED_NOTE) && at >= approvedAt && at <= captured;
+  });
+}
 
 /**
  * The pipeline's timeline note (AUTO_SUBMIT_FAILURE in pipeline-orchestrator.ts, plus the error
@@ -182,8 +205,13 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-/** Whether one capture shows the site never took the run's submit; the first missing signal otherwise. */
-export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Capture): CaptureVerdict {
+/**
+ * Whether one capture shows the site never took the run's submit; the first missing signal otherwise.
+ * `solvedInDashboard` (Track 116): the candidate solved a CAPTCHA in the dashboard after the approval and before this capture.
+ */
+export function judgeSubmitCapture(
+  run: Pick<BrowserRun, "applicationUrl">, capture: Capture, context: { solvedInDashboard?: boolean } = {}
+): CaptureVerdict {
   const site = captureSite(run.applicationUrl, capture.url);
   if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, on Lever's with its hCaptcha challenge, or on Oracle's with its validation summary" };
   if (site === "oracle") return judgeOracleCapture(run, capture);
@@ -222,8 +250,14 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
   } else if (capture.outcome === "challenged" && capture.challenge === HCAPTCHA_CHALLENGE_DETAIL && site === "lever") {
     kind = "lever-hcaptcha-evidence";
   } else if (capture.outcome === "unknown" && capture.detail === null) {
-    if (site === "lever") return { refusal: "is read as never taken on Lever only with its hCaptcha challenge after the click" };
-    kind = "intact-form";
+    if (site === "lever") {
+      // Track 116: the unchanged form after the candidate's solve in the dashboard; without that solve the old refusal stands.
+      if (!context.solvedInDashboard) return { refusal: "is read as never taken on Lever only with its hCaptcha challenge after the click" };
+      if (capture.challenge !== null) return { refusal: "shows a challenge" };
+      kind = "lever-solved-unsent-evidence";
+    } else {
+      kind = "intact-form";
+    }
   } else if (capture.outcome === "challenged") {
     return { refusal: `shows a challenge other than Dover's Turnstile, Ashby's reCAPTCHA image challenge with no submit sent, or Lever's hCaptcha ("${clip(capture.challenge ?? "", 80)}")` };
   } else if (capture.outcome === "unknown") {
@@ -246,7 +280,7 @@ export function judgeSubmitCapture(run: Pick<BrowserRun, "applicationUrl">, capt
   }
   // The page-text heuristic never outranks a network record that shows no submit request was sent, nor Lever's
   // hCaptcha, which keeps Lever's form (and its required-field notes) on the page.
-  const skipFailureText = noSubmitSent || kind === "lever-hcaptcha-evidence";
+  const skipFailureText = noSubmitSent || kind === "lever-hcaptcha-evidence" || kind === "lever-solved-unsent-evidence";
   if ((!skipFailureText && FAILURE_TEXT.test(withoutBusyNotice)) || isAshbySpamCheck(capture.text)) return { refusal: "shows failure or correction text" };
 
   const lines = capture.text.split("\n").map((line) => line.trim());
@@ -312,10 +346,12 @@ type TimedCapture = Capture & Pick<StoredSubmitEvidence, "capturedAt">;
  * (Track 100) Whether every capture saved at or after the run's submit approval is a CAPTCHA judgeSubmitCapture reads
  * as blocking the submit (CHALLENGE_NOT_SENT_KINDS), so the form was not sent: the newest one's verdict, or null when
  * the approval is missing or invalid, no capture is at or after it, or any capture there shows anything else.
- * Captures come newest first, as readSubmitEvidence returns them. Pure.
+ * Since Track 116 a capture taken after the candidate solved a CAPTCHA in the dashboard (the run's `timeline`) may also
+ * be Lever's unchanged form. Captures come newest first, as readSubmitEvidence returns them. Pure.
  */
 export function challengeNotSent(
-  run: Pick<BrowserRun, "applicationUrl" | "submissionApprovedAt">, captures: ReadonlyArray<TimedCapture>
+  run: Pick<BrowserRun, "applicationUrl" | "submissionApprovedAt">, captures: ReadonlyArray<TimedCapture>,
+  timeline: ReadonlyArray<{ detail: string | null; createdAt: string }> = []
 ): { kind: NeverTakenKind; text: string } | null {
   const approvedAt = Date.parse(run.submissionApprovedAt ?? "");
   if (Number.isNaN(approvedAt)) return null;
@@ -323,8 +359,9 @@ export function challengeNotSent(
   if (after.length === 0) return null;
   const verdicts: Array<{ kind: NeverTakenKind; text: string }> = [];
   for (const capture of after) {
-    if (capture.outcome !== "challenged") return null;
-    const verdict = judgeSubmitCapture(run, capture);
+    const solved = solvedInDashboard(timeline, approvedAt, capture.capturedAt);
+    if (capture.outcome !== "challenged" && !solved) return null;
+    const verdict = judgeSubmitCapture(run, capture, { solvedInDashboard: solved });
     if (!("kind" in verdict) || !CHALLENGE_NOT_SENT_KINDS.has(verdict.kind)) return null;
     verdicts.push(verdict);
   }

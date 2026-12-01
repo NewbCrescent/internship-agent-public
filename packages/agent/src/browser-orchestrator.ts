@@ -2043,7 +2043,7 @@ export async function submitBrowserRun(
     /** The company's pinned profile (the auto-submit path); a Workday walk that meets a transcript step on a default-pinned company stops instead of switching. */
     companyProfile?: ApplicationProfile | null;
     /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms; Track 113: at least 2 minutes after the candidate's turn). */
-    submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number };
+    submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number; resubmitSettleMs?: number };
     /**
      * Reads Greenhouse's emailed security code after a submit click. Default:
      * the Gmail mailbox from INTERNSHIP_AGENT_GMAIL_* (none when unset); null
@@ -2253,7 +2253,16 @@ export async function submitBrowserRun(
     });
     let confirmation: string;
     try {
-      confirmation = await submitAndConfirm(page, { ...options.submitWait, securityCode, atsKind: run.atsKind });
+      // Track 116: in a dashboard CAPTCHA session the policy's approval allows one more Submit click after the candidate's
+      // solve, when the page still shows this run's filled form unsent (submitAndConfirm's resubmitHoldReason).
+      const filled = new Set(form.fields.map((field) => field.id));
+      const resubmitAfterSolve = options.policyApproval && options.challengeHandoff
+        ? {
+          fieldIds: run.decisions.filter((decision) => FILLED_ACTIONS.has(decision.action) && filled.has(decision.fieldId)).map((decision) => decision.fieldId),
+          settleMs: options.submitWait?.resubmitSettleMs
+        }
+        : null;
+      confirmation = await submitAndConfirm(page, { ...options.submitWait, securityCode, atsKind: run.atsKind, resubmitAfterSolve });
     } catch (error) {
       // Anything after the click (even a failed click) keeps what the page showed.
       postSubmit = postSubmitEvidenceOf(error) ?? await capturePostSubmitEvidence(page, "unknown");
@@ -2642,6 +2651,8 @@ async function readWorkdayConfirmation(page: WorkdayPage): Promise<string> {
 
 /** Decisions whose field must still be on the page at submit. */
 const SHOWN_ACTIONS = new Set(["fill", "choose", "check", "upload", "keep"]);
+/** Track 116: the decisions whose fields hold the run's answers, read back before the agent's one Submit click after a CAPTCHA. */
+const FILLED_ACTIONS = new Set(["fill", "choose", "check"]);
 
 function countApplied(decisions: FillDecision[]): number {
   return decisions.filter((decision) => ["fill", "choose", "check", "upload"].includes(decision.action)).length;

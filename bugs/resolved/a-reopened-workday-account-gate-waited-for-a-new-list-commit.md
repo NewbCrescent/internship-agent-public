@@ -15,6 +15,9 @@ Related: a-refused-workday-password-whose-reset-waited-for-the-daily-limit-was-h
 
 Move to bugs/resolved/ once a quiet tick starts a pass for a reopened Workday gate on the real workspace.
 
+Confirmed live 2026-12-01 (automatic timed pass, no manual retry; events in the real DB, read-only): General Motors (generalmotors.wd5) asked for the reset at 02:27:55Z, reset the password through the emailed link at 02:28:33Z and signed in at 02:28:40Z; Motorola Solutions (motorolasolutions.wd5) at 02:37:48Z, 02:38:17Z and 02:38:24Z; NVIDIA (nvidia.wd5) at 02:48:45Z, 02:49:13Z and 02:49:20Z; Cadence (cadence.wd1) at 02:50:07Z, 02:50:37Z and 02:50:46Z; Carrier's posting (carrier.wd5) had closed (02:29:08Z), so its reset was not needed.
+The timer's 02:48:02Z tick found no new list commit and logged "Workday: the account gate reopened for 2 held application(s); running a pass without discovery." (the watcher's journal); that pass ran NVIDIA's and Cadence's resets and sign-ins above.
+
 ## Refuted causes
 
 - pnpm pipeline:retry --held, the job-level account-stop holds, company caps, or the gate's due check skipped Cadence, Motorola Solutions, and NVIDIA. Evidence: the 02:30Z timed pass started all three with their gates open (events 02:32:50Z, 02:44:10Z, 02:45:08Z, real DB); the manager's 02:02–02:30Z pass ended at 02:30:35Z without its summary line (scratchpad chain-wdreset.log), before reaching them in fit order.

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import type { CaptchaSessionView } from "@internship-agent/agent";
 
-/** (Track 113) The open (or last) session: its phase message, the idle countdown, the outcome, and Cancel. */
+/** (Track 113) The open (or last) session: its phase message, the idle countdown, the outcome, and Cancel; (Track 116) the step after a solve. */
 export function CaptchaSessionStatus({ session, pending, onCancel }: {
   session: CaptchaSessionView;
   pending: boolean;
@@ -32,6 +32,7 @@ export function CaptchaSessionStatus({ session, pending, onCancel }: {
           <button type="button" className="secondary-button" onClick={onCancel} disabled={pending}>Cancel</button>
         ) : null}
       </div>
+      {session.step ? <p className="captcha-session-step" role="alert">{session.step}</p> : null}
       <p className="captcha-session-message">{session.message}</p>
       {session.challenge ? <p className="captcha-session-detail">CAPTCHA: {session.challenge}</p> : null}
       {left !== null ? (

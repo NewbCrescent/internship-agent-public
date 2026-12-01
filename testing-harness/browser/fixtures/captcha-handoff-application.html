@@ -12,6 +12,11 @@
     after it reports solved; &manual=1 posts only on the next Submit click;
     ?widget=1 shows a checkbox-shaped frame that stays visible after the
     solve and fills the token box, as a solved widget does.
+    Track 116, also modelled: ?lever=1 (with ?after=1) is Lever-shaped (the
+    heading "Submit your application", an h-captcha-response token box, the
+    frame at an hCaptcha-shaped address); the solve fills the token box and
+    sends nothing, and only a fresh Submit click with the token posts the
+    form, as the Zoox run <run id> behaved on 2026-11-30.
   -->
   <style>
     body { font-family: sans-serif; margin: 24px; }
@@ -22,10 +27,12 @@
 </head>
 <body>
   <h1>Fixture Labs - Robotics Intern</h1>
+  <h2 id="lever-heading" hidden>Submit your application</h2>
   <form id="apply">
     <label for="name">Full name</label>
     <input id="name" name="name" type="text">
     <textarea id="g-recaptcha-response" name="g-recaptcha-response" style="display:none"></textarea>
+    <textarea id="h-captcha-response" name="h-captcha-response" style="display:none"></textarea>
     <p><button type="submit" id="submit">Submit application</button></p>
   </form>
   <iframe id="challenge" title="Fixture challenge"></iframe>
@@ -34,10 +41,15 @@
     const after = params.get("after") === "1";
     const manual = params.get("manual") === "1";
     const widget = params.get("widget") === "1";
+    const lever = params.get("lever") === "1";
     const frame = document.getElementById("challenge");
-    const source = widget
-      ? "https://challenge.fixture-captcha.test/recaptcha/api2/anchor?fixture=1"
-      : "https://challenge.fixture-captcha.test/recaptcha/api2/bframe?fixture=1";
+    if (lever) document.getElementById("lever-heading").hidden = false;
+    // Lever's mode: an address the DOM read names as hCaptcha's (its pattern is "hcaptcha.com"), still on the fictional host.
+    const source = lever
+      ? "https://challenge.fixture-captcha.test/hcaptcha.com/challenge?fixture=1"
+      : widget
+        ? "https://challenge.fixture-captcha.test/recaptcha/api2/anchor?fixture=1"
+        : "https://challenge.fixture-captcha.test/recaptcha/api2/bframe?fixture=1";
     window.__submitClicks = 0;
     window.__posted = false;
     let solved = false;
@@ -60,6 +72,7 @@
         showChallenge();
         return;
       }
+      if (lever && !document.getElementById("h-captcha-response").value) return;
       if (solved) setTimeout(post, 500);
     });
     window.addEventListener("message", (event) => {
@@ -67,7 +80,8 @@
       solved = true;
       if (widget) document.getElementById("g-recaptcha-response").value = "fixture-token-value";
       else frame.style.display = "none";
-      if (after && clicked && !manual) setTimeout(post, 6000);
+      if (lever) document.getElementById("h-captcha-response").value = "fixture-token-value";
+      if (after && clicked && !manual && !lever) setTimeout(post, 6000);
     });
   </script>
 </body>
