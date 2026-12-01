@@ -22,7 +22,10 @@
  * description, ticked under the attestation setting and logged "Accepted
  * attestation", and held as attestation-setting with the data-consent setting
  * alone; a box whose legal text is empty ("I accept") stays held as
- * consent-unknown. Jobvite's residence follows the profile country and Accept is clicked,
+ * consent-unknown. Track 117 (markup captured 2026-12-01 at three iCIMS career sites, names fictional): a bare "I accept" or
+ * "I agree" box under linked privacy notices (in the content frame), a personal-data notice, or a privacy policy in its own
+ * block is ticked under the data-consent setting and logged with the whole block's text, the policy without that setting holds
+ * as consent-setting, and a notice asserting citizenship (modelled) holds as consent-unknown, nothing typed. Jobvite's residence follows the profile country and Accept is clicked,
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
@@ -288,6 +291,50 @@ async function main(): Promise<void> {
     check(getIcimsAccount(file, blankHost)?.hold?.kind === "consent-unknown", `blank: the hold is ${getIcimsAccount(file, blankHost)?.hold?.kind}`);
     check((await inputValue(blank.tab, "#email")) === "", "blank: the email was typed");
     await blank.tab.close();
+
+    // Track 117 (markup captured 2026-12-01 at three iCIMS career sites; names fictional): a bare agreement box under a notice in its own block.
+    const noticeHost = "careers-fixture12.icims.com";
+    const notice = await icims("notice", noticeHost, "notice", true, true, false);
+    check(notice.result === "created", `notice: expected "created", got ${notice.result ?? notice.error?.message}`);
+    const noticeEvent = events().find((detail) => detail.endsWith(`(iCIMS email step at ${noticeHost})`)) ?? "";
+    check(noticeEvent.startsWith("Accepted data consent: 'Fixture Finance’s Privacy Statement: https://www.example.test/legal/privacy-statement/"), `notice: the event is ${noticeEvent}`);
+    check(noticeEvent.endsWith(`agree to the above-linked disclosures and consents. I accept' (iCIMS email step at ${noticeHost})`), `notice: the event is ${noticeEvent}`);
+    check(!noticeEvent.includes("You must indicate"), `notice: the screen-reader description was read: ${noticeEvent}`);
+    check((await fixtureState(notice.tab)).gdprChecked, "notice: the box was not ticked");
+    await notice.tab.close();
+
+    const processingHost = "careers-fixture13.icims.com";
+    const processing = await icims("processing", processingHost, "processing", true, false, false);
+    check(processing.result === "created", `processing: expected "created", got ${processing.result ?? processing.error?.message}`);
+    const processingEvent = events().find((detail) => detail.endsWith(`(iCIMS email step at ${processingHost})`)) ?? "";
+    check(processingEvent.startsWith("Accepted data consent: 'When you apply for a position at Fixture Mission Systems, we will collect and process personal information"), `processing: the event is ${processingEvent}`);
+    check(processingEvent.endsWith(`before you can continue to submit your profile. I agree' (iCIMS email step at ${processingHost})`), `processing: the event is ${processingEvent}`);
+    check(!processingEvent.includes("You must indicate"), `processing: the screen-reader description was read: ${processingEvent}`);
+    check((await fixtureState(processing.tab)).gdprChecked, "processing: the box was not ticked");
+    await processing.tab.close();
+
+    const policyHost = "careers-fixture14.icims.com";
+    const policy = await icims("policy", policyHost, "policy", true, false, false);
+    check(policy.result === "created", `policy: expected "created", got ${policy.result ?? policy.error?.message}`);
+    const policyEvent = events().find((detail) => detail.endsWith(`(iCIMS email step at ${policyHost})`)) ?? "";
+    check(policyEvent.startsWith("Accepted data consent: 'Fixture Homecare Privacy Policy Our Privacy Policy governs"), `policy: the event is ${policyEvent}`);
+    check(policyEvent.endsWith(`please contact privacy@example.test. I accept' (iCIMS email step at ${policyHost})`), `policy: the event is ${policyEvent}`);
+    check((await fixtureState(policy.tab)).gdprChecked, "policy: the box was not ticked");
+    await policy.tab.close();
+
+    const policyOffHost = "careers-fixture15.icims.com";
+    const policyOff = await icims("policy without data consent", policyOffHost, "policy", false, false, true);
+    heldWith("policy without data consent", policyOff, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, policyOffHost)?.hold?.kind === "consent-setting", `policy without data consent: the hold is ${getIcimsAccount(file, policyOffHost)?.hold?.kind}`);
+    check((await inputValue(policyOff.tab, "#email")) === "", "policy without data consent: the email was typed");
+    await policyOff.tab.close();
+
+    const citizenHost = "careers-fixture16.icims.com";
+    const citizen = await icims("citizen notice", citizenHost, "citizen", true, false, true);
+    heldWith("citizen notice", citizen, "which is not a data-processing consent the agent may accept");
+    check(getIcimsAccount(file, citizenHost)?.hold?.kind === "consent-unknown", `citizen notice: the hold is ${getIcimsAccount(file, citizenHost)?.hold?.kind}`);
+    check((await inputValue(citizen.tab, "#email")) === "", "citizen notice: the email was typed");
+    await citizen.tab.close();
 
     // hCaptcha inside the content frame: held before anything is typed.
     const framedCaptchaHost = "careers-fixture8.icims.com";

@@ -21,6 +21,7 @@
     2026-11-25 read-only capture of a career site's email step did, its legal text in a
     #gdpr_container beside a box labelled "Acknowledgement Received" with iCIMS's screen-reader-only
     description; blank draws the same container with empty legal text and a box labelled "I accept").
+    Track 117: notice, processing, and policy draw the email step's #gdpr_container as three iCIMS career sites did (markup captured 2026-12-01, read-only; names and links fictional): linked privacy notices above a box labelled "I accept", a personal-data notice above "I agree", and a privacy policy's title and term above "I accept"; citizen (modelled) is policy with a sentence asserting U.S. citizenship added to the term.
     Track 114, fixture: modelled from the 2026-11-30 Lutron capture (an invisible hCaptcha challenge popped over the email step after Next):
     invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
     frame posts {fixtureChallenge: "solved"} (the candidate's trusted click), the token box gets a value, the frame is hidden, and the page moves
@@ -63,7 +64,35 @@
       }
 
       var SR_DESCRIPTION = '<span id="icims_accept_gdpr_desc" class="sr-only">You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.</span>';
+      var SR_TEXT = 'You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.';
+      // Track 117: the email step's consent block as three iCIMS career sites drew it (markup captured 2026-12-01, read-only;
+      // names, links, and the citizen mode's sentence fictional): notice and title/term inside #gdpr_legal_text, the box after it.
+      function capturedGdpr(captureTitle, notification, title, term, label, description) {
+        return '<div id="gdpr_container" style="display: block;">' +
+          '<input type="hidden" id="consentCaptureTitle" value="' + captureTitle + '"/>' +
+          '<div id="gdpr_legal_text" tabindex="-1">' +
+          (notification ? '<div class="gdpr_candidateNotification_wrapper gdpr_wrapper notificationGDPRWrapperNoEuResident gdprWrapperNoEuResident"><p class="gdpr_candidateNotification">' + notification + '</p></div>' : '') +
+          '<div class="gdpr_wrapper gdprWrapperNoEuResident"><div class="gdprLegalTerm"><p class="gdprLegalTitle">' + title + '</p><p>' + term + '</p></div></div>' +
+          '</div>' +
+          '<div class="checkbox gdpr_wrapper no_space"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" value="1" aria-required="true" aria-describedby="icims_accept_gdpr_desc"> ' + label + '</label>' +
+          '<span id="icims_accept_gdpr_desc" class="sr-only">' + description + '</span></div></div>';
+      }
       function gdprBlock() {
+        if (mode === "notice") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)",
+            '<ol start="1" type="1"><li><span>Fixture Finance&rsquo;s Privacy Statement:&nbsp;<u><a href="https://www.example.test/legal/privacy-statement/">https://www.example.test/legal/privacy-statement/</a></u></span></li><li><span>Fixture Finance&rsquo;s Privacy Rights Notice for California Job Applicants and Former and Current Employees (for applicants specifically): &nbsp;<u><a href="https://www.example.test/legal/privacy-statement/#8">https://www.example.test/legal/privacy-statement/#8</a></u></span></li><li><span>iCIMS privacy notice:&nbsp;<u><a href="https://www.example.test/legal/privacy-notice-services/">https://www.example.test/legal/privacy-notice-services/</a></u></span></li></ol><p style="margin: 0px;">&nbsp;</p><p style="margin: 0px;"><span>By clicking the "I accept" box, you acknowledge that you have received, reviewed, and agree to the above-linked disclosures and consents.</span></p>',
+            "", "", "I accept", SR_TEXT);
+        }
+        if (mode === "processing") {
+          return capturedGdpr("Privacy Policy and GDPR Policy",
+            '<p style="margin: 0px;"><span>When you apply for a position at Fixture Mission Systems, we will collect and process personal information about you which is necessary for the recruiting and hiring process. Your personal information may be retained and used by Fixture Mission Systems for the purpose of considering your qualifications for employment, as required by law. To read our Privacy Policy and/or GDPR Policy, click <a href="https://www.example.test/privacy-policy">HERE</a>. You must provide your acknowledgment and agree to these terms before you can continue to submit your profile.&nbsp;</span></p>',
+            "", "", "I agree", "You must indicate that you have read and accept the Privacy/GDPR Policy before you can continue.");
+        }
+        if (mode === "policy" || mode === "citizen") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)", "", "Fixture Homecare Privacy Policy",
+            '<p style="margin: 0px;"><span>Our Privacy Policy governs your access to, and use of, all Fixture Homecare operated websites, software, apps, and any other Fixture Homecare internet connected products; it also applies to in-person, over-the-phone, and online services provided by Fixture Homecare (collectively, the &ldquo;Services&rdquo;).&nbsp;</span><a href="https://www.example.test/privacy">Click here</a><span>&nbsp;for more information.&nbsp;</span><span>If you have any questions about our privacy practices, please contact&nbsp;<a href="mailto:privacy@example.test">privacy@example.test</a>.</span>' + (mode === "citizen" ? '<span> By checking the box you certify that you are a U.S. citizen.</span>' : '') + '</p>',
+            "I accept", SR_TEXT);
+        }
         if (mode === "ack") {
           return '<div id="gdpr_container"><div id="gdpr_legal_text">' +
             '<p>Please review the Fixture Robotics Applicant Privacy Notice, which can be found <a href="#">here</a>.</p>' +

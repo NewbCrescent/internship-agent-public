@@ -367,3 +367,36 @@ export function singleOptionStatement(label: string, options: readonly string[])
   const statement = /[.?!]$/.test(question) ? `${question} — ${text}` : `${question}: ${text}`;
   return statement.length <= 300 ? { option: affirmative, statement } : null;
 }
+
+/**
+ * Track 117 (2026-12-01): a box labelled only with an agreement ("I accept", "I agree", "I consent", "I have read and
+ * accept") whose statement is its whole own block agrees to the notice the block holds above the label. Only the iCIMS
+ * account step knows a statement is a whole block (iCIMS's #gdpr_container: the legal text and the box in one container,
+ * markup captured 2026-12-01 at three career sites), so no other path uses this rule. The statement is decided like any
+ * statement first, so the fact and marketing vetoes, a clipped statement, and every phrasing the whitelist already reads
+ * keep their verdict; only a "none" is then read as that notice's agreement: a notice naming a privacy policy, notice, or
+ * statement, candidate or applicant privacy, data protection, or GDPR is privacy-policy consent, one naming personal data
+ * or information or its processing is data-processing consent, and one naming a site's terms of use or terms and
+ * conditions (never employment or offer terms, never with texts) is terms-of-use consent, all under the data-consent
+ * setting. A statement not read as the box's whole block, a label that is not a bare agreement, text after the label, or
+ * an empty notice (a bare "I accept", hq-lifeway.icims.com) keeps "none".
+ */
+const BARE_AGREEMENT = /^(?:yes[,.]?\s*)?(?:i\s+)?(?:have read(?:,? understood,?)? and\s+)?(?:agree|accept|consent)(?:\s*(?:,|and|&|\/)\s*(?:i\s+)?(?:agree|accept|consent|acknowledge|understand))*[.!]?$/i;
+
+export type NoticeAgreementBox = { statement: string; label: string; wholeBlock: boolean };
+
+export function noticeAgreementDecision(box: NoticeAgreementBox, settings: StandingConsentSettings): StandingDecision {
+  const decision = standingStatementDecision(box.statement, settings);
+  if (decision.verdict !== "none" || !box.wholeBlock) return decision;
+  const statement = normalize(box.statement);
+  const label = normalize(box.label);
+  if (!label || statement.endsWith("…") || !BARE_AGREEMENT.test(label)) return decision;
+  if (!statement.toLocaleLowerCase("en-US").endsWith(label.toLocaleLowerCase("en-US"))) return decision;
+  const notice = statement.slice(0, statement.length - label.length).trim();
+  const groups: StandingGroup[] = [];
+  if (PRIVACY_NOUN.test(notice)) groups.push("privacy-policy");
+  if (PERSONAL_DATA_NOUN.test(notice)) groups.push("data-processing");
+  if (TERMS_NOUN.test(notice) && !EMPLOYMENT_TERMS.test(statement) && textMessageTopic(statement) === null) groups.push("terms-of-use");
+  if (groups.length === 0) return decision;
+  return settings.acceptDataConsent ? { verdict: "accept", setting: "accept_data_consent", groups } : { verdict: "needs-setting", groups };
+}

@@ -23,6 +23,7 @@ import {
   submitEvidenceRoot,
   type BrowserPage,
   type IcimsAccountScreen,
+  type IcimsBoxContext,
   type IcimsAccountSteps,
   type IcimsProfileInput,
   type JobviteConsentOutcome,
@@ -321,14 +322,14 @@ describe("iCIMS's account step on an automatic run", () => {
     { tag: "input", type: "submit", label: "Next" }
   ];
 
-  function icimsPage(file: string, mode: "new" | "existing", statement = GDPR) {
+  function icimsPage(file: string, mode: "new" | "existing", statement = GDPR, box?: IcimsBoxContext) {
     const page = fakePage({ url: LOGIN, title: "Fixture Robotics Careers", controls: loginControls, body: `Enter Your Information\nEmail\nI agree\nSoftware Powered by iCIMS` });
     const state = { screen: "email" as IcimsAccountScreen, creates: 0, signIns: 0, savedFirst: false, typed: [] as string[] };
     const icims: IcimsAccountSteps = {
       screen: async () => state.screen,
       submitEmail: async (email, accept) => {
         state.typed.push(email);
-        if (!accept(statement)) return { accepted: [], result: "consent-needed", statement };
+        if (!accept(statement, box)) return { accepted: [], result: "consent-needed", statement };
         state.screen = mode === "existing" ? "sign-in" : "create";
         return { accepted: [statement], result: "next", screen: state.screen };
       },
@@ -442,6 +443,50 @@ describe("iCIMS's account step on an automatic run", () => {
     saveProfile(database);
     const file = accountsFile();
     const page = icimsPage(file, "new", "I accept");
+    await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
+  // Track 117 (wording shape captured 2026-12-01 at an iCIMS career site's #gdpr_container; names fictional).
+  const PROCESSING = "When you apply for a position at Fixture Mission Systems, we will collect and process personal information about you which is necessary for the recruiting and hiring process. Your personal information may be retained and used by Fixture Mission Systems for the purpose of considering your qualifications for employment, as required by law. To read our Privacy Policy and/or GDPR Policy, click HERE. You must provide your acknowledgment and agree to these terms before you can continue to submit your profile. I agree";
+  const WHOLE: IcimsBoxContext = { label: "I agree", wholeBlock: true };
+
+  it("ticks a bare \"I agree\" under a personal-data notice read as the box's whole block under the data-consent setting, logging the whole text", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", PROCESSING, WHOLE);
+    await expect(automaticIcims(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted data consent: '${PROCESSING}' (iCIMS email step at ${HOST})`);
+    database.close();
+  });
+
+  it("holds the same notice as consent-setting without the data-consent setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", PROCESSING, WHOLE);
+    const stopped = automaticIcims(database, jobId, page, file, ATTEST);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing data-consent setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("keeps the same notice held as unknown consent when it was not read as the box's whole block", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", PROCESSING, { label: "I agree", wholeBlock: false });
     await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(IcimsAccountHeld);
     expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
     expect(page.icimsState.creates).toBe(0);

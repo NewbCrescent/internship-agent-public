@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import { z } from "zod";
 
 import { getJobPosting, logApplicationEvent, resolveProfileDataDirectory } from "@internship-agent/db";
-import { icimsHostOf, resolveDataDir, type IcimsAccountSteps, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
-import { DATA_CONSENT_GROUPS, manualOnly, standingStatementDecision, type WorkspaceProfile } from "@internship-agent/domain";
+import { icimsHostOf, resolveDataDir, type IcimsAccountSteps, type IcimsBoxContext, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
+import { DATA_CONSENT_GROUPS, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { getIcimsAccount, icimsAccountsFile, IcimsAccountsFileError, putIcimsAccount, type IcimsAccountEntry, type IcimsAccountHoldKind } from "./icims-account-store";
@@ -27,6 +27,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * the candidate; nothing is solved, bypassed, or reset. No event, error, or
  * return value carries the password or the email.
  * Track 114: in a dashboard CAPTCHA session the candidate solves the CAPTCHA in the live view, and the account step continues.
+ * Track 117: a bare agreement box read with its whole block (iCIMS's #gdpr_container) is decided on the notice in that block (`noticeAgreementDecision`).
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -269,9 +270,17 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
   }
 
   // Only a statement the candidate's standing settings cover (data consent, attestations), and only while that setting is on.
+  // Track 117: a box read with its whole block may agree to that block's notice (noticeAgreementDecision); each box's decision is
+  // kept by its statement, so the timeline line and any hold use the decision the step made.
   const settings = { acceptDataConsent, signAttestations };
-  const decide = (statement: string) => standingStatementDecision(statement, settings);
-  const accept = (statement: string) => decide(statement).verdict === "accept";
+  const decisions = new Map<string, StandingDecision>();
+  const decide = (statement: string, box?: IcimsBoxContext): StandingDecision => {
+    if (!box) return decisions.get(statement) ?? standingStatementDecision(statement, settings);
+    const decision = noticeAgreementDecision({ statement, label: box.label, wholeBlock: box.wholeBlock }, settings);
+    decisions.set(statement, decision);
+    return decision;
+  };
+  const accept = (statement: string, box?: IcimsBoxContext) => decide(statement, box).verdict === "accept";
   const ACCEPTED_WORDS = { accept_data_consent: "Accepted data consent", sign_attestations: "Accepted attestation", both: "Accepted data consent and attestation" } as const;
   const logged = new Set<string>();
   const logAccepted = (statements: string[], step: string) => {

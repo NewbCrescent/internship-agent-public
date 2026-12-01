@@ -15,6 +15,7 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * wrappers), else in the page; a frame on another host is never driven. This
  * module stores nothing and logs nothing; credentials pass through only.
  * Track 114: inside a dashboard CAPTCHA session (a session's reads) a solved widget counts as gone, and afterChallenge waits for iCIMS's answer after the candidate's turn without clicking anything.
+ * Track 117: each box carries its own label and whether its statement is its whole own block, so the agent can read a bare "I accept" as agreement to the notice in that block.
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
@@ -34,6 +35,11 @@ export type IcimsStepResult = { accepted: string[] } & (
   | { result: "other"; detail: string }
 );
 
+/** Track 117: a box's own label (required markers dropped) and whether its statement is the box's whole own block (iCIMS's #gdpr_container), not nearby text. */
+export type IcimsBoxContext = { label: string; wholeBlock: boolean };
+/** Decides one box; this module's steps always pass `box`. */
+export type IcimsAcceptBox = (statement: string, box?: IcimsBoxContext) => boolean;
+
 /** A browser step of the iCIMS account flow failed; the message is fixed and never carries a typed value. */
 export class IcimsAccountStepError extends Error {}
 
@@ -44,7 +50,7 @@ const OTHER_CAPTCHA = 'iframe[src*="hcaptcha"], iframe[src*="turnstile"]';
 const ERRORS = '[role="alert"], .iCIMS_Error, .iCIMS_ErrorMessage, .error, .errorMessage, .field-error';
 const CHECK_EMAIL = /check your (?:e-?mail|inbox)/i;
 
-type InspectedBox = { ref: string; statement: string; required: boolean; checked: boolean };
+type InspectedBox = { ref: string; statement: string; label: string; wholeBlock: boolean; required: boolean; checked: boolean };
 type InspectedField = { ref: string; label: string; tag: string; type: string; required: boolean; value: string };
 type Inspection = {
   email: string | null;
@@ -93,9 +99,9 @@ function inspectIcimsIn(mark: string): Inspection {
   const marker = /\s*(?:[*∗✱＊]+|\(required\))\s*$/i;
   const requiredOf = (element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, label: string) =>
     element.required || element.getAttribute("aria-required") === "true" || marker.test(label);
-  const statementOf = (box: HTMLInputElement): string => {
+  const statementOf = (box: HTMLInputElement): { statement: string; wholeBlock: boolean } => {
     const own = labelOf(box).replace(marker, "");
-    if (own.length >= 40 && !/^(?:i agree|i accept|yes|agree|accept)\.?$/i.test(own)) return own.slice(0, 600);
+    if (own.length >= 40 && !/^(?:i agree|i accept|yes|agree|accept)\.?$/i.test(own)) return { statement: own.slice(0, 600), wholeBlock: false };
     // The box's own block: its highest ancestor below the form that holds no other control (iCIMS's
     // #gdpr_container, whose legal text sits beside the box's row). Screen-reader-only descriptions are
     // not the statement the candidate sees, and a block of more than 600 characters is not read as one.
@@ -114,7 +120,7 @@ function inspectIcimsIn(mark: string): Inspection {
         for (const remove of [words, quiet]) if (remove) text = text.split(remove).join(" ");
       }
       text = collapse(text);
-      if (text.length > own.length && text.includes(own) && text.length <= 600) return text;
+      if (text.length > own.length && text.includes(own) && text.length <= 600) return { statement: text, wholeBlock: true };
     }
     const parts: string[] = [];
     // The text of the box's row's previous siblings (at most 3, stopping at another control).
@@ -140,7 +146,7 @@ function inspectIcimsIn(mark: string): Inspection {
       if (paragraph) parts.push(paragraph);
     }
     parts.push(own);
-    return collapse(parts.join(" ")).slice(0, 600);
+    return { statement: collapse(parts.join(" ")).slice(0, 600), wholeBlock: false };
   };
   const inspection: Inspection = { email: null, passwords: [], code: false, submits: [], boxes: [], fields: [], controls: 0, text: "" };
   for (const element of inScope) {
@@ -153,7 +159,8 @@ function inspectIcimsIn(mark: string): Inspection {
     }
     if (element instanceof HTMLInputElement && type === "checkbox") {
       const label = labelOf(element);
-      inspection.boxes.push({ ref: tag(element, "box"), statement: statementOf(element), required: requiredOf(element, label), checked: element.checked });
+      const read = statementOf(element);
+      inspection.boxes.push({ ref: tag(element, "box"), statement: read.statement, label: label.replace(marker, ""), wholeBlock: read.wholeBlock, required: requiredOf(element, label), checked: element.checked });
       continue;
     }
     const label = labelOf(element);
@@ -308,11 +315,11 @@ async function errorText(scope: Frame): Promise<string> {
 }
 
 /** Which boxes to tick; a required box the candidate's settings do not accept stops the step before anything is typed. */
-function boxPlan(boxes: InspectedBox[], accept: (statement: string) => boolean): { tick: InspectedBox[]; refused: InspectedBox | null } {
+function boxPlan(boxes: InspectedBox[], accept: IcimsAcceptBox): { tick: InspectedBox[]; refused: InspectedBox | null } {
   const tick: InspectedBox[] = [];
   for (const box of boxes) {
     if (box.checked) continue;
-    if (accept(box.statement)) tick.push(box);
+    if (accept(box.statement, { label: box.label, wholeBlock: box.wholeBlock })) tick.push(box);
     else if (box.required) return { tick, refused: box };
   }
   return { tick, refused: null };
@@ -362,7 +369,7 @@ const PHONE_LABEL = /^(?:phone|mobile|cell)(?: phone)?(?: number)?$/i;
 export async function submitIcimsEmail(
   page: Page,
   email: string,
-  accept: (statement: string) => boolean,
+  accept: IcimsAcceptBox,
   host: string,
   wait?: IcimsWaitOptions,
   reads: CandidateReads = createCandidateReads()
@@ -393,7 +400,7 @@ export async function submitIcimsEmail(
 export async function createIcimsProfile(
   page: Page,
   input: IcimsProfileInput,
-  accept: (statement: string) => boolean,
+  accept: IcimsAcceptBox,
   beforeSubmit: () => void,
   host: string,
   wait?: IcimsWaitOptions,
@@ -457,8 +464,8 @@ export async function signInToIcims(
 
 export type IcimsAccountSteps = {
   screen(): Promise<IcimsAccountScreen>;
-  submitEmail(email: string, accept: (statement: string) => boolean, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
-  createProfile(input: IcimsProfileInput, accept: (statement: string) => boolean, beforeSubmit: () => void, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
+  submitEmail(email: string, accept: IcimsAcceptBox, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
+  createProfile(input: IcimsProfileInput, accept: IcimsAcceptBox, beforeSubmit: () => void, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
   signIn(input: { email: string; password: string }, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
   /** Opens a link (an emailed verification link) in a new tab of the same browser context, then closes it. */
   openInNewTab(url: string): Promise<void>;
