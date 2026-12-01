@@ -49,7 +49,6 @@ import {
   acceptJobviteConsentStep,
   advancePipeline,
   CANDIDATE_SOLVED_PREFIX,
-  CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER,
   CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER,
   CAPTCHA_NO_MAILBOX_BLOCKER,
   CAPTCHA_OTHER_STEP_BLOCKER,
@@ -424,7 +423,8 @@ function stoppedJob(database: DatabaseSync, northstarId: string, company: string
 const ICIMS_HOST = "careers-fixture.icims.com";
 const ICIMS_LOGIN = `https://${ICIMS_HOST}/jobs/9001/intern/login`;
 const ICIMS_HOLD_TEXT = `iCIMS ${ICIMS_HOST}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${ICIMS_HOST} yourself.`;
-const ICIMS_STOP_START = `The run stopped: iCIMS ${ICIMS_HOST}: the agent created your iCIMS account and signed in, but it does not fill iCIMS's multi-page application yet.`;
+/** Track 115: this fake page has no iCIMS application steps, so the run stops once the account step is done. */
+const ICIMS_STOP_START = `The run stopped: iCIMS ${ICIMS_HOST}: the agent created your iCIMS account and signed in, but this browser page cannot read iCIMS's application.`;
 const ICIMS_LOGIN_CONTROLS: RawControl[] = [
   { tag: "input", type: "email", id: "email", label: "Email", required: true },
   { tag: "input", type: "checkbox", id: "accept_gdpr", label: "I agree", required: true },
@@ -607,7 +607,7 @@ describe("listCaptchaHolds", () => {
     database.close();
   });
 
-  it("lists an iCIMS account-step CAPTCHA as solvable until the host's account exists", async () => {
+  it("lists an iCIMS account-step CAPTCHA as solvable while the host's account step may run, its account existing or not (Track 115)", async () => {
     const { database, dataDir } = workspace();
     const file = join(dataDir, "config", "icims-accounts.json");
     const jobId = await icimsAccountHold(database, dataDir, file);
@@ -618,13 +618,29 @@ describe("listCaptchaHolds", () => {
     const noPassword = `iCIMS ${ICIMS_HOST}: an iCIMS account exists for your email at ${ICIMS_HOST} but no password is saved. Sign in at ${ICIMS_HOST} yourself, then start the run yourself.`;
     putIcimsAccount(file, { ...entry, hold: { kind: "exists-no-password", reason: noPassword, at: new Date().toISOString(), attempts: 1 } });
     expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ solvable: false, blocker: noPassword });
+    // Track 115: an existing account no longer blocks; the session signs in and walks the application.
     putIcimsAccount(file, { ...entry, account: "created", hold: null });
-    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ solvable: false, blocker: CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER });
+    expect(captchaHoldFor(database, dataDir, jobId, { settings, receiptMailbox: false })).toMatchObject({ solvable: true, blocker: null });
     putIcimsAccount(file, entry);
     expect(captchaHoldFor(database, dataDir, jobId, { settings: icimsSettings(file, "someone-else@example.test"), receiptMailbox: false })).toMatchObject({
       solvable: false,
       blocker: "iCIMS accounts: your profile email does not match the account email (INTERNSHIP_AGENT_ACCOUNT_EMAIL, else INTERNSHIP_AGENT_WORKDAY_ACCOUNT_EMAIL), so no iCIMS account step ran."
     });
+    database.close();
+  });
+
+  it("lists an on-form CAPTCHA on an iCIMS application as solvable with iCIMS accounts on, and blocked with them off (Track 115)", async () => {
+    const { database, dataDir } = workspace();
+    const file = join(dataDir, "config", "icims-accounts.json");
+    const { jobId, run } = await onFormHold(database, dataDir);
+    const icimsForm = `https://${ICIMS_HOST}/jobs/9001/intern/candidate?in_iframe=1`;
+    database.prepare("UPDATE browser_runs SET application_url = ? WHERE id = ?").run(icimsForm, run.id);
+    database.prepare("UPDATE jobs SET external_application_url = ? WHERE id = ?").run(ICIMS_LOGIN, jobId);
+    refreshApplicationHolds(database, dataDir);
+    expect(captchaHoldFor(database, dataDir, jobId, { settings: autoOn, receiptMailbox: false }))
+      .toMatchObject({ kind: "on-form", site: ICIMS_HOST, solvable: false, blocker: CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER });
+    expect(captchaHoldFor(database, dataDir, jobId, { settings: icimsSettings(file), receiptMailbox: false }))
+      .toMatchObject({ kind: "on-form", site: ICIMS_HOST, solvable: true, blocker: null });
     database.close();
   });
 });

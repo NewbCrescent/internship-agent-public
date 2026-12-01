@@ -51,6 +51,7 @@ import {
   createWorkdayPage,
   formChangedPause,
   hasApplicationFields,
+  hasIcimsApplication,
   hasIcimsSteps,
   icimsChallengeHandOff,
   hasJobviteConsent,
@@ -189,6 +190,7 @@ import {
   workdayStops
 } from "./submit-evidence";
 import { ensureIcimsAccount, type IcimsAccountRuntime } from "./icims-account-service";
+import { icimsSteppedSite } from "./icims-application-run";
 import { getIcimsAccount } from "./icims-account-store";
 import { acceptJobviteConsentStep, logStandingAcceptances, logStandingDialogAcceptance, logStandingDialogLeft, standingPlannerInputs } from "./standing-consent";
 import {
@@ -1045,9 +1047,16 @@ export async function startBrowserRun(
       }
       form = await recognizeCurrentForm(page);
     } else if (wallKind === "icims-account" && automatic && options.icimsAccounts && hasIcimsSteps(page)) {
-      await runIcimsAccountStep(database, page, {
+      const account = await runIcimsAccountStep(database, page, {
         jobId, dataDir, company: posting.companyName, candidate, runtime: options.icimsAccounts,
         acceptDataConsent: standing.acceptDataConsent, signAttestations: standing.signAttestations
+      });
+      // Track 115: iCIMS's application behind the account step is walked to its submit page.
+      return await startIcimsApplication(database, page, account, {
+        jobId, candidateId, candidate, posting, current, variantId: variant.id, automatic, lock, formUrl, dataDir, renderPdf, standing,
+        runtime: options.icimsAccounts, manualPin,
+        drafterFactory: () => options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir, database }) : options.voiceDrafter,
+        reviewerFactory: () => options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database, candidateId }) : options.pauseReviewer
       });
     } else {
       const wall = applicationWallReason(page.url(), body);
@@ -1290,11 +1299,10 @@ function icimsAccountPassword(runtime: IcimsAccountRuntime | null | undefined, h
 
 /**
  * iCIMS's account step on an automatic run with the iCIMS account opt-in:
- * creates or signs in to the account (icims-account-service.ts), then stops
- * at iCIMS's application, which the agent does not walk yet, saving evidence
- * for the job either way. Always throws: IcimsAccountHeld for a hold,
- * AutomaticRunStopped once the application is reached. No run is saved.
- * Track 114: in a dashboard CAPTCHA session the candidate solves the account-step CAPTCHA; the run still stops at the application, saving its capture with the content frame's text.
+ * creates or signs in to the account (icims-account-service.ts), saving
+ * evidence for the job either way. Throws IcimsAccountHeld for a hold.
+ * Track 114: in a dashboard CAPTCHA session the candidate solves the account-step CAPTCHA; once the application is reached, its capture is saved with the content frame's text.
+ * Track 115: the application is walked next (startIcimsApplication), so the capture shows its first page before the walk.
  */
 async function runIcimsAccountStep(
   database: DatabaseSync,
@@ -1303,7 +1311,7 @@ async function runIcimsAccountStep(
     jobId: string; dataDir: string; company: string; candidate: ReturnType<typeof getCandidate>;
     runtime: IcimsAccountRuntime; acceptDataConsent: boolean; signAttestations: boolean;
   }
-): Promise<never> {
+): Promise<"signed-in" | "created"> {
   const host = icimsHostOf(page.url());
   const evidence = (outcome: "icims-account" | "icims-application", detail: string, bodyText?: string) => saveIcimsEvidenceQuietly({
     database, dataDir: input.dataDir, jobId: input.jobId, page, outcome, detail, secrets: icimsAccountSecrets(input.runtime, host), bodyText
@@ -1324,12 +1332,54 @@ async function runIcimsAccountStep(
     throw error;
   }
   const site = host ?? "the iCIMS site";
-  const stop = `iCIMS ${site}: the agent ${result === "created" ? "created your iCIMS account and signed in" : "signed in with the saved account"}, but it does not fill iCIMS's multi-page application yet. Finish the application at ${site}; \`pnpm icims:account --site ${site}\` prints the saved password.`;
+  const reached = `iCIMS ${site}: the agent ${result === "created" ? "created your iCIMS account and signed in" : "signed in with the saved account"} and reached iCIMS's application; this capture shows its first page before the walk.`;
   // Track 114: iCIMS's application sits in its content frame, so its text is kept beside the top document's.
   const frameText = (await page.icims.contentText?.().catch(() => "")) ?? "";
   const bodyText = frameText ? `${await page.bodyText().catch(() => "")}\n\n${frameText}` : undefined;
-  await evidence("icims-application", stop, bodyText);
-  throw new AutomaticRunStopped(stop);
+  await evidence("icims-application", reached, bodyText);
+  return result;
+}
+
+/**
+ * Track 115: iCIMS's application after the account step, walked with iCIMS's own rules (icims-application-run.ts) to
+ * its submit page and saved as a several-page run (`step-<n>::` ids), never submitted here. A page adapter without
+ * iCIMS's application steps, or a content frame on another host, stops the run with the account step's outcome.
+ */
+async function startIcimsApplication(
+  database: DatabaseSync,
+  page: BrowserPage,
+  account: "signed-in" | "created",
+  input: {
+    jobId: string; candidateId: string; candidate: ReturnType<typeof getCandidate>; posting: JobPosting; current: CurrentPackage; variantId: string;
+    automatic: boolean; lock: ApplicationProfile | null; formUrl: string; dataDir: string; renderPdf: PdfRenderer; standing: StandingConsentSettings;
+    runtime: IcimsAccountRuntime; manualPin: ApplicationProfile | null;
+    drafterFactory: () => VoiceDrafter | null; reviewerFactory: () => PauseReviewer | null;
+  }
+): Promise<RunReport> {
+  const host = icimsHostOf(page.url()) ?? "the iCIMS site";
+  const done = account === "created" ? "created your iCIMS account and signed in" : "signed in with the saved account";
+  if (!hasIcimsApplication(page)) {
+    throw new AutomaticRunStopped(`iCIMS ${host}: the agent ${done}, but this browser page cannot read iCIMS's application. Finish the application at ${host}; \`pnpm icims:account --site ${host}\` prints the saved password.`);
+  }
+  const entered = await page.icimsApplication.enter();
+  if (entered === "foreign") {
+    throw new AutomaticRunStopped(`iCIMS ${host}: the agent ${done}, but iCIMS's application frame is on another host, which the agent never drives. Finish the application at ${host}; \`pnpm icims:account --site ${host}\` prints the saved password.`);
+  }
+  const { jobId, candidateId, candidate, posting, lock, dataDir, standing } = input;
+  const classification = classifyAts(page.icimsApplication.documentUrl(), await page.title(), await page.bodyText().catch(() => ""));
+  const flow = atsFlowFor(classification);
+  const channel = runChannel(posting.source.applicationType, lock === "transcript");
+  const report = await startSteppedRun(database, steppedRunDeps(database, { candidateId, candidate, dataDir, renderPdf: input.renderPdf, standing }), page, {
+    jobId, candidateId, posting, current: input.current, variantId: input.variantId, automatic: input.automatic, lock, formUrl: input.formUrl,
+    classification, flow, dataDir, standing, channel,
+    profile: lock === "transcript" || channel ? "transcript" : "default",
+    drafterFactory: input.drafterFactory,
+    reviewerFactory: input.reviewerFactory
+  }, icimsSteppedSite({
+    database, jobId, company: posting.companyName, applicationUrl: input.formUrl, candidate, runtime: input.runtime, standing, mode: "start"
+  }));
+  noteMixedProfile(database, report.run, posting.companyName, candidateId, input.manualPin);
+  return report;
 }
 
 /**
@@ -1741,6 +1791,8 @@ export async function continueBrowserRun(
     workdayAccounts?: WorkdayAccountRuntime | null;
     /** The company's pinned profile on the pipeline path (Track 93); null on candidate-started continues. */
     companyProfile?: ApplicationProfile | null;
+    /** Track 115: iCIMS account automation for a continue or submit of an iCIMS application: signs in with the agent's saved account only, never creates; undefined or null leaves the sign-in to the candidate. */
+    icimsAccounts?: IcimsAccountRuntime | null;
   } = {}
 ): Promise<RunReport> {
   const database = options.database ?? getDatabase();
@@ -1765,10 +1817,19 @@ export async function continueBrowserRun(
   }
   if (isSteppedRun(run)) {
     // Track 74: a several-page run is walked again from the step the site shows, with the candidate's answers.
+    // Track 115: an iCIMS run signs in again with the agent's saved account and walks iCIMS's application.
+    const icimsSite = icimsHostOf(run.applicationUrl) ? icimsSteppedSite({
+      database, jobId: run.jobId, company: getJobPosting(database, run.jobId)?.companyName ?? "", applicationUrl: run.applicationUrl,
+      candidate: getCandidate(database, LOCAL_CANDIDATE_ID), runtime: options.icimsAccounts ?? null, standing, mode: "continue"
+    }) : undefined;
     return continueSteppedRun(database, steppedRunDeps(database, { candidateId: LOCAL_CANDIDATE_ID, candidate: getCandidate(database, LOCAL_CANDIDATE_ID), dataDir, renderPdf: options.renderPdf ?? renderHtmlToPdf, standing }), run, {
-      openPage: options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), dataDir, standing,
+      openPage: options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
+        database, jobId: run.jobId, runId: run.id,
+        neverStored: icimsSite ? (current) => icimsAccountPassword(options.icimsAccounts, icimsHostOf(current)) : undefined
+      })), dataDir, standing,
       drafterFactory: () => options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir, database }) : options.voiceDrafter,
-      reviewerFactory: () => options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer
+      reviewerFactory: () => options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer,
+      site: icimsSite
     });
   }
   const openPage = options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id }));
@@ -2060,6 +2121,8 @@ export async function submitBrowserRun(
     policyApproval?: boolean;
     /** Track 113: the dashboard's CAPTCHA session; a visible challenge is handed to the candidate instead of holding the run. */
     challengeHandoff?: ChallengeHandoff | null;
+    /** Track 115: iCIMS account automation for a continue or submit of an iCIMS application: signs in with the agent's saved account only, never creates; undefined or null leaves the sign-in to the candidate. */
+    icimsAccounts?: IcimsAccountRuntime | null;
   } = {}
 ): Promise<BrowserRun> {
   const database = options.database ?? getDatabase();
@@ -2116,9 +2179,17 @@ export async function submitBrowserRun(
   }
   if (isSteppedRun(run)) {
     // Track 74/80: re-walked to its last step and submitted there with the candidate's or the auto-submit policy's approval.
+    // Track 115: an iCIMS run signs in again with the agent's saved account and walks iCIMS's application.
+    const icimsSite = icimsHostOf(run.applicationUrl) ? icimsSteppedSite({
+      database, jobId: run.jobId, company: getJobPosting(database, run.jobId)?.companyName ?? "", applicationUrl: run.applicationUrl,
+      candidate: getCandidate(database, LOCAL_CANDIDATE_ID), runtime: options.icimsAccounts ?? null, standing, mode: "submit"
+    }) : undefined;
     return submitSteppedRun(database, steppedRunDeps(database, { candidateId: LOCAL_CANDIDATE_ID, candidate: getCandidate(database, LOCAL_CANDIDATE_ID), dataDir, renderPdf: options.renderPdf ?? renderHtmlToPdf, standing, applicationRecord: options.applicationRecord }), run, {
-      openPage: withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), options.challengeHandoff),
-      dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval
+      openPage: withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
+        database, jobId: run.jobId, runId: run.id,
+        neverStored: icimsSite ? (current) => icimsAccountPassword(options.icimsAccounts, icimsHostOf(current)) : undefined
+      })), options.challengeHandoff),
+      dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval, site: icimsSite
     });
   }
   const openPage = withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), options.challengeHandoff);
@@ -2256,7 +2327,8 @@ export async function submitBrowserRun(
       // Track 116: in a dashboard CAPTCHA session the policy's approval allows one more Submit click after the candidate's
       // solve, when the page still shows this run's filled form unsent (submitAndConfirm's resubmitHoldReason).
       const filled = new Set(form.fields.map((field) => field.id));
-      const resubmitAfterSolve = options.policyApproval && options.challengeHandoff
+      // Track 115 (round 2): never on an iCIMS page (its runs are stepped and take the candidate's click; a one-page run on an iCIMS host neither).
+      const resubmitAfterSolve = options.policyApproval && options.challengeHandoff && !icimsHostOf(run.applicationUrl) && !icimsHostOf(page.url())
         ? {
           fieldIds: run.decisions.filter((decision) => FILLED_ACTIONS.has(decision.action) && filled.has(decision.fieldId)).map((decision) => decision.fieldId),
           settleMs: options.submitWait?.resubmitSettleMs

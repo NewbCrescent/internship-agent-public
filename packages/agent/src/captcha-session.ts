@@ -175,7 +175,7 @@ function liveView(state: SessionState): CaptchaSessionView {
   const message = phase === "waiting-for-lock" ? "A pipeline pass is using the agent's browser; the session starts when it finishes."
     : phase === "preparing" ? "Checking the application before the browser opens."
       : phase === "running" ? (state.kind === "account"
-        ? "The agent is taking the site's account step in its browser. The CAPTCHA appears here when the site shows it."
+        ? "The agent is taking the site's account step and then filling the application in its browser. The CAPTCHA appears here when the site shows it."
         : "The agent is filling the application in its browser. The CAPTCHA appears here when the site shows it.")
         : phase === "challenge" ? `Solve the CAPTCHA below. Only your clicks reach the page; the agent waits.${widget ? " Clicks outside the CAPTCHA are not sent." : ""}`
           : phase === "watching" ? "The agent clicked Submit before the CAPTCHA appeared and is reading the site's answer; the picture stays live until it has it."
@@ -449,7 +449,7 @@ async function runSession(
     await submitBrowserRun(run.id, {
       database, dataDir, openPage: options.openPage, renderPdf: options.renderPdf, workdayAccounts: runtime,
       companyProfile: standing?.profile ?? null, submitWait: options.submitWait, securityCodeMailbox: options.securityCodeMailbox,
-      applicationRecord: options.applicationRecord, policyApproval: true, challengeHandoff: controller
+      applicationRecord: options.applicationRecord, policyApproval: true, challengeHandoff: controller, icimsAccounts: icimsRuntime
     });
     await controller.endWatching();
     return { result: "submitted", text: "Submitted; the site confirmed it." };

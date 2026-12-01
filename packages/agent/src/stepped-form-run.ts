@@ -44,7 +44,8 @@ import {
   type PostSubmitEvidence,
   type SteppedPage,
   type SteppedStepPlan,
-  type SteppedWalkResult
+  type SteppedWalkResult,
+  type StepButtons
 } from "@internship-agent/browser";
 import {
   boundDecisionText,
@@ -86,7 +87,23 @@ import { applyVoiceDrafts, draftSourcesFor, type VoiceDrafter } from "./voice-dr
  * and its outcome is held as a possible submission until a receipt check,
  * since no stepped site's confirmation page was captured. Field ids are
  * `step-<n>::<id>`.
+ * Track 115: a site with its own rules (iCIMS, icims-application-run.ts) passes a `SteppedSite`: its walk, its prelude
+ * before a continue or submit walk (signing in again), and the step buttons the submit gate reads.
  */
+
+/** Track 115: a hold the site's prelude found before the walk: `error` is thrown; `held`, when given, is put on the run (continue: added; submit: the approval is withdrawn). */
+export type SteppedSiteHold = { error: Error; held?: { decision: FillDecision; pause: PauseRecord } };
+
+/** Track 115: a several-page application walked with a site's own rules (iCIMS, icims-application-run.ts) instead of the step count. */
+export type SteppedSite = {
+  walk(page: SteppedPage, planStep: (step: number, form: RecognizedForm) => Promise<SteppedStepPlan>, options: { runId?: string }): Promise<SteppedWalkResult>;
+  /** Continue and submit, after the saved address opened (replaces steppedPrelude): null walks on. */
+  prelude(page: BrowserPage): Promise<SteppedSiteHold | null>;
+  /** The step buttons the submit gate reads. */
+  stepButtons(page: SteppedPage): Promise<StepButtons>;
+  /** Appended to a held walk's stop text. */
+  stopNote?: string;
+};
 
 /** Orchestrator helpers the stepped run reuses, passed in to keep one source of truth (as WorkdayRunDeps). */
 export type SteppedRunDeps = {
@@ -306,7 +323,8 @@ export async function startSteppedRun(
     profile: ApplicationProfile;
     drafterFactory: () => VoiceDrafter | null;
     reviewerFactory: () => PauseReviewer | null;
-  }
+  },
+  site?: SteppedSite
 ): Promise<RunReport> {
   const { jobId, posting, automatic } = input;
   if (input.lock === "default" && input.channel) throw new AutomaticRunStopped(yearHoldMessage(database, input.candidateId, posting.companyName));
@@ -319,10 +337,11 @@ export async function startSteppedRun(
     mode: "start", drafter: input.drafterFactory(), reviewer: input.reviewerFactory(), answers: new Map(), earlier: new Map(),
     runId, atsKind: input.flow === "auto" ? input.classification.kind : "unknown", page
   };
-  const walk = await walkSteppedForm(page, (step, form) => planSteppedStep(ctx, step, form), { runId });
+  const planner = (step: number, form: RecognizedForm) => planSteppedStep(ctx, step, form);
+  const walk = await (site ? site.walk(page, planner, { runId }) : walkSteppedForm(page, planner, { runId }));
   if (walk.outcome === "held") {
     await saveStopEvidenceQuietly({ database, dataDir: input.dataDir, run: { id: null, jobId }, page, stops: [heldStop(walk)] });
-    throw stopError(automatic, `The application at ${hostOf(page.url())} continues over several pages; the agent filled it up to step ${walk.steps.at(-1) ?? 1}, but ${walk.hold}. Nothing was submitted. Finish this application in your own browser.`.slice(0, 1_000));
+    throw stopError(automatic, `The application at ${hostOf(page.url())} continues over several pages; the agent filled it up to step ${walk.steps.at(-1) ?? 1}, but ${walk.hold}. Nothing was submitted. Finish this application in your own browser.${site?.stopNote ?? ""}`.slice(0, 1_000));
   }
   if (!walk.decisions.some((decision) => ACTED.has(decision.action))) {
     throw stopError(automatic, `No application form was reached at ${page.url()}: the several-page form showed no question the agent can fill or ask you about. Start the run yourself from the form's address.`);
@@ -387,6 +406,8 @@ export async function continueSteppedRun(
     standing: StandingConsentSettings;
     drafterFactory: () => VoiceDrafter | null;
     reviewerFactory: () => PauseReviewer | null;
+    /** Track 115: the site's own walk and prelude (iCIMS). */
+    site?: SteppedSite;
   }
 ): Promise<RunReport> {
   const { posting, packageAnswers, profile, channel } = runInputs(database, run);
@@ -394,14 +415,30 @@ export async function continueSteppedRun(
   try {
     if (!hasSteppedWalk(opened)) throw new Error("A several-page run needs the application page adapter.");
     const page = opened;
-    await steppedPrelude(page);
+    if (options.site) {
+      const siteHold = await options.site.prelude(page);
+      if (siteHold) {
+        const added = siteHold.held;
+        if (added) {
+          updateBrowserRun(database, run.id, {
+            status: "paused-needs-input",
+            decisions: [...run.decisions.filter((decision) => decision.fieldId !== added.decision.fieldId), added.decision].map(boundDecisionText),
+            pauses: [...run.pauses.filter((pause) => pause.fieldId !== added.pause.fieldId), added.pause].map(boundPauseQuestion)
+          });
+        }
+        throw siteHold.error;
+      }
+    } else {
+      await steppedPrelude(page);
+    }
     const ctx: SteppedContext = {
       database, deps, jobId: run.jobId, candidateId: LOCAL_CANDIDATE_ID, posting, packageAnswers, variantId: run.variantId, profile, channel, lock: null,
       automatic: false, standing: options.standing, mode: "continue", drafter: options.drafterFactory(), reviewer: options.reviewerFactory(),
       answers: answeredPauses(run.pauses), earlier: new Map(run.decisions.map((decision) => [decision.fieldId, decision])),
       runId: run.id, atsKind: run.atsKind, page
     };
-    const walk = await walkSteppedForm(page, (step, form) => planSteppedStep(ctx, step, form), { runId: run.id });
+    const planner = (step: number, form: RecognizedForm) => planSteppedStep(ctx, step, form);
+    const walk = await (options.site ? options.site.walk(page, planner, { runId: run.id }) : walkSteppedForm(page, planner, { runId: run.id }));
     // Nothing filled and nothing left to ask: the reopened page is not the run's form, so the run stays paused.
     if (walk.outcome !== "held" && !walk.decisions.some((decision) => ACTED.has(decision.action))) {
       throw new Error(`No application form was reached at ${page.url()}: the several-page form showed no question the agent can fill or ask you about. Start the run yourself from the form's address.`);
@@ -474,6 +511,8 @@ export async function submitSteppedRun(
     standing: StandingConsentSettings;
     submitWait?: { timeoutMs?: number; pollMs?: number };
     policyApproval?: boolean;
+    /** Track 115: the site's own walk, prelude, and step buttons (iCIMS). */
+    site?: SteppedSite;
   }
 ): Promise<BrowserRun> {
   const { posting, packageAnswers, profile, channel } = runInputs(database, run);
@@ -490,7 +529,15 @@ export async function submitSteppedRun(
   try {
     if (!hasSteppedWalk(opened)) throw new Error("A several-page run needs the application page adapter.");
     page = opened;
-    await steppedPrelude(page);
+    if (options.site) {
+      const siteHold = await options.site.prelude(page);
+      if (siteHold) {
+        if (siteHold.held) hold(run, siteHold.held);
+        throw siteHold.error;
+      }
+    } else {
+      await steppedPrelude(page);
+    }
     const challenge = page.visibleChallenge ? await page.visibleChallenge() : null;
     if (challenge) {
       hold(run, challengePause(challenge));
@@ -521,7 +568,8 @@ export async function submitSteppedRun(
       answers: answeredPauses(run.pauses), earlier: new Map(run.decisions.map((decision) => [decision.fieldId, decision])),
       runId: run.id, atsKind: run.atsKind, page
     };
-    const walk = await walkSteppedForm(page, (step, form) => planSteppedStep(ctx, step, form), { runId: run.id });
+    const planner = (step: number, form: RecognizedForm) => planSteppedStep(ctx, step, form);
+    const walk = await (options.site ? options.site.walk(page, planner, { runId: run.id }) : walkSteppedForm(page, planner, { runId: run.id }));
     let outcome = steppedOutcome(walk, run.pauses);
     if (walk.outcome !== "last-page" || outcome.pauses.some((pause) => pause.status === "open")) {
       updateBrowserRun(database, run.id, {
@@ -574,7 +622,7 @@ export async function submitSteppedRun(
     }
     // The click goes only to the form's own submit control, on its last step (Track 38).
     const submitShown = page.submitControlShown ? await page.submitControlShown().catch(() => false) : null;
-    const target = submitTargetHoldReason({ url: page.url(), submitShown, stepButtons: await page.stepButtons() });
+    const target = submitTargetHoldReason({ url: page.url(), submitShown, stepButtons: await (options.site ? options.site.stepButtons(page) : page.stepButtons()) });
     if (target) {
       const held = submitTargetPause(target);
       hold(outcome, held);

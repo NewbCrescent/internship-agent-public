@@ -125,6 +125,7 @@
     "test:browser:workday-later-pages": "tsx testing-harness/browser/workday-later-pages-run.ts",
     "test:browser:unrecognized-forms": "tsx testing-harness/browser/unrecognized-forms-run.ts",
     "test:browser:stepped-forms": "tsx testing-harness/browser/stepped-forms-run.ts",
+    "test:browser:icims-application": "tsx testing-harness/browser/icims-application-run.ts",
     "test:browser:site-navigation": "tsx testing-harness/browser/site-navigation-run.ts",
     "test:browser:stop-evidence": "tsx testing-harness/browser/stop-evidence-run.ts",
     "test:browser:oracle-apply": "tsx testing-harness/browser/oracle-apply-run.ts",

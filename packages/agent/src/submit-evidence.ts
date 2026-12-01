@@ -63,7 +63,8 @@ import { redactNoticeText } from "./pass-notice";
  * shows a job's evidence.
  * iCIMS stops are saved for the job too: `icims-account` when the account
  * step held the host and `icims-application` when the agent reached iCIMS's
- * application and stopped there (folder `<time>-<outcome>`, no run id).
+ * application (a capture of its first page before the walk, Track 115)
+ * (folder `<time>-<outcome>`, no run id).
  *
  * An Ashby submit also keeps its network record (`ashbyNetwork`, Track 22):
  * Ashby's GraphQL operation names and HTTP statuses, the submit's token kind,
@@ -1069,7 +1070,7 @@ const OUTCOME_TEXT: Record<StoredSubmitEvidence["outcome"], string> = {
   "workday-errors": "Workday would not save a step",
   "workday-entry": "the Workday application did not open",
   "icims-account": "the iCIMS account step stopped",
-  "icims-application": "the agent reached iCIMS's application and stopped",
+  "icims-application": "the agent reached iCIMS's application (a capture of its first page before the walk)",
   "covering-dialog": "a dialog covered the form while the agent filled it"
 };
 

@@ -11,6 +11,7 @@ Track 114 fix (2026-11-30):
 - The session passes the iCIMS account runtime to the run, and the `icims-application` capture keeps the content frame's text.
 - The listing makes an iCIMS account-step CAPTCHA solvable while iCIMS accounts are on, the host's saved state allows a run, and no account exists on the host yet; Oracle email-step and Jobvite consent CAPTCHAs become the "step" kind and continue after the solve (Oracle's Next is never clicked again).
 - Lutron's applications are still not submitted: the run stops at iCIMS's application, which the agent does not fill yet (`icims-applications-stop-after-the-account-step.md`).
+- Track 115 (2026-11-30) walks iCIMS's application after the account step (modelled), so a solved Lutron CAPTCHA can now lead to a policy submit held as a possible submission until a receipt check, and an existing account no longer keeps a host's CAPTCHA from being solvable.
 
 fixture: modelled
 The invisible-hCaptcha-after-Next shape (`testing-harness/browser/fixtures/icims-account.html?fixture=invisible`) is modelled from the 2026-11-30 Lutron capture, not captured markup.

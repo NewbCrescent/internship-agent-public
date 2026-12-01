@@ -25,8 +25,7 @@ import { applicationUrlFor } from "./browser-orchestrator";
 import { companyStanding } from "./company-policy";
 import { gmailMailSessionFactory } from "./gmail-mailbox";
 import { icimsAccountWait, resolveIcimsAccounts } from "./icims-account-service";
-import { getIcimsAccount } from "./icims-account-store";
-import { pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
+import { lastIcimsWaitHost, pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
 import { readJobEvidence } from "./submit-evidence";
 import { CHALLENGE_NOT_SENT_KINDS, type NeverTakenKind } from "./unsubmitted-evidence";
 
@@ -41,6 +40,7 @@ import { CHALLENGE_NOT_SENT_KINDS, type NeverTakenKind } from "./unsubmitted-evi
  * step (account). Each says why it cannot be solved in the dashboard now,
  * when it cannot.
  * Track 114: an iCIMS account step is solvable while iCIMS accounts are on, the host's saved state allows a run, and no account exists on the host yet.
+ * Track 115: since the agent walks iCIMS's application after the account step, an iCIMS hold is solvable while the host's account step may run, whether or not its account exists, and an on-form iCIMS hold is checked the same way.
  * Workday account steps (read inside the Workday adapter), Workday's security check page (nothing to solve), and SmartRecruiters (never sent automatically) are not.
  */
 export type CaptchaHold = {
@@ -74,11 +74,10 @@ const ICIMS_WAIT_PREFIX = "Automatic browser run waiting: iCIMS ";
 const PAUSE_CHALLENGE = /^The application shows (.+?)\. The agent never solves/;
 
 export const CAPTCHA_OTHER_STEP_BLOCKER = "This CAPTCHA is on a step the dashboard does not hand over yet (for example an email or consent step); finish it in your own browser.";
-export const CAPTCHA_ICIMS_BLOCKER = "The agent does not fill iCIMS applications yet, so solving iCIMS's CAPTCHA here would only create the account; finish it in your own browser.";
+export const CAPTCHA_ICIMS_BLOCKER = "The iCIMS site of this hold is not known, so the agent cannot take its account step; finish it in your own browser.";
 export const CAPTCHA_WORKDAY_BLOCKER = "Workday's CAPTCHAs are not handled in the dashboard yet; finish it in your own browser.";
 export const CAPTCHA_SMARTRECRUITERS_BLOCKER = "SmartRecruiters applications are never sent automatically; apply in your own browser.";
 export const CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER = "iCIMS accounts are off (INTERNSHIP_AGENT_ICIMS_ACCOUNTS), so the agent takes no iCIMS account step; finish it in your own browser.";
-export const CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER = "Your iCIMS account on this site already exists, and the agent does not fill iCIMS applications yet, so solving this CAPTCHA would not move the application on; finish it in your own browser.";
 export const CAPTCHA_WORKDAY_SECURITY_BLOCKER = "Workday showed its security check page, which has no challenge to solve (only a Support ID), so there is nothing to hand you here; apply in your own browser.";
 export const CAPTCHA_MAY_HAVE_SUBMITTED_BLOCKER = "It may have been submitted, so it stays held.";
 export const CAPTCHA_NO_MAILBOX_BLOCKER = "The receipt mailbox is not set up (INTERNSHIP_AGENT_GMAIL_*), so the agent cannot rule out that you already finished it by hand.";
@@ -159,20 +158,13 @@ function listedHold(database: DatabaseSync, dataDir: string, observation: HoldOb
 
 /**
  * Track 114: why a session may not take this iCIMS host's account step, or null when it may: iCIMS accounts must be on,
- * no account may exist on the host yet (solving would only reach the application the agent does not fill), and the
- * host's saved state must allow a run, a CAPTCHA hold aside (the candidate is the one who solves it).
+ * and the host's saved state must allow a run, a CAPTCHA hold aside (the candidate is the one who solves it).
+ * Track 115: an existing account no longer blocks: the session signs in and walks the application.
  */
 function icimsAccountBlocker(database: DatabaseSync, dataDir: string, host: string | null, settings: PipelineSettings, now: Date): string | null {
   if (!settings.icimsAccounts) return CAPTCHA_ICIMS_ACCOUNTS_OFF_BLOCKER;
   if (!host) return CAPTCHA_ICIMS_BLOCKER;
   const resolved = resolveIcimsAccounts(settings.icimsAccounts, dataDir);
-  if ("runtime" in resolved) {
-    try {
-      if (getIcimsAccount(resolved.runtime.file, host)?.account === "created") return CAPTCHA_ICIMS_ACCOUNT_EXISTS_BLOCKER;
-    } catch {
-      // An unreadable file is left to icimsAccountWait's own text.
-    }
-  }
   const standing = standingConsentSettings(process.env);
   const wait = icimsAccountWait(resolved, host, getCandidate(database, LOCAL_CANDIDATE_ID)?.email, now, standing.acceptDataConsent, standing.signAttestations, {
     captchaHoldPasses: true
@@ -193,7 +185,11 @@ function blockerOf(database: DatabaseSync, dataDir: string, hold: Listed, settin
   if (hold.kind !== "account") {
     if (urls.some((url) => parseWorkdayUrl(url))) return CAPTCHA_WORKDAY_BLOCKER;
     const events = listApplicationEvents(database, hold.jobId);
-    if (urls.some((url) => icimsHostOf(url)) || events.some((event) => (event.detail ?? "").startsWith(ICIMS_WAIT_PREFIX))) return CAPTCHA_ICIMS_BLOCKER;
+    const icimsHost = urls.map((url) => icimsHostOf(url)).find((host): host is string => !!host) ?? lastIcimsWaitHost(events);
+    if (icimsHost || events.some((event) => (event.detail ?? "").startsWith(ICIMS_WAIT_PREFIX))) {
+      const blocker = icimsAccountBlocker(database, dataDir, icimsHost, settings, now);
+      if (blocker) return blocker;
+    }
   }
   if (urls.some((url) => hostOf(url) === "smartrecruiters.com" || hostOf(url).endsWith(".smartrecruiters.com"))) return CAPTCHA_SMARTRECRUITERS_BLOCKER;
   const run = hold.run;

@@ -1,6 +1,7 @@
 import type { Page } from "playwright-core";
 
 import { icimsAccountSteps, type IcimsAccountSteps } from "./ats/icims-account";
+import { icimsApplicationSteps, type IcimsApplicationSteps } from "./ats/icims-application";
 import { passJobviteConsent, type JobviteConsentOutcome } from "./ats/jobvite-consent";
 import { oracleApplySteps, type OracleApplySteps } from "./ats/oracle-apply";
 import { createCandidateReads } from "./candidate-reads";
@@ -17,10 +18,13 @@ import { STEP_NEXT_MARK, tagStepNextIn } from "./stepped-form";
  * orchestrator takes with the saved email and the candidate's own mailbox,
  * the bounded navigation toward an unrecognized site's form
  * (site-navigation.ts), and the page's step buttons and its several-page
- * steps (stepped-form.ts).
+ * steps (stepped-form.ts), and (Track 115) iCIMS's application behind the
+ * account step, read in its content frame (ats/icims-application.ts).
  */
 export type ApplicationPage = BrowserPage & {
   icims: IcimsAccountSteps;
+  /** Track 115: iCIMS's application behind the account step (ats/icims-application.ts). */
+  icimsApplication: IcimsApplicationSteps;
   oracle: OracleApplySteps;
   jobviteConsent(choose: (options: string[]) => string | null): Promise<JobviteConsentOutcome>;
   /** Walks toward the application form (reject cookies, guest, Apply, manual, continue; at most four entries). */
@@ -39,9 +43,16 @@ export type ApplicationPage = BrowserPage & {
 
 export function createApplicationPage(page: Page): ApplicationPage {
   const reads = createCandidateReads();
+  const base = createPlaywrightPage(page);
   return {
-    ...createPlaywrightPage(page),
+    ...base,
     icims: icimsAccountSteps(page, reads),
+    // The spread copies closures over the same adapter state, so scoping through `base` scopes this adapter too.
+    icimsApplication: icimsApplicationSteps(
+      page,
+      (selector) => (base.scopeToContentFrame ? base.scopeToContentFrame(selector) : Promise.resolve(false)),
+      (mark) => base.setSubmitMark?.(mark)
+    ),
     oracle: oracleApplySteps(page, reads),
     jobviteConsent: (choose) => passJobviteConsent(page, choose, { reads }),
     useCandidateReads: () => {

@@ -140,6 +140,8 @@ export type IcimsAccountInput = {
   signAttestations?: boolean;
   /** Track 114: a dashboard CAPTCHA session; a CAPTCHA is handed to the candidate instead of holding the host, and the step continues once it is gone. */
   handOff?: (() => Promise<"cleared" | "timed-out" | "cancelled" | "none">) | null;
+  /** Track 115: continue and submit only sign in with the saved account; a create-profile form holds instead of creating one. */
+  signInOnly?: boolean;
 };
 
 /**
@@ -362,6 +364,7 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         return unexpected(outcome.detail);
       }
       case "create": {
+        if (input.signInOnly) return unexpected("iCIMS shows its create-profile form, but a continue or submit only signs in with the saved account");
         // Track 114: in a session the create-profile form is never submitted twice in one run.
         if (input.handOff && createSubmitted) return createNoAnswer();
         const firstName = candidate.legalFirstName?.trim();

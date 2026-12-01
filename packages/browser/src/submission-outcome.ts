@@ -29,7 +29,7 @@ import type { BrowserPage } from "./handshake-executor";
  *
  * Two are iCIMS stops, not submit clicks either:
  * - `icims-account`: the iCIMS account step held the host.
- * - `icims-application`: the agent reached iCIMS's application after the account step and stopped there.
+ * - `icims-application`: the agent reached iCIMS's application after the account step (a capture of its first page, saved before the walk).
  *
  * One is a fill stop, not a submit click either (Track 39):
  * - `covering-dialog`: a modal dialog covered the form while the agent filled it ("a dialog covers the form").

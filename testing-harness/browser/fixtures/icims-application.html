@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Software Engineer Intern | Careers at Fixture Robotics</title>
+<style>
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .iCIMS_Error { color: #a00; }
+</style>
+</head>
+<body>
+  <!--
+    Track 115: a fictional iCIMS application behind the account step, served for careers-fixtureapp*.icims.com
+    paths /candidate, /questions, /eeo, /submit, and /confirmation (any query; inside the career site's content
+    frame the query carries in_iframe=1). It is MODELLED, not captured: no iCIMS application page was ever
+    captured by the agent. Its shape is derived from iCIMS's public candidate guide (community.icims.com: the
+    Candidate Profile page, a resume upload that may fill the profile, screening and EEO questions, "Finish
+    Later", "Submit", and a confirmation page saying the application was submitted) and from open-source
+    autofill reports (github.com/Jamalfox85/application-autofiller PRs 92, 105, 122: the resume input
+    PortalProfileFields.Resume_File and the upload-source buttons "My Computer", "Google Drive", "Dropbox",
+    "OneDrive"; github.com/enricai/barnacle issues 737, 742, 743: forms-packet pages drawn in a nested
+    #icims_formFrame from another host with "Save as Draft" and "Submit"). Every name, host, and value here is
+    fictional. Classes follow iCIMS's (iCIMS_MainWrapper, iCIMS_TableRow, iCIMS_Button, iCIMS_Error).
+
+    Every page has a "Finish Later" input[type=submit] (counted, never navigates) and its own forward control.
+    A required field left empty on Next shows an .iCIMS_Error and aria-invalid="true", and the page stays.
+    Query switches: applied=1 shows iCIMS's already-applied notice above the profile; unknown=1 adds a required
+    question no saved answer covers to /questions; packet=1 draws the EEO page as a nested forms-packet frame.
+    Round 2: profilesubmit=1 draws a "Submit Profile" input[type=submit] (counted, never navigates) before a
+    final "Submit Application" on /submit; buttonsubmit=1 draws the final "Submit" as an input[type=button], so
+    "Finish Later" is the page's only input[type=submit] there.
+    State is kept in localStorage "fixture-icims-application" (values per page, nextClicks, finishLaterClicks,
+    submitClicks, submitProfileClicks, uploadSourceClicks, resumeName) and mirrored on
+    window.fixtureIcimsApplication.
+  -->
+  <div class="iCIMS_MainWrapper">
+    <div id="iCIMS_Header"><h1 class="iCIMS_Header" id="heading">Careers at Fixture Robotics</h1></div>
+    <div id="app"></div>
+    <div class="iCIMS_Logo"><p class="iCIMS_Logo_Text">Software Powered by iCIMS</p></div>
+  </div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var KEY = "fixture-icims-application";
+      function read() { try { return JSON.parse(localStorage.getItem(KEY) || "") || null; } catch (error) { return null; } }
+      var state = read() || { values: {}, nextClicks: 0, finishLaterClicks: 0, submitClicks: 0, submitProfileClicks: 0, uploadSourceClicks: 0, resumeName: "" };
+      state.submitProfileClicks = state.submitProfileClicks || 0;
+      function save() { localStorage.setItem(KEY, JSON.stringify(state)); window.fixtureIcimsApplication = state; }
+      save();
+      var app = document.getElementById("app");
+      var heading = document.getElementById("heading");
+      var base = location.pathname.replace(/\/(?:candidate|questions|eeo|submit|confirmation)\/?$/, "");
+      function go(path) { location.href = base + path + location.search; }
+      var page = (location.pathname.match(/\/(candidate|questions|eeo|submit|confirmation)\/?$/) || [])[1] || "candidate";
+
+      function row(inner) { return '<div class="iCIMS_TableRow">' + inner + '</div>'; }
+      function text(id, label, required, value) {
+        return row('<label for="' + id + '">' + label + (required ? ' *' : '') + '</label><input type="text" id="' + id + '" name="' + id + '"' + (required ? ' required aria-required="true"' : '') + (value ? ' value="' + value + '"' : '') + '>');
+      }
+      function select(id, label, options, required) {
+        return row('<label for="' + id + '">' + label + (required ? ' *' : '') + '</label><select id="' + id + '" name="' + id + '"' + (required ? ' required aria-required="true"' : '') + '><option value="">Select</option>' +
+          options.map(function (option) { return '<option>' + option + '</option>'; }).join("") + '</select>');
+      }
+      var finishLater = '<input type="submit" class="iCIMS_Button" name="finishLater" value="Finish Later">';
+      function form(inner, forward) {
+        app.innerHTML = '<form id="appForm" method="post" action="#" novalidate>' + inner + '<div class="iCIMS_TableRow">' + finishLater + ' ' + forward + '</div></form>';
+        document.getElementById("appForm").addEventListener("submit", function (event) {
+          event.preventDefault();
+          var submitter = event.submitter;
+          if (submitter && submitter.name === "finishLater") {
+            state.finishLaterClicks += 1;
+            save();
+            return;
+          }
+          if (submitter && submitter.name === "submitProfile") {
+            state.submitProfileClicks += 1;
+            save();
+            return;
+          }
+          proceed(submitter && submitter.name === "submit");
+        });
+        // buttonsubmit=1: the final control is an input[type=button], which submits no form by itself.
+        var buttonSubmit = document.querySelector('#appForm input[type="button"][name="submit"]');
+        if (buttonSubmit) buttonSubmit.addEventListener("click", function () { proceed(true); });
+        function proceed(isSubmit) {
+          var missing = false;
+          Array.from(document.querySelectorAll("#appForm [required]")).forEach(function (element) {
+            var empty = element.type === "checkbox" ? !element.checked : element.type === "file" ? element.files.length === 0 && !state.resumeName : !element.value;
+            var shown = element.closest(".iCIMS_TableRow");
+            var old = shown && shown.querySelector(".iCIMS_Error");
+            if (old) old.remove();
+            element.removeAttribute("aria-invalid");
+            if (empty) {
+              missing = true;
+              element.setAttribute("aria-invalid", "true");
+              if (shown) shown.insertAdjacentHTML("beforeend", '<span class="iCIMS_Error" role="alert">This field is required.</span>');
+            }
+          });
+          if (isSubmit) state.submitClicks += 1;
+          else state.nextClicks += 1;
+          if (missing) { save(); return; }
+          var values = {};
+          Array.from(document.querySelectorAll("#appForm input, #appForm select")).forEach(function (element) {
+            if (!element.id || element.type === "submit" || element.type === "button" || element.type === "file") return;
+            values[element.id] = element.type === "checkbox" ? String(element.checked) : element.value;
+          });
+          state.values[page] = values;
+          save();
+          var next = { candidate: "/questions", questions: "/eeo", eeo: "/submit", submit: "/confirmation" }[page];
+          go(next);
+        }
+      }
+      var NEXT = '<input type="submit" class="iCIMS_Button" name="next" value="Next">';
+
+      if (page === "candidate") {
+        heading.textContent = "Candidate Profile";
+        var notice = params.get("applied") === "1" ? '<p class="iCIMS_Message">You have already applied for this position.</p>' : '';
+        form(notice +
+          text("PersonProfileFields.FirstName", "First Name", true) +
+          text("PersonProfileFields.LastName", "Last Name", true) +
+          text("PersonProfileFields.Email", "Email", true, "jordan@example.test") +
+          text("PersonProfileFields.PhoneNumber", "Phone", false) +
+          row('<label for="PortalProfileFields.Resume_File">Resume *</label>' +
+            '<input type="file" class="sr-only" id="PortalProfileFields.Resume_File" name="PortalProfileFields.Resume_File" required aria-required="true">' +
+            '<span class="iCIMS_UploadSources">Upload from: ' +
+            ['My Computer', 'Google Drive', 'Dropbox', 'OneDrive'].map(function (source) { return '<button type="button" class="iCIMS_Button uploadSource">' + source + '</button>'; }).join(" ") +
+            '</span>'), NEXT);
+        Array.from(document.querySelectorAll(".uploadSource")).forEach(function (button) {
+          button.addEventListener("click", function () { state.uploadSourceClicks += 1; save(); });
+        });
+        document.getElementById("PortalProfileFields.Resume_File").addEventListener("change", function (event) {
+          var file = event.target.files[0];
+          state.resumeName = file ? file.name : "";
+          save();
+        });
+      } else if (page === "questions") {
+        heading.textContent = "Questions";
+        form(
+          select("q_authorized", "Are you legally authorized to work in the United States?", ["Yes", "No"], true) +
+          select("q_sponsorship", "Will you now or in the future require sponsorship for employment visa status?", ["Yes", "No"], true) +
+          (params.get("unknown") === "1" ? text("q_team", "Which fixture team would you most like to join?", true) : ""), NEXT);
+      } else if (page === "eeo") {
+        heading.textContent = "Voluntary Self-Identification";
+        if (params.get("packet") === "1") {
+          form('<p>Please complete the forms below.</p><iframe id="icims_formFrame" name="icims_formFrame" title="Forms" src="https://forms-fixtureapp.icims.com/forms?module=Forms&action=showForm&in_iframe=1" width="600" height="300"></iframe>', NEXT);
+        } else {
+          form('<p>Providing this information is voluntary.</p>' +
+            select("eeo_gender", "Gender", ["Male", "Female", "Decline To Self Identify"], false) +
+            select("eeo_veteran", "Veteran Status", ["I am not a protected veteran", "I identify as one or more of the classifications of protected veteran", "I don't wish to answer"], false), NEXT);
+        }
+      } else if (page === "submit") {
+        heading.textContent = "Review and Submit";
+        form('<p>Please review your application before you send it.</p>' +
+          row('<input type="checkbox" id="certify" name="certify" required aria-required="true"><label for="certify">I certify that the information in this application is true and complete, and I understand that false statements may result in disqualification.</label>') +
+          text("signature", "Electronic Signature (type your full legal name)", true) +
+          text("signature_date", "Date (MM/DD/YYYY)", true),
+          params.get("profilesubmit") === "1"
+            ? '<input type="submit" class="iCIMS_Button" name="submitProfile" value="Submit Profile"> <input type="submit" class="iCIMS_Button" name="submit" value="Submit Application">'
+            : params.get("buttonsubmit") === "1"
+              ? '<input type="button" class="iCIMS_Button" name="submit" value="Submit">'
+              : '<input type="submit" class="iCIMS_Button" name="submit" value="Submit">');
+      } else {
+        heading.textContent = "Application Submitted";
+        app.innerHTML = '<p>Thank you for applying! Your application has been submitted successfully.</p>';
+      }
+    })();
+  </script>
+</body>
+</html>

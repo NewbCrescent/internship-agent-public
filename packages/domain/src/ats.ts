@@ -84,8 +84,12 @@ export const ATS_KIND_LABELS: Record<Exclude<AtsKind, "unknown">, string> = {
  * language, then accept or decline its policy) before any form, and iCIMS's
  * Apply lands on an email-first account step. Jobvite's consent step is
  * accepted only under INTERNSHIP_AGENT_ACCEPT_DATA_CONSENT and iCIMS accounts
- * are created only under INTERNSHIP_AGENT_ICIMS_ACCOUNTS, but the agent walks
- * neither application, so both stay approval-needed. Rippling's application page
+ * are created only under INTERNSHIP_AGENT_ICIMS_ACCOUNTS; since Track 115 the
+ * agent walks iCIMS's application after its account step (modelled;
+ * packages/browser/src/ats/icims-application.ts) but has never captured an
+ * iCIMS confirmation page, so iCIMS stays approval-needed and outside
+ * ATS_KINDS_WITH_CAPTURED_CONFIRMATION (policy submits there are held as
+ * possible submissions), and Jobvite's application stays approval-needed. Rippling's application page
  * (<posting>/apply, behind an "Apply now" button) shows a progress bar, and
  * its success text was not found in the page's own bundles (only a
  * translation key), so a submitted run could not be told from a stalled one.

@@ -37,7 +37,7 @@ import { companyStanding } from "./company-policy";
 import { ANSWERED_CONTINUE_FAILURE, answeredHeldRuns, continuedAutoSubmitRuns, profileMismatchReason } from "./continued-auto-submit";
 import type { VoiceDrafter } from "./voice-drafting";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
-import { AUTO_SUBMIT_EVENT, autoSubmitBlockers, autoSubmitSettings, combineTargetDecisions, manualOnly, parseWorkdayUrl,
+import { AUTO_SUBMIT_EVENT, autoSubmitBlockers, autoSubmitSettings, combineTargetDecisions, isSteppedRun, manualOnly, parseWorkdayUrl,
   workdaySiteKey, type AutoSubmitSettings, type BrowserRun, type TargetDecision, type TargetTerm } from "@internship-agent/domain";
 import { COMPANY_CAP_PREFIX, companyCapReason, companyCapSetting, DEFAULT_COMPANY_CAP, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, standingConsentSettings } from "@internship-agent/domain";
 import { icimsHostOf, resolveDataDir, SubmissionHeld, SubmissionUnverified } from "@internship-agent/browser";
@@ -197,7 +197,7 @@ const ICIMS_WAIT = /^Automatic browser run waiting: iCIMS ([a-z0-9-]+(?:\.[a-z0-
  * The iCIMS host the job's newest iCIMS wait named (events oldest first), or null: a posting on the employer's own
  * careers site whose Apply leads to iCIMS is held with that host, so a held host opens no browser for it either.
  */
-function lastIcimsWaitHost(events: ReadonlyArray<{ detail: string | null }>): string | null {
+export function lastIcimsWaitHost(events: ReadonlyArray<{ detail: string | null }>): string | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const match = ICIMS_WAIT.exec(events[index]!.detail ?? "");
     if (match) return icimsHostOf(`https://${match[1]}/`);
@@ -593,10 +593,23 @@ export async function advancePipeline(options: {
         continue;
       }
     }
+    // Track 115: an iCIMS run opens a browser only when the agent may sign in with its saved account there, as a start does.
+    const icimsHost = isSteppedRun(run) ? icimsHostOf(run.applicationUrl) : null;
+    if (icimsHost) {
+      if (!icimsAccounts) {
+        report.waiting.push({ jobId: run.jobId, siteKey: `icims:${icimsHost}`, reason: "icims-account", detail: "iCIMS accounts are off, so the agent cannot sign in to continue this iCIMS application." });
+        continue;
+      }
+      const held = icimsAccountWait(icimsAccounts, icimsHost, getCandidate(database, candidateId)?.email, new Date(), acceptDataConsent, standingSettings.signAttestations);
+      if (held) {
+        report.waiting.push({ jobId: run.jobId, siteKey: `icims:${icimsHost}`, reason: "icims-account", detail: held });
+        continue;
+      }
+    }
     try {
       const { run: continued } = await continueBrowserRun(run.id, {
         database, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf, voiceDrafter: null, pauseReviewer: null,
-        workdayAccounts: runtime, companyProfile: companyStanding(database, run.jobId, { term: target })?.profile ?? null
+        workdayAccounts: runtime, companyProfile: companyStanding(database, run.jobId, { term: target })?.profile ?? null, icimsAccounts: icimsRuntime
       });
       report.continued!.push({ jobId: run.jobId, runStatus: continued.status });
     } catch (error) {
@@ -612,6 +625,12 @@ export async function advancePipeline(options: {
       if (workday && error instanceof WorkdaySignInRequired) {
         const accountHeld = error instanceof WorkdayAccountHeld;
         report.waiting.push({ jobId: run.jobId, siteKey: workdaySiteKey(workday), reason: accountHeld ? "workday-account" : "workday-sign-in", ...(accountHeld ? { detail: reason } : {}) });
+        logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTOMATIC_WAIT + reason.slice(0, 500) });
+        continue;
+      }
+      // Track 115: an iCIMS sign-in hold is a wait too; the next pass's gate above waits without a browser while the host is held.
+      if (icimsHost && error instanceof IcimsAccountHeld) {
+        report.waiting.push({ jobId: run.jobId, siteKey: `icims:${icimsHost}`, reason: "icims-account", detail: reason });
         logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTOMATIC_WAIT + reason.slice(0, 500) });
         continue;
       }
@@ -738,7 +757,7 @@ export async function advancePipeline(options: {
       const submitted = await submitBrowserRun(run.id, {
         database, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf, workdayAccounts: runtime,
         companyProfile: standing?.profile ?? null, submitWait: options.submitWait,
-        securityCodeMailbox: options.securityCodeMailbox, securityCodeWait: options.securityCodeWait, policyApproval: true
+        securityCodeMailbox: options.securityCodeMailbox, securityCodeWait: options.securityCodeWait, policyApproval: true, icimsAccounts: icimsRuntime
       });
       report.submitted.push({ jobId: run.jobId, confirmation: submitted.confirmationText ?? "" });
     } catch (error) {

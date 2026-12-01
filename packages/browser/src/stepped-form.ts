@@ -57,6 +57,7 @@ export function readStepProgress(url: string, bodyText: string): StepProgress | 
 /**
  * Whether a page the several-page stop would hold may be walked instead: Next and no submit control, a step count, and
  * not Oracle Cloud HCM Candidate Experience (its own open bug), iCIMS, Handshake, or Workday. Pure.
+ * iCIMS (Track 115) has its own walk (ats/icims-application.ts).
  */
 export function steppedWalkEligible(url: string, bodyText: string, buttons: StepButtons): boolean {
   if (buttons.submit || buttons.next === null) return false;
@@ -150,17 +151,22 @@ export type SteppedWalkResult = {
 const STRONG_CONFIRMATION = /\b(?:thank you for applying|thanks for applying|application (?:has been|was|is) (?:successfully )?(?:submitted|received)|we(?:'|’)ve received your application|we have received your application|successfully submitted|submission received|application submitted)\b/i;
 const PASSWORD = /\bpassword\b/i;
 /** How long after the Next click a new field error counts as the site refusing the step. */
-const INVALID_AFTER_MS = 1_000;
+export const STEP_INVALID_AFTER_MS = 1_000;
 
-function fieldKey(field: BrowserField): string {
+/** Whether the text shows a strong confirmation (STRONG_CONFIRMATION); Track 115 shares it with ats/icims-application.ts. Pure. */
+export function showsStrongConfirmation(text: string): boolean {
+  return STRONG_CONFIRMATION.test(text);
+}
+
+export function steppedFieldKey(field: BrowserField): string {
   return `${field.id}\u0000${field.label}`;
 }
 
-function fieldFingerprint(fields: BrowserField[]): string {
-  return fields.map(fieldKey).sort().join("\n");
+export function fieldFingerprint(fields: BrowserField[]): string {
+  return fields.map(steppedFieldKey).sort().join("\n");
 }
 
-async function currentFingerprint(page: BrowserPage): Promise<string | null> {
+export async function currentFieldFingerprint(page: BrowserPage): Promise<string | null> {
   try {
     return fieldFingerprint(recognizeFields(await page.collectControls()));
   } catch {
@@ -168,7 +174,7 @@ async function currentFingerprint(page: BrowserPage): Promise<string | null> {
   }
 }
 
-async function readInvalid(page: BrowserPage): Promise<InvalidField[]> {
+export async function readInvalidFieldsSafely(page: BrowserPage): Promise<InvalidField[]> {
   if (!page.invalidFields) return [];
   try {
     return await page.invalidFields();
@@ -192,10 +198,10 @@ async function waitForStepMove(
     if (url !== before.url) return { kind: "moved" };
     const body = await page.bodyText().catch(() => null);
     if (body !== null && readStepProgress(url, body)?.index !== before.stepIndex) return { kind: "moved" };
-    const fingerprint = await currentFingerprint(page);
+    const fingerprint = await currentFieldFingerprint(page);
     if (fingerprint !== null && fingerprint !== before.fingerprint) return { kind: "moved" };
-    if (Date.now() - clickedAt >= INVALID_AFTER_MS) {
-      const invalid = (await readInvalid(page)).filter((field) => !before.invalid.has(invalidFieldKey(field)));
+    if (Date.now() - clickedAt >= STEP_INVALID_AFTER_MS) {
+      const invalid = (await readInvalidFieldsSafely(page)).filter((field) => !before.invalid.has(invalidFieldKey(field)));
       if (invalid.length > 0) return { kind: "invalid", invalid };
     }
     if (Date.now() >= deadline) return { kind: "stuck" };
@@ -204,7 +210,7 @@ async function waitForStepMove(
 }
 
 /** Replaces each field the page would not take with its pause (as workday.ts walkWorkdayApplication does). */
-function pauseUnfilled(
+export function pauseUnfilledStepFields(
   form: RecognizedForm,
   decisions: FillDecision[],
   pauses: PauseRecord[],
@@ -267,7 +273,7 @@ export async function walkSteppedForm(
     if (pageForm.fields.some((field) => PASSWORD.test(field.label))) {
       return held(`step ${step} asks for a password (a sign-in or account step), which the agent never types into`);
     }
-    const form: RecognizedForm = { ...pageForm, fields: pageForm.fields.filter((field) => !seen.has(fieldKey(field))) };
+    const form: RecognizedForm = { ...pageForm, fields: pageForm.fields.filter((field) => !seen.has(steppedFieldKey(field))) };
     const plan = await planStep(step, form);
     result.steps.push(step);
     for (const field of form.fields) result.fieldLabels[steppedFieldId(step, field.id)] = field.label;
@@ -280,14 +286,14 @@ export async function walkSteppedForm(
     }
     const open = plan.pauses.filter((pause) => pause.status === "open");
     const { unfilled } = await applyDecisions(page, form, plan.decisions, plan.uploadPathFor, plan.applyOptions);
-    const filled = pauseUnfilled(form, plan.decisions, plan.pauses, unfilled, options.runId);
+    const filled = pauseUnfilledStepFields(form, plan.decisions, plan.pauses, unfilled, options.runId);
     record(step, filled.decisions, filled.pauses);
     result.last = { step, form, decisions: filled.decisions, pauses: filled.pauses, unfilled };
     if (open.length > 0 || unfilled.length > 0) {
       result.outcome = "paused";
       return result;
     }
-    for (const field of form.fields) seen.add(fieldKey(field));
+    for (const field of form.fields) seen.add(steppedFieldKey(field));
     const challenge = page.visibleChallenge ? await page.visibleChallenge().catch(() => null) : null;
     if (challenge) {
       result.outcome = "challenge";
@@ -305,9 +311,9 @@ export async function walkSteppedForm(
     if (!progress || (progress.total !== null && progress.index >= progress.total)) {
       return held(`step ${step} shows "${buttons.next}" but no step count before its last step, so the agent cannot tell it from the final submit`);
     }
-    const invalidBefore = new Set((await readInvalid(page)).map(invalidFieldKey));
+    const invalidBefore = new Set((await readInvalidFieldsSafely(page)).map(invalidFieldKey));
     // The fields as they show after filling (a choice may draw a follow-up question), so only the step's own move counts.
-    const fingerprint = (await currentFingerprint(page)) ?? fieldFingerprint(pageForm.fields);
+    const fingerprint = (await currentFieldFingerprint(page)) ?? fieldFingerprint(pageForm.fields);
     if (!(await page.clickStepNext(buttons.next))) return held(`"${buttons.next}" on step ${step} could not be clicked`);
     lastNext = buttons.next;
     const moved = await waitForStepMove(page, { url, stepIndex: progress.index, fingerprint, invalid: invalidBefore }, settle);

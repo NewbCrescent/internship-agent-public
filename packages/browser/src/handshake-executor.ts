@@ -1,4 +1,4 @@
-import type { Locator, Page } from "playwright-core";
+import type { Frame, Locator, Page } from "playwright-core";
 
 import { promptSearchTerms, type AtsKind, type BrowserField, type FillDecision, type PauseRecord, type RecognizedForm, type StandingConsentSettings } from "@internship-agent/domain";
 
@@ -85,6 +85,12 @@ import {
  * control except `submitAndConfirm`, which the orchestrator gates behind an
  * explicit human approval.
  */
+/**
+ * Track 115 (round 2): a site's own submit pick. `pick` runs in the page on the read root before every submit read and
+ * tags at most one control with `selector`; no tagged control means no submit control (nothing is clicked).
+ */
+export type SubmitMark = { selector: string; pick: (root: Element) => unknown };
+
 export type BrowserPage = {
   url(): string;
   title(): Promise<string>;
@@ -145,6 +151,10 @@ export type BrowserPage = {
   handOffChallenge?(read?: () => Promise<VisibleChallenge | null>): Promise<"cleared" | "timed-out" | "cancelled" | "none">;
   /** Track 114: inside a dashboard session, adapters count a widget whose token control holds a value as gone (candidate-reads.ts). */
   useCandidateReads?(): void;
+  /** Track 115: scopes every later read, fill, and submit to a same-host child frame (iCIMS's content frame, ats/icims-application.ts); body text, alert text, and CAPTCHA token reads then read that frame, and the challenge read the top document then that frame. False (nothing changes) when the selector finds no same-host child frame of the top document. */
+  scopeToContentFrame?(selector: string): Promise<boolean>;
+  /** Track 115 (round 2): points clickSubmit, submitControlShown, and submitControlLabel at the control a site's own reader tags (iCIMS, ats/icims-application.ts) instead of findSubmitIndex's first submit-word pick; set only by that site's walk. */
+  setSubmitMark?(mark: SubmitMark): void;
   /**
    * The visible modal dialogs over the page (announcement-dialog.ts
    * readCoveringDialogsIn), read from the DOM without clicking anything; []
@@ -978,8 +988,26 @@ export async function ensureNameShim(page: Page): Promise<void> {
 export function createPlaywrightPage(page: Page): BrowserPage {
   // Once a Quick apply dialog is open, every read, fill, and submit stays inside it.
   let scope: Locator | null = null;
-  const root = () => scope ?? page.locator("body");
-  const within = () => scope ?? page;
+  // Track 115: once scopeToContentFrame found iCIMS's same-host content frame, every read, fill, and submit stays inside it.
+  let frameScope: Locator | null = null;
+  let contentFrameRef: Frame | null = null;
+  const root = () => scope ?? frameScope ?? page.locator("body");
+  const within = () => scope ?? frameScope ?? page;
+  // Track 115 (round 2): a site's own submit pick (iCIMS), set only by that site's walk; every other site keeps findSubmitIndex.
+  let submitMark: SubmitMark | null = null;
+  const contentFrame = (): Frame | null => (contentFrameRef && !contentFrameRef.isDetached() ? contentFrameRef : null);
+  const ensureScopeShim = async (): Promise<void> => {
+    await ensureNameShim(page);
+    const frame = contentFrame();
+    if (frame) await frame.evaluate(NAME_SHIM).catch(() => undefined);
+  };
+  /** The control the site's own pick tagged, read fresh before each use; null when it tagged none. */
+  const markedSubmit = async (mark: SubmitMark): Promise<Locator | null> => {
+    await ensureScopeShim();
+    await root().evaluate(mark.pick);
+    const target = root().locator(mark.selector).first();
+    return (await target.count()) > 0 ? target : null;
+  };
   // Ashby's network record, once watchAshbyNetwork started it (ats/ashby-network.ts).
   let ashbyNetwork: AshbyNetworkRecorder | null = null;
   // Ashby's read-only submit diagnostics, started with the network record (ats/ashby-diagnostics.ts).
@@ -990,7 +1018,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
   // control, is the redrawn element. Two fields with that label, or an untagged one, find nothing here.
   const redrawnTagged = async (field: BrowserField): Promise<Locator | null> => {
     try {
-      await ensureNameShim(page);
+      await ensureScopeShim();
       const same = recognizeFields(await root().evaluate(collectControlsIn)).filter((candidate) => candidate.label === field.label);
       if (same.length !== 1 || !TAGGED_CONTROL.test(same[0]!.id)) return null;
       const located = within().locator(`[data-ia-control="${cssValue(same[0]!.id)}"]`);
@@ -1027,7 +1055,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     url: () => page.url(),
     title: () => page.title(),
     collectControls: async () => {
-      await ensureNameShim(page);
+      await ensureScopeShim();
       const controls = await root().evaluate(collectControlsIn);
       // React-select lists draw their options only once opened; opening one saves nothing.
       let opened = 0;
@@ -1071,7 +1099,10 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       return controls;
     },
     bodyText: async () => {
-      await ensureNameShim(page);
+      await ensureScopeShim();
+      // Track 115: inside iCIMS's content frame the frame's own text is the application's.
+      const frame = contentFrame();
+      if (frame) return frame.evaluate(() => document.body?.innerText ?? "");
       return page.evaluate(() => document.body?.innerText ?? "");
     },
     fillField: async (field, value) => {
@@ -1192,7 +1223,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         }
       }
       const control = await locateField(field);
-      await ensureNameShim(page);
+      await ensureScopeShim();
       const shape = await control.evaluate((element) => ({
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role"),
@@ -1328,7 +1359,14 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     clickSubmit: async () => {
       // Pick the control in the page, then click it with a real (trusted)
       // mouse click: sites may ignore script-dispatched clicks.
-      await ensureNameShim(page);
+      if (submitMark) {
+        // Track 115 (round 2): only the control the site's own reader tagged as its final submit.
+        const marked = await markedSubmit(submitMark);
+        if (!marked) throw new Error("No submit control was found.");
+        await marked.click();
+        return;
+      }
+      await ensureScopeShim();
       const index = await root().evaluate(findSubmitIndex);
       if (index < 0) throw new Error("No submit control was found.");
       const target = root().locator(SUBMIT_SELECTOR).nth(index);
@@ -1352,12 +1390,12 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     close: () => page.close(),
     readFields: async () => {
-      await ensureNameShim(page);
+      await ensureScopeShim();
       return recognizeFields(await root().evaluate(collectControlsIn));
     },
     invalidFields: async () => {
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await root().evaluate(readInvalidFieldsIn);
       } catch {
         return [];
@@ -1365,7 +1403,8 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     submitControlShown: async () => {
       try {
-        await ensureNameShim(page);
+        if (submitMark) return (await markedSubmit(submitMark)) !== null;
+        await ensureScopeShim();
         return (await root().evaluate(findSubmitIndex)) >= 0;
       } catch {
         return false;
@@ -1373,10 +1412,16 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     submitControlLabel: async () => {
       try {
-        await ensureNameShim(page);
-        const index = await root().evaluate(findSubmitIndex);
-        if (index < 0) return null;
-        const label = await root().locator(SUBMIT_SELECTOR).nth(index).evaluate((element) => {
+        let target: Locator | null;
+        if (submitMark) {
+          target = await markedSubmit(submitMark);
+        } else {
+          await ensureScopeShim();
+          const index = await root().evaluate(findSubmitIndex);
+          target = index < 0 ? null : root().locator(SUBMIT_SELECTOR).nth(index);
+        }
+        if (!target) return null;
+        const label = await target.evaluate((element) => {
           const value = element instanceof HTMLInputElement
             ? (element.value || ((element.type ?? "").toLowerCase() === "submit" ? "Submit" : ""))
             : ((element as HTMLButtonElement).value ?? "");
@@ -1398,11 +1443,26 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       scope = dialog;
       return true;
     },
+    scopeToContentFrame: async (selector) => {
+      const handle = await page.locator(selector).first().elementHandle({ timeout: 5_000 }).catch(() => null);
+      const frame = handle ? await handle.contentFrame().catch(() => null) : null;
+      await handle?.dispose().catch(() => undefined);
+      if (!frame || frame.parentFrame() !== page.mainFrame()) return false;
+      const frameHost = hostOf(frame.url());
+      if (frameHost === null || frameHost !== hostOf(page.url())) return false;
+      contentFrameRef = frame;
+      frameScope = page.frameLocator(selector).first().locator("body");
+      await frame.evaluate(NAME_SHIM).catch(() => undefined);
+      return true;
+    },
+    setSubmitMark: (mark) => {
+      submitMark = mark;
+    },
     attachedDocumentNames: async () => (scope ? attachedNamesFromText(await scope.innerText()) : []),
     applicationDialogOpen: async () => {
       if (scope) return scope.isVisible().catch(() => false);
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await page.evaluate(() => {
           const dialog = document.querySelector('[role="dialog"], dialog[open], .MuiDialog-root, [aria-modal="true"]');
           if (!dialog) return false;
@@ -1419,11 +1479,21 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     visibleChallenge: async () => {
       // The top document, not the dialog scope: challenge frames sit outside forms.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         const found = await page.evaluate(findVisibleChallengeIn);
         if (found) return found;
       } catch {
         // A read during a navigation; the frame tree below may still show the widget.
+      }
+      // Track 115: then iCIMS's content frame, once the page is scoped to it.
+      const frame = contentFrame();
+      if (frame) {
+        try {
+          const found = await frame.evaluate(findVisibleChallengeIn);
+          if (found) return found;
+        } catch {
+          // A read during a navigation of the frame.
+        }
       }
       // Turnstile's frame in a closed shadow root is invisible to the read above.
       return findShadowTurnstileFrame(page).catch(() => null);
@@ -1431,8 +1501,11 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     candidateSurface: () => createCandidateSurface(page),
     captchaTokenPresent: async () => {
       try {
-        await ensureNameShim(page);
-        return await page.evaluate(findCaptchaTokenIn);
+        await ensureScopeShim();
+        if (await page.evaluate(findCaptchaTokenIn)) return true;
+        // Track 115: or iCIMS's content frame, once the page is scoped to it.
+        const frame = contentFrame();
+        return frame ? await frame.evaluate(findCaptchaTokenIn) : false;
       } catch {
         return false;
       }
@@ -1440,7 +1513,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     coveringDialogs: async () => {
       // The top document, like the challenge read: clickBareList's modal check reads it there too.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await page.evaluate(readCoveringDialogsIn);
       } catch {
         return [];
@@ -1449,7 +1522,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     standingDialogs: async () => {
       // The top document, like the covering-dialog read.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await page.evaluate(readStandingDialogsIn);
       } catch {
         return [];
@@ -1457,12 +1530,15 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     clickDialogButton: (tag, name) => clickStandingDialogButton(page, tag, name),
     stopRegion: async (request) => {
-      await ensureNameShim(page);
+      await ensureScopeShim();
       return page.evaluate(readStopRegionIn, request);
     },
     alertText: async () => {
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
+        // Track 115: inside iCIMS's content frame the frame's alerts are the application's.
+        const frame = contentFrame();
+        if (frame) return await frame.evaluate(readAlertTextIn);
         return await page.evaluate(readAlertTextIn);
       } catch {
         return "";
@@ -1471,7 +1547,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     successText: async () => {
       // The top document, not the dialog scope, like the challenge and alert reads.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await page.evaluate(readSuccessTextIn);
       } catch {
         return "";
@@ -1479,7 +1555,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     settleAshbySaves: async (waitMs) => {
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         await page.evaluate(watchAshbySubmitFeedbackIn);
       } catch {
         // A read during a navigation: the wait below still runs.
@@ -1488,7 +1564,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     ashbySubmitState: async () => {
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await page.evaluate(readAshbySubmitStateIn);
       } catch {
         return EMPTY_ASHBY_SUBMIT_STATE;
@@ -1556,7 +1632,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     ashbySubmitDiagnostics: async () => {
       if (!ashbyDiagnostics) return null;
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
       } catch {
         // The reads below fail closed without it.
       }
@@ -1569,7 +1645,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
       // The whole page, not a dialog scope: the main frame plus same-host frames
       // (iCIMS draws the job inside a same-host iframe). One entry, at most.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         await dismissCookieBanner(page);
         // A client-rendered posting draws its Apply entry, or Greenhouse's embed, after the load event (Oracle Candidate Experience: about 2 s); look again every 500 ms.
         const deadline = Date.now() + APPLY_ENTRY_WAIT_MS;
@@ -1604,7 +1680,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
           }
           if (Date.now() >= deadline) return null;
           await page.waitForTimeout(500);
-          await ensureNameShim(page).catch(() => undefined);
+          await ensureScopeShim().catch(() => undefined);
         }
       } catch {
         return null;
@@ -1612,7 +1688,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     },
     securityCodeInputs: async () => {
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         return await root().evaluate(tagSecurityCodeInputsIn);
       } catch {
         return 0;
@@ -1621,7 +1697,7 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     submitSecurityCode: async (code) => {
       // Every failure before the click is a fixed phrase: no caught error (which could echo the code) is passed on.
       try {
-        await ensureNameShim(page);
+        await ensureScopeShim();
         const count = await root().evaluate(tagSecurityCodeInputsIn);
         if (count === 0 || (count > 1 && count !== code.length)) throw new Error("mismatch");
         const box = (index: number) => within().locator(`[data-ia-security-code="${index}"]`).first();
