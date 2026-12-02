@@ -24,13 +24,22 @@ export const browserFieldKindSchema = z.enum([
   "unknown"
 ]);
 
+/** (Track 123) Real forms list every school (3,379 options on one Greenhouse list, 3,302 on a Lever list); recognition trims beyond this. */
+export const BROWSER_FIELD_OPTIONS_MAX = 10_000;
+/** Pause records (stored with the run, shown in the answer inbox) keep at most this many of a field's options. */
+export const PAUSE_OPTIONS_MAX = 500;
+/** A pause record's copy of a field's options: at most PAUSE_OPTIONS_MAX, none when the field has none. */
+export function pauseOptions(options: readonly string[] | undefined): { options: string[] } | Record<string, never> {
+  return options?.length ? { options: options.slice(0, PAUSE_OPTIONS_MAX) } : {};
+}
+
 export const browserFieldSchema = z.object({
   id: z.string().min(1).max(200),
   label: z.string().min(1).max(300),
   kind: browserFieldKindSchema,
   required: z.boolean(),
-  /** Real forms list every country or school; recognition trims beyond this. */
-  options: z.array(z.string().min(1).max(200)).max(500).optional(),
+  /** Real forms list every country or school; recognition trims beyond BROWSER_FIELD_OPTIONS_MAX (Track 123). */
+  options: z.array(z.string().min(1).max(200)).max(BROWSER_FIELD_OPTIONS_MAX).optional(),
   /** A value the site already shows (a Workday default, a saved draft), kept when nothing better is known. */
   currentValue: z.string().min(1).max(300).optional(),
   /** A type-ahead field (Lever's location box, Ashby's "Start typing..." input, an async react-select): the value is typed and a suggestion picked. */
@@ -156,7 +165,7 @@ export const pauseRecordSchema = z.object({
   draft: voiceDraftSchema.nullable().default(null),
   /** The field's kind and offered options when the pause was recorded; absent on older runs. */
   fieldKind: browserFieldKindSchema.optional(),
-  options: z.array(z.string().min(1).max(200)).max(500).optional(),
+  options: z.array(z.string().min(1).max(200)).max(PAUSE_OPTIONS_MAX).optional(),
   /** (Track 111) A question that takes several options (a checkbox group, a multi-select list); absent on older records. */
   multiple: z.boolean().optional(),
   /** (Track 124) A saved fact exists or may exist for suggestedKey, but the deterministic rules decided it does not settle this question as asked (the resolver held it, or the saved value deliberately picks none of the offered options); the board files it as the candidate's question, never as a saved fact left unused. */

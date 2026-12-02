@@ -7,7 +7,7 @@ import type {
 } from "@internship-agent/domain";
 import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace } from "@internship-agent/domain";
-import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption } from "@internship-agent/domain";
+import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { otherDegreeGraduationQuestion, savedFactOptionHold } from "@internship-agent/domain";
@@ -99,6 +99,8 @@ export type EducationInputs = {
   stillStudentAsked?: boolean;
   /** (Track 83, set by planAutofill) The form's Ashby education End Date year list has no option for the graduation year. */
   endYearMissing?: boolean;
+  /** (Track 123, set by planAutofill) Ids of lists whose next field is an "If you selected Other, please specify" text box. */
+  otherWriteIns?: string[];
 };
 
 export type AutofillPlan = {
@@ -215,7 +217,7 @@ export function planAutofill(form: RecognizedForm, planned: PlannerInputs): Auto
       pauses.push(pauseRecord(field, decisions[decisions.length - 1]!, false));
       continue;
     }
-    const followUp = otherFollowUpDecision(field, index > 0 ? form.fields[index - 1] : undefined, decisions);
+    const followUp = otherFollowUpDecision(field, index > 0 ? form.fields[index - 1] : undefined, decisions, inputs.education?.school);
     if (followUp) {
       decisions.push(followUp);
       continue;
@@ -230,8 +232,9 @@ export function planAutofill(form: RecognizedForm, planned: PlannerInputs): Auto
 }
 
 /**
- * (Track 83) The education inputs with what the whole form says: a "Still Student?" box, and an Ashby education End
- * Date year list without the graduation year. Unchanged when the run has no education inputs.
+ * (Track 83) The education inputs with what the whole form says: a "Still Student?" box, an Ashby education End
+ * Date year list without the graduation year, and (Track 123) the lists followed by an "If you selected other, please
+ * specify" box. Unchanged when the run has no education inputs.
  */
 function withEducationFormFlags(form: RecognizedForm, inputs: PlannerInputs): PlannerInputs {
   const education = inputs.education;
@@ -242,8 +245,13 @@ function withEducationFormFlags(form: RecognizedForm, inputs: PlannerInputs): Pl
     const date = ASHBY_EDUCATION_DATE_LABEL.exec(normalizedLabel(field.label));
     return date?.[1] === "end" && date[2] === "year" && (field.options?.length ?? 0) > 0 && !field.options!.some((option) => option.trim() === year);
   });
-  if (!stillStudentAsked && !endYearMissing) return inputs;
-  return { ...inputs, education: { ...education, stillStudentAsked, endYearMissing } };
+  // (Track 123) Lists followed by an "If you selected other, please specify" box: Other plus a write-in.
+  const otherWriteIns = form.fields.flatMap((field, index) => {
+    const next = form.fields[index + 1];
+    return (field.kind === "select" || field.kind === "radio") && next && (next.kind === "text" || next.kind === "textarea") && OTHER_FOLLOW_UP.test(normalizedLabel(next.label)) ? [field.id] : [];
+  });
+  if (!stillStudentAsked && !endYearMissing && otherWriteIns.length === 0) return inputs;
+  return { ...inputs, education: { ...education, stillStudentAsked, endYearMissing, ...(otherWriteIns.length ? { otherWriteIns } : {}) } };
 }
 
 /** (Track 88) True when the label asks a city or ZIP/postal code, as withAddressFormFlag reads it. */
@@ -410,7 +418,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     });
   }
 
-  const education = educationDecision(field, inputs.education, inputs.standing?.today);
+  const education = educationDecision(field, inputs.education, inputs.standing?.today, inputs.availability);
   if (education) return education;
   const gpa = gpaDecision(field, inputs.profile.gpa);
   if (gpa) return gpa;
@@ -930,11 +938,20 @@ function phoneTypeOption(saved: string, options: readonly string[]): string | un
 
 const OTHER_FOLLOW_UP = /^if (?:you )?(?:selected|chose|picked|answered) ["“']?other["”']?,? (?:please )?(?:specify|list|enter|name|tell us)\b/;
 
-/** "If you selected other, please specify" right after a list the plan answered with a listed (non-"Other") option: N/A when required, else left empty. */
-function otherFollowUpDecision(field: BrowserField, previous: BrowserField | undefined, decisions: FillDecision[]): FillDecision | null {
+/**
+ * "If you selected other, please specify" right after a list the plan answered with a listed (non-"Other") option: N/A
+ * when required, else left empty. (Track 123) After a school list the plan answered "Other" from the profile, the
+ * profile's school.
+ */
+function otherFollowUpDecision(field: BrowserField, previous: BrowserField | undefined, decisions: FillDecision[], school: string | undefined): FillDecision | null {
   if (!previous || previous.widget === "autocomplete" || !(field.kind === "text" || field.kind === "textarea") || !OTHER_FOLLOW_UP.test(normalizedLabel(field.label))) return null;
   if (!(previous.options ?? []).some((option) => /^other\b/i.test(option.trim()))) return null;
   const chosen = [...decisions].reverse().find((decision) => decision.fieldId === previous.id);
+  // (Track 123) A school list answered "Other" from the profile: the write-in takes the profile's school.
+  const own = school?.trim();
+  if (chosen?.action === "choose" && chosen.value && /^other\b/i.test(chosen.value.trim()) && chosen.basis?.kind === "profile" && chosen.basis.field === "school" && own) {
+    return fill(field, own, { kind: "profile", field: "school" }, "The school on your profile, written in for the Other option chosen above.");
+  }
   if (chosen?.action !== "choose" || !chosen.value || /^other\b/i.test(chosen.value.trim())) return null;
   if (!field.required) return skip(field, "The list before this question was answered with a listed option, so this follow-up stays empty.");
   return {
@@ -1266,6 +1283,8 @@ export function matchCountryOption(value: string, options: string[]): string | n
 
 // (Track 89) Also "Current school or university:", "What college/university do you attend?", "What is the name of your university?", "Start typing your school's name…".
 const SCHOOL_LABEL = /^(?:school|school name|university|college|school or university|college or university|(?:school|college|university) ?\/ ?(?:school|college|university)|(?:which|what) (?:university|college|school) (?:are you (?:currently )?attending|do you (?:currently )?attend|did you attend)\??|current (?:school|university|college)(?: or (?:university|college))?|(?:what|which) (?:college|university|school) ?\/ ?(?:college|university|school) do you (?:currently )?attend\??|what is the name of your (?:university|college|school)\??|please select your current (?:school|university|college)(?: from the list below)?|(?:which|what) (?:university|college|school) are you currently attending(?: or did you last attend)?\??|start typing your school'?s name(?:…|\.\.\.)?)$/;
+// (Track 123) "Please list the school or university you will be enrolled in during the internship or co-op?" (CFS on Lever, 2026-11-28).
+const SCHOOL_DURING_INTERNSHIP_LABEL = /^(?:please )?(?:list|enter|provide|name)? ?(?:the )?(?:school|college|university|school or university|college or university|(?:school|college|university) ?\/ ?(?:school|college|university)) (?:that )?you(?: will|'ll) (?:be )?(?:enrolled in|enrolled at|attending|attend) during (?:the|your|this) (?:internship|co-?op|internship or co-?op|internship ?\/ ?co-?op)\??$|^(?:which|what) (?:school|college|university) will you be (?:enrolled in|enrolled at|attending) during (?:the|your|this) (?:internship|co-?op|internship or co-?op)\??$/;
 // (Track 89) "… Select "Other" if not listed", "Please select "Other (School Not Listed)" if your school is not listed."
 const OTHER_IF_UNLISTED = /\s*(?:please )?select ["“]?other(?: \([^)]*\))?["”]? if (?:your school is |it is |it's )?not listed\.?$/;
 // (Track 89) Words too common in school names to tell two schools apart.
@@ -1331,18 +1350,29 @@ function monthOption(month: number, options: string[]): string | null {
 }
 
 /**
- * (Track 89) For a list that asks for "Other" when the school is not listed: its one "Other" option, only when the list
- * has fewer than 500 options (a 500-option list may be cut short) and no other option shares a distinctive word with
- * the profile's school (it might be the school under another name). Null otherwise.
+ * (Track 89) For a list that asks for "Other" when the school is not listed (or, Track 123, is followed by an "If you
+ * selected other, please specify" box): its one "Other" option, only when the list has fewer than 500 options and no
+ * other option shares a distinctive word with the profile's school (it might be the school under another name). Null
+ * otherwise.
  */
 function unlistedSchoolOption(school: string, options: readonly string[]): string | null {
-  if (options.length >= 500) return null;
+  // A list of 500 or more options may have been cut short (lists read before Track 123, and every stored pause record,
+  // keep at most 500), so "Other" is never chosen on one.
+  if (options.length >= PAUSE_OPTIONS_MAX) return null;
   const words = (text: string) => new Set((text.toLocaleLowerCase("en-US").match(/[a-z0-9]+/g) ?? []).filter((word) => word.length >= 3 && !SCHOOL_COMMON_WORDS.has(word)));
   const own = words(school);
   const others = options.filter((option) => /^other\b/i.test(option.trim()));
   if (others.length !== 1) return null;
   const shared = options.some((option) => !/^other\b/i.test(option.trim()) && [...words(option)].some((word) => own.has(word)));
   return shared ? null : others[0]!;
+}
+
+/** (Track 123) Whether the run profile's graduation date is after today and after the saved internship window (its end, else its start). */
+function enrolledThroughInternship(education: EducationInputs, today: string | undefined, availability: AvailabilityWindow | undefined): boolean {
+  const graduation = education.graduation?.date;
+  if (!graduation || !today || graduation <= today) return false;
+  const until = availability?.end ?? availability?.start ?? null;
+  return until === null || graduation > until;
 }
 
 /** The one option naming the school with a trailing US state code ("University of Example--Springfield (IL)"); null for none or several. */
@@ -1371,14 +1401,17 @@ function stateSuffixedOption(school: string, options: string[]): string | null {
  * while the graduation date is ahead, and then an End Date whose year list
  * stops before the graduation year stays empty, month and year (Track 83).
  */
-function educationDecision(field: BrowserField, education: EducationInputs | undefined, today?: string): FillDecision | null {
+function educationDecision(field: BrowserField, education: EducationInputs | undefined, today?: string, availability?: AvailabilityWindow): FillDecision | null {
   if (!education) return null;
   const label = normalizedLabel(field.label);
   const options = (field.kind === "select" || field.kind === "radio") ? field.options ?? [] : [];
   // (Track 79) A degree-level question may also be a checkbox group of two or more options.
   const levelOptions = field.kind === "checkbox" && (field.options?.length ?? 0) >= 2 ? field.options! : options;
   const schoolLabel = label.replace(OTHER_IF_UNLISTED, "").replace(/[\s:]+$/, "").trim();
-  if (SCHOOL_LABEL.test(schoolLabel)) {
+  const duringInternship = SCHOOL_DURING_INTERNSHIP_LABEL.test(schoolLabel);
+  if (SCHOOL_LABEL.test(schoolLabel) || duringInternship) {
+    // (Track 123) The school during the internship is the profile's only while the graduation date is after today and after the saved availability window.
+    if (duringInternship && !enrolledThroughInternship(education, today, availability)) return null;
     const school = education.school?.trim();
     if (!school) return null;
     const basis = { kind: "profile" as const, field: "school" };
@@ -1389,8 +1422,16 @@ function educationDecision(field: BrowserField, education: EducationInputs | und
       // Also the one option naming it with a trailing US state code ("University of Example--Springfield (IL)").
       const option = sameNamedOption(school, options) ?? campusOption(school, options) ?? stateSuffixedOption(school, options);
       if (option) return { fieldId: field.id, action: "choose", value: option, basis, reason: "The school on your profile.", pause: null };
-      const other = OTHER_IF_UNLISTED.test(label) ? unlistedSchoolOption(school, options) : null;
-      if (other) return { fieldId: field.id, action: "choose", value: other, basis, reason: "The school on your profile is not on this list, and the question asks for Other then.", pause: null };
+      const asksOther = OTHER_IF_UNLISTED.test(label);
+      // (Track 123) A list followed by an "If you selected other, please specify" box takes Other and the school is written in.
+      const writeIn = education.otherWriteIns?.includes(field.id) ?? false;
+      const other = asksOther || writeIn ? unlistedSchoolOption(school, options) : null;
+      if (other) {
+        const reason = asksOther
+          ? "The school on your profile is not on this list, and the question asks for Other then."
+          : "The school on your profile is not on this list; Other is chosen and the school is written in the next box.";
+        return { fieldId: field.id, action: "choose", value: other, basis, reason, pause: null };
+      }
       return pauseDecision(field, {
         question: `Your profile says "${school}" for "${field.label}", which is not one of its options. Which option should be chosen?`.slice(0, 500),
         key: null,
@@ -1398,7 +1439,7 @@ function educationDecision(field: BrowserField, education: EducationInputs | und
         safeguard: false
       });
     }
-    return TEXT_KINDS.has(field.kind) ? fill(field, school, basis, "The school on your profile.") : null;
+    return TEXT_KINDS.has(field.kind) || (duringInternship && field.kind === "textarea") ? fill(field, school, basis, "The school on your profile.") : null;
   }
   const levelLabel = DEGREE_LEVEL_LABEL.test(label);
   if (DEGREE_LABEL.test(label) || DEGREE_PURSUING_LABEL.test(label) || levelLabel) {
@@ -1866,7 +1907,7 @@ function pauseRecord(field: BrowserField, decision: FillDecision, sensitive: boo
     answer: null,
     draft: null,
     fieldKind: field.kind,
-    ...(field.options?.length ? { options: field.options } : {}),
+    ...pauseOptions(field.options),
     ...(field.multiple ? { multiple: true } : {}),
     ...(decision.pause?.heldByRule ? { heldByRule: true as const } : {})
   };

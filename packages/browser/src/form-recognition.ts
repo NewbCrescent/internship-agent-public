@@ -1,5 +1,5 @@
 import type { BrowserField, BrowserFieldKind, RecognizedForm } from "@internship-agent/domain";
-import { browserFieldSchema, hasMultiSelectWording } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, browserFieldSchema, hasMultiSelectWording } from "@internship-agent/domain";
 
 import { isCaptchaTokenControl } from "./challenge";
 
@@ -64,7 +64,7 @@ const MAX_FIELDS = 120;
 const MAX_LABEL = 300;
 const MAX_ID = 200;
 const MAX_OPTION = 200;
-const MAX_OPTIONS = 500;
+const MAX_OPTIONS = BROWSER_FIELD_OPTIONS_MAX;
 
 /**
  * Invisible characters sites draw into labels: soft hyphen, combining

@@ -14,7 +14,7 @@ import {
   WORKDAY_RECOVERY_PATTERNS,
   type WorkdayPageError
 } from "@internship-agent/browser";
-import { browserSessionSchema, parseWorkdayUrl, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
+import { browserSessionSchema, parseWorkdayUrl, PAUSE_OPTIONS_MAX, pauseRecordSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
 
 const FORM: RecognizedForm = {
   url: "https://fixture.wd1.myworkdayjobs.com/External/job/x/apply",
@@ -196,6 +196,28 @@ describe("Workday career sites", () => {
     const many = workdayErrorPauses("My Information", FORM, Array.from({ length: 14 }, (_, index) => bannerError(`Unknown problem ${index + 1}.`)));
     expect(many).toHaveLength(10);
     expect(many.at(-1)?.fieldId).toBe("workday-error-10");
+  });
+
+  it("caps attributed error pause options at PAUSE_OPTIONS_MAX and satisfies pauseRecordSchema", () => {
+    const longForm: RecognizedForm = {
+      url: FORM.url,
+      title: FORM.title,
+      fields: [
+        {
+          id: "formField-school",
+          label: "School",
+          kind: "select",
+          required: true,
+          options: Array.from({ length: PAUSE_OPTIONS_MAX + 50 }, (_, index) => `School ${index + 1}`)
+        }
+      ]
+    };
+    const [pause, ...rest] = workdayErrorPauses("My Experience", longForm, [
+      fieldError("formField-school", "School", "Select a value.")
+    ]);
+    expect(rest).toEqual([]);
+    expect(pause?.options).toHaveLength(PAUSE_OPTIONS_MAX);
+    expect(() => pauseRecordSchema.parse(pause)).not.toThrow();
   });
 
   it("recognizes Workday's closed-posting text only", () => {

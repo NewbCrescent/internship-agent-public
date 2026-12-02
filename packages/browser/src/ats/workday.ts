@@ -4,6 +4,7 @@ import type { Locator, Page } from "playwright-core";
 
 import {
   isWorkdayRequiredErrorText,
+  pauseOptions,
   WORKDAY_REQUIRED_QUESTION_PREFIX,
   type ApplicationHistory,
   type BrowserField,
@@ -441,7 +442,7 @@ export function workdayErrorPauses(stepName: string, form: RecognizedForm, error
         answer: null,
         draft: null,
         fieldKind: field.kind,
-        ...(field.options?.length ? { options: field.options } : {}),
+        ...pauseOptions(field.options),
         ...(field.multiple ? { multiple: true } : {})
       });
       continue;

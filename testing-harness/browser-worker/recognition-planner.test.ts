@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { promptSearchTerms, type EducationRow, type FillDecision } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type EducationRow, type FillDecision } from "@internship-agent/domain";
 
 import {
   absentDecisionFields,
@@ -520,13 +520,16 @@ describe("real-form robustness", () => {
     const longLabel = "Please describe ".repeat(30);
     const fields = recognizeFields([
       control({ tag: "textarea", id: "q".repeat(250), label: longLabel }),
-      control({ tag: "select", id: "country", label: "Country", options: Array.from({ length: 600 }, (_, index) => `Country ${index} ${"x".repeat(index === 0 ? 250 : 0)}`) })
+      control({ tag: "select", id: "country", label: "Country", options: Array.from({ length: 600 }, (_, index) => `Country ${index} ${"x".repeat(index === 0 ? 250 : 0)}`) }),
+      control({ tag: "select", id: "school", label: "School", options: Array.from({ length: BROWSER_FIELD_OPTIONS_MAX + 100 }, (_, index) => `School ${index}`) })
     ]);
     expect(fields[0]!.label.length).toBe(300);
     expect(fields[0]!.label.endsWith("…")).toBe(true);
     expect(fields[0]!.id.length).toBe(200);
-    expect(fields[1]!.options).toHaveLength(500);
+    // (Track 123) Whole lists are kept up to BROWSER_FIELD_OPTIONS_MAX (real school lists run past 3,000 options).
+    expect(fields[1]!.options).toHaveLength(600);
     expect(fields[1]!.options![0]!.length).toBe(200);
+    expect(fields[2]!.options).toHaveLength(BROWSER_FIELD_OPTIONS_MAX);
   });
 
   it("recognizes number inputs and fills them only with numbers", () => {
@@ -1191,9 +1194,12 @@ describe("known answers on common application questions (synthetic Greenhouse-st
     expect(required.decisions[1]!.basis).toBeNull();
     expect(required.pauses).toEqual([]);
     expect(actions(plan([list, followUp(false)], { education: { school } }))["question_other"]).toEqual(["skip", null]);
-    // A list that paused leaves its follow-up to the candidate.
-    const paused = plan([list, followUp(true)], { education: { school: "Fixture Institute of Technology" } });
+    // A list that paused leaves its follow-up to the candidate (an option shares a distinctive word with the school, Track 123).
+    const paused = plan([list, followUp(true)], { education: { school: "Example Institute of Fixtures" } });
     expect(actions(paused)).toEqual({ question_college: ["pause", null], question_other: ["pause", null] });
+    // (Track 123) A school no option names on a short list with a write-in: Other, and the school written in.
+    const unlisted = plan([list, followUp(true)], { education: { school: "Fixture Institute of Technology" } });
+    expect(actions(unlisted)).toEqual({ question_college: ["choose", "Other"], question_other: ["fill", "Fixture Institute of Technology"] });
     // A type-ahead's pick is settled only when it runs: its follow-up is never N/A.
     const searched = control({ tag: "select", id: "question_college", label: "Which college did you attend?*", required: true, widget: "autocomplete", options: colleges });
     const typed = plan([searched, followUp(true)], { education: { school } });

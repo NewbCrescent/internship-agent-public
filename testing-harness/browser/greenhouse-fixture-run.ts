@@ -78,7 +78,9 @@
  * "University of Example, Springfield" picks it by the same words; a school no
  * catalog entry matches leaves only School unfilled (its menu is closed and
  * its box emptied, so Degree, Discipline, and the dates below it still fill),
- * and no list menu is left open. A Greenhouse question description is
+ * and no list menu is left open. (Track 123, ?schools=1, modelled) A 3,001-option
+ * react-select and a 3,002-option native school list are read whole and pick the
+ * profile school past the first 500 options. A Greenhouse question description is
  * appended to a short heading label ("HISTORY WITH FIXTURE ROBOTICS: Have you
  * previously applied …?") but not to a label whose description asks nothing.
  * Ashby's form drawn again after the Resume upload (fixture ?rerender=1,
@@ -505,6 +507,37 @@ async function main(): Promise<void> {
       check(await cascadeTab.locator('[class*="select__menu"]').filter({ visible: true }).count() === 0, "no-match school: a list menu was left open");
       check(await cascadeTab.inputValue('[id="school--0"]') === "", `no-match school: the School box kept "${await cascadeTab.inputValue('[id="school--0"]')}"`);
       await cascadeTab.close();
+    }
+
+    // (Track 123, ?schools=1, modelled) Whole school lists: the profile school past the first 500 options is chosen.
+    {
+      const schoolsTab = await open(`${GREENHOUSE}?schools=1`);
+      const schoolsPage = createPlaywrightPage(schoolsTab);
+      const schoolsForm = await recognizeCurrentForm(schoolsPage);
+      const SCHOOL_IDS = new Set(["question_9101", "question_9102"]);
+      const schoolLists = { ...schoolsForm, fields: schoolsForm.fields.filter((field) => SCHOOL_IDS.has(field.id)) };
+      const reactList = schoolLists.fields.find((field) => field.id === "question_9101");
+      const nativeList = schoolLists.fields.find((field) => field.id === "question_9102");
+      check(reactList?.kind === "select" && reactList.widget === undefined && reactList.options?.length === 3_001,
+        `long react-select school list: ${JSON.stringify(reactList && { kind: reactList.kind, widget: reactList.widget, options: reactList.options?.length })}`);
+      check(nativeList?.kind === "select" && nativeList.options?.length === 3_002,
+        `long native school list: ${JSON.stringify(nativeList && { kind: nativeList.kind, options: nativeList.options?.length })}`);
+      const schoolsPlan = planAutofill(schoolLists, {
+        profile: {}, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID,
+        education: { school: "University of Example, Springfield" }
+      });
+      const chosen = (id: string) => schoolsPlan.decisions.find((decision) => decision.fieldId === id);
+      check(chosen("question_9101")?.action === "choose" && chosen("question_9101")?.value === "University of Example-Springfield", `long react-select school decision: ${JSON.stringify(chosen("question_9101"))}`);
+      check(chosen("question_9102")?.action === "choose" && chosen("question_9102")?.value === "University of Example - Springfield", `long native school decision: ${JSON.stringify(chosen("question_9102"))}`);
+      check(schoolsPlan.pauses.length === 0, `long school lists paused: ${JSON.stringify(schoolsPlan.pauses.map((pause) => pause.label))}`);
+      const schoolsApplied = await applyDecisions(schoolsPage, schoolLists, schoolsPlan.decisions);
+      check(schoolsApplied.unfilled.length === 0, `long school lists unfilled: ${JSON.stringify(schoolsApplied.unfilled)}`);
+      const schoolsState = await state(schoolsTab);
+      check(schoolsState.selects.question_9101 === "University of Example-Springfield", `long react-select school picked: ${schoolsState.selects.question_9101}`);
+      const nativePicked = await schoolsTab.locator("#question_9102").evaluate((element) => (element as HTMLSelectElement).selectedOptions[0]?.label ?? "");
+      check(nativePicked === "University of Example - Springfield", `long native school picked: ${nativePicked}`);
+      check(await schoolsTab.locator('[class*="select__menu"]').filter({ visible: true }).count() === 0, "long school lists: a list menu was left open");
+      await schoolsTab.close();
     }
 
     // Challenges: the invisible badge and hidden token are not one; visible widgets are.

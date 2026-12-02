@@ -60,6 +60,11 @@
     character) accepts the fictional code K7QPZXMW and shows "Thank you for applying.", any other
     code shows an alert.
     The job description line already says "Thank you for your interest", as real descriptions do.
+    ?schools=1 (Track 123, modelled on the sizes and spellings of two Greenhouse lists and one Lever
+    list read 2026-12-01; names fictional): before the education block, a required "School Name"
+    react-select of 3,001 options ("University of Example-Springfield" at index 2,000, "Other" last)
+    and a required native school select of 3,000 names plus "Other - School Not Listed" after an
+    empty first option ("University of Example - Springfield" at index 2,500).
   -->
   <main id="app">
     <h1>Robotics Software Intern</h1>
@@ -194,6 +199,20 @@
     const params = new URLSearchParams(location.search);
     const state = { uploads: { resume: null, cover_letter: null }, checked: [], selects: {}, submitted: false, formSubmits: 0, securitySubmits: 0, codeAccepted: false };
     window.fixture = state;
+
+    // (Track 123, modelled) ?schools=1: two whole school lists longer than 500 options, before the education block.
+    if (params.get("schools") === "1") {
+      const names = (count) => Array.from({ length: count }, (_, index) => `Sample School ${String(index + 1).padStart(4, "0")}`);
+      const withAt = (list, index, option) => [...list.slice(0, index), option, ...list.slice(index)];
+      const education = document.querySelector(".education--container");
+      const reactOptions = [...withAt(names(2999), 2000, "University of Example-Springfield"), "Other"];
+      education.insertAdjacentHTML("beforebegin", `<div class="field-wrapper" data-select="question_9101" data-label="School Name" data-required="true" data-options="${reactOptions.join("|")}"></div>`);
+      const nativeOptions = [...withAt(names(3000), 2500, "University of Example - Springfield"), "Other - School Not Listed"];
+      education.insertAdjacentHTML("beforebegin", `<div class="field-wrapper"><div class="select__container">
+        <label id="question_9102-label" for="question_9102" class="label">Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.<span aria-hidden="true">*</span></label>
+        <select id="question_9102" name="question_9102" required aria-required="true"><option value=""></option>${nativeOptions.map((option) => `<option value="${option}">${option}</option>`).join("")}</select>
+      </div></div>`);
+    }
 
     // React-select lists, as Greenhouse draws them: options exist only while the menu is open.
     for (const host of document.querySelectorAll("[data-select]")) {

@@ -1,4 +1,4 @@
-import { ATS_KIND_LABELS, type BrowserField, type FillDecision, type PauseRecord, type RecognizedForm } from "@internship-agent/domain";
+import { ATS_KIND_LABELS, pauseOptions, type BrowserField, type FillDecision, type PauseRecord, type RecognizedForm } from "@internship-agent/domain";
 
 import type { CoveringDialog } from "./announcement-dialog";
 import type { AshbySubmitDiagnostics } from "./ats/ashby-diagnostics";
@@ -563,7 +563,7 @@ export function invalidFieldPauses(
         answer: null,
         draft: null,
         fieldKind: field.kind,
-        ...(field.options?.length ? { options: field.options } : {}),
+        ...pauseOptions(field.options),
         ...(field.multiple ? { multiple: true } : {})
       };
     } else {

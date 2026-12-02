@@ -1,6 +1,6 @@
 import type { Frame, Locator, Page } from "playwright-core";
 
-import { promptSearchTerms, type AtsKind, type BrowserField, type FillDecision, type PauseRecord, type RecognizedForm, type StandingConsentSettings } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, pauseOptions, promptSearchTerms, type AtsKind, type BrowserField, type FillDecision, type PauseRecord, type RecognizedForm, type StandingConsentSettings } from "@internship-agent/domain";
 
 import { dismissAnnouncementDialog, readCoveringDialogsIn, visibleModalDialogIn, type CoveringDialog } from "./announcement-dialog";
 import { chooseApplyEntry, clickApplyEntry, dismissCookieBanner, embedSourcesOf, greenhouseEmbedTarget, icimsPostingPage, type ApplyEntryCandidate } from "./apply-entry";
@@ -283,7 +283,7 @@ export function unfilledPause(field: BrowserField, reason: string, runId?: strin
       answer: null,
       draft: null,
       fieldKind: field.kind,
-      ...(field.options?.length ? { options: field.options } : {}),
+      ...pauseOptions(field.options),
       ...(field.multiple ? { multiple: true } : {})
     }
   };
@@ -2255,7 +2255,7 @@ async function readComboboxOptions(page: Page, scope: Page | Locator, id: string
     // Greenhouse's School, Degree, and Discipline lists load their first page from its catalog.
     const wait = /^(?:school|degree|discipline)--\d+$/.test(id) ? 5_000 : 1_500;
     await options.first().waitFor({ state: "visible", timeout: wait }).catch(() => undefined);
-    const texts = (await options.allInnerTexts()).map((text) => text.trim()).filter(Boolean).slice(0, 500);
+    const texts = (await options.allInnerTexts()).map((text) => text.trim()).filter(Boolean).slice(0, BROWSER_FIELD_OPTIONS_MAX);
     await page.keyboard.press("Escape").catch(() => undefined);
     return texts;
   } catch {
