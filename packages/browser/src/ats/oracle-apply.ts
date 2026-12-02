@@ -26,8 +26,18 @@ import { ensureNameShim } from "../handshake-executor";
  * read only once its form controls are drawn and steady (`formReady`): Oracle
  * draws its blocks after the page loads, and its "Import your profile" box
  * comes first (2026-11-27 stop captures).
+ *
+ * Track 120: the live quick email step (captured read-only 2026-12-01) sits
+ * at `/job/<id>/easy-apply/email`, with its Next as the email form's own
+ * footer submit. A Next partly under an accept-only cookie notice is clicked
+ * once at a point of it the page shows, never the notice. Oracle's Easy Apply
+ * flow (`/job/<id>/easy-apply` and its block pages
+ * `/easy-apply/section/N/block/M`) is its own screen, and
+ * `/easy-apply/submission-exists` and `.quick-apply-flow-already-applied` are
+ * already-applied (routes and templates from Oracle's public CE bundle
+ * 2607.26).
  */
-export type OracleApplyScreen = "email" | "pin" | "identity" | "already-applied" | "captcha" | "loading" | "form" | "other";
+export type OracleApplyScreen = "email" | "pin" | "identity" | "already-applied" | "captcha" | "loading" | "form" | "easy-apply" | "other";
 
 /** How long to wait for Oracle's answer to Next or Verify: by default 30 s, checked every 250 ms. */
 export type OracleWaitOptions = { timeoutMs?: number; pollMs?: number };
@@ -71,6 +81,16 @@ export function isOracleCandidateExperienceUrl(url: string): boolean {
   let parsed: URL;
   try { parsed = new URL(url); } catch { return false; }
   return parsed.protocol === "https:" && parsed.hostname.toLowerCase().endsWith(".oraclecloud.com") && parsed.pathname.includes("/hcmUI/CandidateExperience/");
+}
+
+/**
+ * Oracle's Easy Apply application pages: `/job/<id>/easy-apply` and its block
+ * pages `/easy-apply/section/N/block/M` (Track 120; routes `quick-apply-flow`
+ * and `quick-apply-flow-fixer` from Oracle's public CE bundle 2607.26). Not
+ * its email, PIN, or submission-exists pages. Pure.
+ */
+export function isOracleEasyApplyFormPath(path: string): boolean {
+  return /\/easy-apply(?:\/section\/\d+(?:\/block\/\d+)?)?\/?$/.test(path);
 }
 
 const MARK = "data-ia-oracle";
@@ -150,7 +170,7 @@ export function readOracleInspectionIn(root: Element): OracleInspection {
 
   const identity = anyShown(".apply-flow-last-name-check, .apply-flow-date-of-birth-check, .apply-flow-email-check, .apply-flow-phone-check");
   const unconfirmedSubmission = anyShown(".apply-flow-unconfirmed-submission");
-  const alreadyApplied = unconfirmedSubmission || anyShown(".apply-flow-already-applied, .apply-flow-confirmed-submission");
+  const alreadyApplied = unconfirmedSubmission || anyShown(".apply-flow-already-applied, .apply-flow-confirmed-submission, .quick-apply-flow-already-applied");
   const loading = anyShown("indeterminate-progress-bar, oj-progress-bar, oj-progress-circle, .apply-flow-pagination__spinner, .spinner, .loading-spinner");
   return {
     emailInputs: emails.length,
@@ -177,10 +197,11 @@ export function oracleApplyScreenOf(url: string, inspection: OracleInspection, c
   try { path = new URL(url).pathname; } catch { /* unreadable */ }
   if (captcha) return "captcha";
   if (inspection.identity) return "identity";
-  if (inspection.alreadyApplied || /\/apply\/submission-exists\/?$/.test(path)) return "already-applied";
+  if (inspection.alreadyApplied || /\/(?:easy-)?apply\/submission-exists\/?$/.test(path)) return "already-applied";
   if (inspection.pinInputs > 0 || inspection.pinLocked) return "pin";
   if (/\/apply\/section\/\d+(?:\/|$)/.test(path)) return "form";
-  if ((/\/apply\/email(?:\/|$)/.test(path) || /(?:^|\.)(?:quick-)?email-verification$/.test(inspection.route)) && inspection.emailInputs >= 1) return "email";
+  if (isOracleEasyApplyFormPath(path)) return "easy-apply";
+  if ((/\/(?:easy-)?apply\/email(?:\/|$)/.test(path) || /(?:^|\.)(?:quick-)?email-verification$/.test(inspection.route)) && inspection.emailInputs >= 1) return "email";
   if (inspection.loading) return "loading";
   return "other";
 }
@@ -268,6 +289,38 @@ function readEmailFormErrorIn(root: Element): string {
 
 const tagged = (page: Page, name: string) => page.locator(`[${MARK}="${name}"]`).first();
 
+/**
+ * Runs in the page: a point of `element` the page shows on top (the element
+ * or something inside it at `elementFromPoint`), relative to its bounding
+ * box's top-left; the centre first, then a 9 x 5 grid inset 3 px from the
+ * box's edges, top row first, left to right. Null when no point shows or the
+ * box is empty (Track 120: Oracle's quick email Next partly under an
+ * accept-only cookie notice). Self-contained.
+ */
+export function visiblePointIn(element: Element): { x: number; y: number } | null {
+  const box = element.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return null;
+  const hits = (x: number, y: number): boolean => {
+    const top = element.ownerDocument.elementFromPoint(box.left + x, box.top + y);
+    return top !== null && (top === element || element.contains(top));
+  };
+  const points: Array<{ x: number; y: number }> = [{ x: box.width / 2, y: box.height / 2 }];
+  for (let row = 0; row <= 4; row += 1) {
+    for (let column = 0; column <= 8; column += 1) {
+      points.push({ x: 3 + ((box.width - 6) * column) / 8, y: 3 + ((box.height - 6) * row) / 4 });
+    }
+  }
+  return points.find((point) => hits(point.x, point.y)) ?? null;
+}
+
+/** Clicks the element once, at a point of it the page shows when one exists (else a plain click); never another element. */
+async function clickVisible(page: Page, locator: ReturnType<typeof tagged>): Promise<void> {
+  await locator.scrollIntoViewIfNeeded({ timeout: 10_000 });
+  await ensureNameShim(page);
+  const point = await locator.evaluate(visiblePointIn);
+  await locator.click({ timeout: 10_000, ...(point ? { position: point } : {}) });
+}
+
 async function step<T>(failure: string, action: () => Promise<T>): Promise<T> {
   try {
     return await action();
@@ -343,7 +396,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
         await page.waitForTimeout(pollMs).catch(() => undefined);
       }
       const clickedAt = new Date();
-      await step("the email step's Next button could not be clicked", () => tagged(page, "next").click({ timeout: 10_000 }));
+      await step("the email step's Next button could not be clicked", () => clickVisible(page, tagged(page, "next")));
       const settled = await settle("email", wait);
       if (settled) return { result: "next", screen: settled.screen, clickedAt, accepted };
       let detail = "";
@@ -378,7 +431,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
         if (typed !== code) return { result: "not-entered" };
         const again = await read(page, reads);
         if (again.screen !== "pin" || (await page.locator(`[${MARK}="verify"]`).count()) === 0) return { result: "not-entered" };
-        await tagged(page, "verify").click({ timeout: 10_000 });
+        await clickVisible(page, tagged(page, "verify"));
       } catch {
         return { result: "not-entered" };
       }

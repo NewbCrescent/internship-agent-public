@@ -39,7 +39,8 @@ describe("the standing whitelist", () => {
   const dataExamples: Array<[string, string]> = [
     ["data-retention", "Fixture Robotics has my consent to retain my data for the purpose of considering me for employment and for up to 3 years thereafter."],
     ["data-processing", "I consent to Fixture Robotics collecting and processing my personal information to evaluate my application."],
-    ["privacy-policy", "I have read and agree to the Privacy Policy"]
+    ["privacy-policy", "I have read and agree to the Privacy Policy"],
+    ["privacy-policy", "I agree with the recruitment privacy terms"]
   ];
   const attestationExamples: Array<[string, string]> = [
     ["accuracy-certification", "I certify that the information in this application is true and complete."],
@@ -73,6 +74,11 @@ describe("the standing whitelist", () => {
   it("keeps a privacy-policy agreement a data consent and a privacy-notice acknowledgment an attestation", () => {
     expect(classifyStandingStatement("I have read and agree to the Privacy Policy").groups).toEqual(["privacy-policy"]);
     expect(classifyStandingStatement("I acknowledge that I have read the Applicant Privacy Notice").groups).toEqual(["acknowledgment"]);
+  });
+
+  it("reads privacy terms as a privacy policy only with a consent verb, and still refuses an opt-in beside it (Track 120)", () => {
+    expect(standingStatementDecision("I agree with the recruitment privacy terms and to receive job alerts", DATA_ONLY).verdict).toBe("marketing");
+    expect(classifyStandingStatement("I acknowledge the privacy terms").groups).toEqual([]);
   });
 
   it("accepts personal data related to the application (relatives veto is not a bare 'related to')", () => {

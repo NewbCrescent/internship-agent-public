@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Robotics Software Intern - Fixture Robotics Careers</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    .app-header { height: 64px; display: flex; align-items: center; gap: 16px; padding: 0 24px; }
+    .app-header__current-page-title { font-size: 16px; margin: 0; }
+    main { width: 680px; margin: 40px auto 0; }
+    .quick-apply-flow-dialog__header { font-size: 28px; margin: 0 0 16px; }
+    .input-row { display: block; margin-bottom: 8px; }
+    .input-row__control { width: 640px; height: 32px; }
+    .input-row--invisible { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
+    .oj-helper-hidden-accessible { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+    .input-row__hidden-control { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .apply-flow-input-checkbox__button { display: inline-block; width: 18px; height: 18px; border: 1px solid #456; cursor: pointer; }
+    .apply-flow-input-checkbox__button--checked { background: #345; }
+    .input-row__label--required-star::after { content: "*"; color: #c00; }
+    .input-row__validation[hidden], #pin-code-error[hidden] { display: none; }
+    .pin-code-input__input { width: 24px; }
+    /* The quick email step's footer and Next, measured read-only at 1280x720 on 2026-12-01: Next box 891,447 89x52. */
+    footer.quick-apply-flow-pagination__buttons { position: fixed; left: 891px; top: 447px; margin: 0; padding: 0; }
+    footer.quick-apply-flow-pagination__buttons .apply-flow-pagination__button { width: 89px; height: 52px; border-radius: 26px; border: 0; background: #e4e4e4; margin: 0; padding: 0; }
+    .quick-apply-flow__next-button::before { content: ">"; }
+    /* The accept-only cookie notice: its outer frame approximated from the 1280x720 screenshot (left 836, top 465, 408x215). */
+    .cookie-consent-modal { position: fixed; left: 836px; top: 465px; width: 408px; height: 215px; z-index: 10; }
+    .cookie-consent__pulse { position: absolute; inset: 0; border: 1px solid #ccc; border-radius: 4px; }
+    .cookie-consent__content { position: absolute; left: 14px; top: 16px; width: 380px; height: 180px; background: #fff; border: 1px solid #000; box-sizing: border-box; padding: 20px; }
+    .cookie-consent__button { display: block; width: 100%; height: 60px; margin-top: 16px; }
+  </style>
+</head>
+<body data-route="__ROUTE__" data-page="__PAGE__">
+  <!--
+    A fictional Oracle Cloud HCM Candidate Experience Easy Apply ("quick apply") flow ("Fixture Robotics",
+    "Robotics Software Intern", served at fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10003).
+    Track 120. The email page (/job/10003/easy-apply/email) is REDUCED FROM A READ-ONLY CAPTURE of 2026-12-01 (a
+    tenant's /job/<id>/easy-apply/email, nothing typed or clicked): the quick-apply-flow shell, the email form with
+    primary-email-1 ("What's your email?"), the off-screen honeypot row, the "communicate by phone" toggle, the
+    legal-disclaimer label (hidden checkbox, clickable span, terms link) and its hidden terms dialog, and the form's own
+    footer submit Next (icon only). The Next and cookie-notice geometry were measured read-only at 1280x720 the same
+    day (Next box 891,447 89x52; the notice's outer frame approximated from the screenshot as left 836, top 465,
+    408x215); the accept-only cookie notice covers Next's centre. The PIN (/easy-apply/pin), Easy Apply
+    (/easy-apply), and already-applied (/easy-apply/submission-exists) pages are DERIVED from Oracle's public CE
+    bundle 2607.26 templates (quick-apply-flow-pin-code-verification, quick-apply-flow, quick-apply-flow-already-
+    applied), not captured; their English strings are assumed. A small script stands in for Knockout.
+    Placeholders the harness replaces: __PAGE__ (email | pin | flow | exists; the other pages' PAGE blocks are
+    removed), __ROUTE__ (the body's data-route), __FLOW__ (new | pin: what the email step's Next leads to), and
+    __CODE__ (the code the PIN page accepts). Every page records its clicks in localStorage "fixture-oracle" (reset
+    on the email page only); the Easy Apply page records any typing in "fixture-oracle-easy" (cleared on the email
+    page).
+  -->
+  <div id="fixture" data-flow="__FLOW__" data-code="__CODE__"></div>
+  <div class="app__viewport">
+    <div class="quick-apply-flow background-quick-apply-flow">
+      <header class="app-header apply-flow-header">
+        <button type="button" role="link" class="app-header-icon-button" aria-label="Back to Job Details" title="Back to Job Details"><span class="app-header__close-icon"></span></button>
+        <h1 class="app-header__current-page-title" aria-label="Robotics Software Intern">Robotics Software Intern</h1>
+      </header>
+      <main id="main" tabindex="-1">
+        <!--PAGE:email-->
+        <section class="quick-apply-flow__content">
+          <form novalidate id="email-form">
+            <h1 class="quick-apply-flow-dialog__header">
+              <span class="oj-helper-hidden-accessible">Authentication screen.</span>
+              <span>Let's get started</span>
+            </h1>
+            <div class="apply-flow-dialog__content quick-email-verification">
+              <div class="apply-flow-dialog__form">
+                <div class="input-row input-row--text">
+                  <label class="input-row__label input-row__label--required" for="primary-email-1">
+                    <span id="labelText-primary-email-1">What's your email?</span>
+                    <span class="input-row__label--required-star" aria-hidden="true"></span>
+                  </label>
+                  <div class="input-row__control-container">
+                    <input class="input-row__control" id="primary-email-1" name="primary-email" type="email" autocomplete="email" aria-required="true">
+                  </div>
+                </div>
+                <div class="input-row input-row--text input-row--invisible">
+                  <label class="input-row__label" for="honey-pot-0" aria-hidden="true"><span id="labelText-honey-pot-0">honeypot</span></label>
+                  <input class="input-row__control" id="honey-pot-0" name="honey-pot" aria-hidden="true" tabindex="-1">
+                </div>
+                <div class="input-row__note">
+                  <span>This is how we'll communicate with you.</span>
+                  <button type="button" class="quick-apply-flow-verify-method__button" aria-pressed="false" id="phone-toggle"><span>Do you want to communicate by phone instead?</span></button>
+                </div>
+                <legal-disclaimer class="quick-apply-flow-verify-method__message-container">
+                  <label class="input-row legal-disclaimer-container" for="legal-disclaimer-checkbox">
+                    <input type="checkbox" class="input-row__hidden-control" id="legal-disclaimer-checkbox" aria-labelledby="legal-disclaimer-checkbox-label" required>
+                    <span class="apply-flow-input-checkbox" id="legal-disclaimer-checkbox-label">
+                      <span class="apply-flow-input-checkbox__button"></span>
+                      <span class="apply-flow-input-checkbox__label apply-flow-input-checkbox__label--required"><span>I agree with the <a id="legal-disclaimer-link" href="#">terms and conditions</a></span>
+                        <span class="apply-flow-input-checkbox__label--required-star" aria-hidden="true"></span>
+                      </span>
+                    </span>
+                  </label>
+                  <div role="dialog" aria-label="Terms and Conditions" style="display:none">
+                    <p>By registering for this site, you acknowledge and consent that any personal information may be processed by Fixture Robotics for the purpose of evaluating your application.</p>
+                    <button type="button">Agree</button>
+                  </div>
+                </legal-disclaimer>
+              </div>
+              <footer class="quick-apply-flow-pagination__buttons">
+                <div class="quick-apply-flow-pagination__buttons-spacer"></div>
+                <button type="submit" class="apply-flow-pagination__button" aria-label="Next" title="Next"><span class="quick-apply-flow__next-button"></span></button>
+              </footer>
+            </div>
+          </form>
+        </section>
+        <!--/PAGE:email-->
+        <!--PAGE:pin-->
+        <div class="quick-apply-flow-pin-code-required-before">
+          <h1 class="quick-apply-flow-dialog__header">Confirm your identity</h1>
+          <div class="quick-apply-flow-pin-code__container">
+            <form class="quick-apply-flow-pin-code-verification" novalidate id="pin-form">
+              <section class="apply-flow-dialog__content">
+                <p class="apply-flow-dialog__text">We sent a verification code to your email.</p>
+                <div class="apply-flow-dialog__form pin-code-form">
+                  <div class="input-row input-row--pin-code">
+                    <div class="pin-code-input">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-1" aria-label="Verification code digit 1">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-2" aria-label="Verification code digit 2">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-3" aria-label="Verification code digit 3">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-4" aria-label="Verification code digit 4">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-5" aria-label="Verification code digit 5">
+                      <input class="input-row__control pin-code-input__input" type="text" inputmode="numeric" autocomplete="off" id="pin-code-6" aria-label="Verification code digit 6">
+                    </div>
+                    <p id="pin-code-error" class="input-row__validation" role="alert" hidden>The code is not valid.</p>
+                  </div>
+                  <button type="button" class="pin-code-form__action-button" id="resend-code">Send new code</button>
+                </div>
+              </section>
+              <div class="apply-flow-dialog__footer">
+                <button type="submit" class="apply-flow-dialog__button apply-flow-dialog__button--primary"><span class="button__label">Verify</span></button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <!--/PAGE:pin-->
+        <!--PAGE:flow-->
+        <form class="quick-apply-flow__content" novalidate method="post" id="easy-form">
+          <div class="apply-flow-page">
+            <div class="quick-apply-flow-summary-wrapper">
+              <h1 class="quick-apply-flow-dialog__header">Contact information</h1>
+              <div class="quick-apply-flow-fixer-container">
+                <quick-apply-flow-section class="quick-apply-flow-section" id="section-1">
+                  <div class="input-row input-row--text">
+                    <label class="input-row__label input-row__label--required" for="firstName-11"><span>First Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                    <input class="input-row__control" id="firstName-11" name="firstName" type="text" aria-required="true">
+                  </div>
+                  <div class="input-row input-row--text">
+                    <label class="input-row__label input-row__label--required" for="lastName-12"><span>Last Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                    <input class="input-row__control" id="lastName-12" name="lastName" type="text" aria-required="true">
+                  </div>
+                  <div class="input-row input-row--text">
+                    <label class="input-row__label input-row__label--required" for="phoneNumber-13"><span>Phone Number</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                    <input class="input-row__control" id="phoneNumber-13" name="phoneNumber" type="tel" aria-required="true">
+                  </div>
+                </quick-apply-flow-section>
+                <quick-apply-flow-pagination>
+                  <button type="button" class="apply-flow-pagination__button" aria-label="Next" title="Next"><span class="quick-apply-flow__next-button"></span></button>
+                </quick-apply-flow-pagination>
+              </div>
+            </div>
+          </div>
+        </form>
+        <!--/PAGE:flow-->
+        <!--PAGE:exists-->
+        <div class="quick-apply-flow-already-applied">
+          <h1 class="quick-apply-flow-dialog__header">You already applied for this job</h1>
+          <section class="apply-flow-dialog__content"><p>You already submitted an application for this job. You can review it on your candidate profile.</p></section>
+        </div>
+        <!--/PAGE:exists-->
+      </main>
+    </div>
+  </div>
+
+  <div class="cookie-consent-modal cookie-consent-site narrow" tabindex="-1">
+    <div class="cookie-consent__pulse"></div>
+    <div class="cookie-consent__pulse"></div>
+    <div class="cookie-consent__pulse"></div>
+    <div class="cookie-consent__content" role="dialog" aria-describedby="cookieConsentMessage" aria-label="Cookie Consent Message">
+      <p class="cookie-consent__message"><span id="cookieConsentMessage">fixture-robotics.example uses cookies to store information on your computer.</span> <a class="cookie-consent__read-more" href="#">Learn more</a></p>
+      <button type="button" class="cookie-consent__button button accept"><span class="cookie-consent__button-label">Accept</span></button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const fixture = document.getElementById("fixture");
+      const page = document.body.dataset.page;
+      const flow = fixture.dataset.flow;
+      const code = fixture.dataset.code;
+      const job = location.pathname.replace(/\/easy-apply(?:\/.*)?$/, "");
+      const KEY = "fixture-oracle";
+      const blank = { email: "", terms: false, nextClicks: 0, verifyClicks: 0, resendClicks: 0, codeRequests: 0, phoneClicks: 0, cookieClicks: 0, honeypot: "" };
+      if (page === "email") {
+        localStorage.setItem(KEY, JSON.stringify(blank));
+        localStorage.removeItem("fixture-oracle-easy");
+      }
+      const load = () => ({ ...blank, ...JSON.parse(localStorage.getItem(KEY) || "{}") });
+      const update = (change) => { const state = load(); change(state); localStorage.setItem(KEY, JSON.stringify(state)); };
+
+      const cookie = document.querySelector(".cookie-consent__button");
+      cookie.addEventListener("click", () => {
+        update((state) => { state.cookieClicks += 1; });
+        document.querySelector(".cookie-consent-modal").remove();
+      });
+
+      if (page === "email") {
+        const model = { email: "" };
+        const emailBox = document.getElementById("primary-email-1");
+        const terms = document.getElementById("legal-disclaimer-checkbox");
+        // Knockout's default value binding reads the box on change.
+        emailBox.addEventListener("change", () => { model.email = emailBox.value; });
+        document.getElementById("phone-toggle").addEventListener("click", () => update((state) => { state.phoneClicks += 1; }));
+        const toggle = document.querySelector(".apply-flow-input-checkbox__button");
+        toggle.addEventListener("click", (event) => {
+          event.preventDefault();
+          terms.checked = !terms.checked;
+          toggle.classList.toggle("apply-flow-input-checkbox__button--checked", terms.checked);
+        });
+        document.getElementById("email-form").addEventListener("submit", (event) => {
+          event.preventDefault();
+          update((state) => { state.nextClicks += 1; });
+          if (!model.email || !terms.checked) return;
+          update((state) => {
+            state.email = model.email;
+            state.terms = terms.checked;
+            state.honeypot = document.getElementById("honey-pot-0").value;
+          });
+          if (flow === "pin") {
+            if (typeof window.fixtureOracleCodeRequested === "function") window.fixtureOracleCodeRequested();
+            update((state) => { state.codeRequests += 1; });
+            location.assign(`${job}/easy-apply/pin`);
+          } else {
+            location.assign(`${job}/easy-apply`);
+          }
+        });
+      } else if (page === "pin") {
+        const pinForm = document.getElementById("pin-form");
+        document.getElementById("resend-code").addEventListener("click", () => update((state) => { state.resendClicks += 1; }));
+        pinForm.addEventListener("submit", (event) => {
+          event.preventDefault();
+          update((state) => { state.verifyClicks += 1; });
+          const typed = Array.from(pinForm.querySelectorAll(".pin-code-input__input")).map((input) => input.value).join("");
+          if (typed === code) {
+            location.assign(`${job}/easy-apply`);
+            return;
+          }
+          pinForm.querySelector(".input-row--pin-code").classList.add("input-row--invalid");
+          document.getElementById("pin-code-error").hidden = false;
+        });
+      } else if (page === "flow") {
+        const EASY = "fixture-oracle-easy";
+        if (localStorage.getItem(EASY) === null) localStorage.setItem(EASY, JSON.stringify({ typed: 0 }));
+        for (const input of Array.from(document.querySelectorAll("#easy-form input"))) {
+          input.addEventListener("input", () => {
+            const record = JSON.parse(localStorage.getItem(EASY) || "{\"typed\":0}");
+            record.typed += 1;
+            localStorage.setItem(EASY, JSON.stringify(record));
+          });
+        }
+      }
+    })();
+  </script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import { getJobPosting, logApplicationEvent } from "@internship-agent/db";
 import {
   hasOracleSteps,
   isOracleCandidateExperienceUrl,
+  isOracleEasyApplyFormPath,
   OracleApplyStepError,
   recognizeCurrentForm,
   siteWallReason,
@@ -30,6 +31,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * (`oracle.formReady`), whether the email step led there or the run opened
  * it (Track 63: Oracle draws its blocks after the page loads).
  * Track 114: in a dashboard CAPTCHA session a CAPTCHA on the email step goes to the candidate and the step continues; Next is never clicked again.
+ * Track 120: Oracle's Easy Apply application (`/job/<id>/easy-apply`) is not filled yet: the step stops with a fixed reason after the email (and any code) step, or before anything is typed when the run opens there.
  */
 export type OracleEmailStepSettings = {
   mailbox: VerificationMailboxFactory | null;
@@ -64,6 +66,8 @@ function pathOf(url: string): string {
  * Takes Oracle's email step when the page shows it (siteWallReason) and has
  * Oracle's steps. Resolves not-shown otherwise (the caller's email-step stop
  * stays), passed with the form behind the step, or stopped with the reason.
+ * Track 120: only on an Oracle Candidate Experience address, so another
+ * site's wall (Paycom's Getting You Started step) keeps its own stop.
  */
 export async function passOracleEmailStep(
   database: DatabaseSync,
@@ -84,7 +88,13 @@ export async function passOracleEmailStep(
     await page.oracle.formReady(input.settings?.stepWait);
     return { kind: "passed", form: await recognizeCurrentForm(page) };
   }
-  if (siteWallReason(page.url(), form.fields) === null || !hasOracleSteps(page) || input.settings === null) return { kind: "not-shown" };
+  // Track 120: Oracle's Easy Apply application (a signed-in session may open it directly) is not filled yet; stop before anything is typed.
+  if (isOracleCandidateExperienceUrl(page.url()) && isOracleEasyApplyFormPath(pathOf(page.url()))) {
+    return { kind: "stopped", reason: `Oracle Cloud HCM at ${hostOf(page.url())} shows its Easy Apply application (at ${pathOf(page.url())}), which the agent does not fill yet, so nothing was entered. Apply in your own browser.` };
+  }
+  // Track 120: only on an Oracle Candidate Experience address; siteWallReason also names Paycom's Getting You Started
+  // step, which the orchestrator stops on with its own reason.
+  if (!isOracleCandidateExperienceUrl(page.url()) || siteWallReason(page.url(), form.fields) === null || !hasOracleSteps(page) || input.settings === null) return { kind: "not-shown" };
   const settings = input.settings ?? oracleEmailStepSettings(process.env);
   const host = hostOf(page.url());
   const stopped = (reason: string): OracleEmailStepOutcome => ({ kind: "stopped", reason });
@@ -171,6 +181,8 @@ export async function passOracleEmailStep(
         return stopped(`Oracle Cloud HCM at ${host} says you already applied to this job; nothing was submitted. Check the application on the site.`);
       case "captcha":
         return stopped(`Oracle Cloud HCM at ${host} showed a CAPTCHA after its email step; the agent never solves CAPTCHAs. Apply in your own browser.`);
+      case "easy-apply":
+        return stopped(`Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at ${pathOf(page.url())}), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`);
       default:
         return stopped(`Oracle Cloud HCM at ${host} showed a step after its email step that the agent does not recognize (at ${pathOf(page.url())}); nothing else was entered. Apply in your own browser.`);
     }

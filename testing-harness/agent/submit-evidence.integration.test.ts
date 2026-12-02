@@ -1385,7 +1385,10 @@ describe("stop evidence (Track 42)", () => {
         `Oracle Cloud HCM at ${host}: its email step did not show the expected email box and Next button, so nothing was typed. Apply in your own browser.`,
         `Oracle Cloud HCM at ${host} did not move past its email step after Next; nothing else was entered. Apply in your own browser.`,
         `Oracle Cloud HCM at ${host} showed a step after its email step that the agent does not recognize (at /x); nothing else was entered. Apply in your own browser.`,
-        `Oracle Cloud HCM at ${host}: the email step's Next button did not become clickable; nothing was submitted. Apply in your own browser.`
+        `Oracle Cloud HCM at ${host}: the email step's Next button did not become clickable; nothing was submitted. Apply in your own browser.`,
+        // Track 120: Easy Apply stops.
+        `Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at /x), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`,
+        `Oracle Cloud HCM at ${host} shows its Easy Apply application (at /x), which the agent does not fill yet, so nothing was entered. Apply in your own browser.`
       ]) {
         expect(failureStop(new Error(message))).toEqual({ kind: "step-transition", reason: message, fieldLabel: null, region: { kind: "page" } });
       }

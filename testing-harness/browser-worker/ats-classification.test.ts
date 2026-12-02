@@ -21,8 +21,10 @@ import {
   greenhouseEmbedTarget,
   hasApplicationFields,
   isCookieBannerCandidate,
+  isOracleEasyApplyFormPath,
   isSensitiveRole,
   multiStepStopReason,
+  oracleApplyScreenOf,
   planAutofill,
   recognizeForm,
   signInChoicesNotice,
@@ -32,6 +34,7 @@ import {
   type ApplyEntryCandidate,
   type ConsentCandidate,
   type NavigationEntryCandidate,
+  type OracleInspection,
   type RawControl
 } from "@internship-agent/browser";
 import { ATS_KINDS_NEEDING_APPROVAL, atsKindOwnsUrl, type BrowserField } from "@internship-agent/domain";
@@ -687,5 +690,34 @@ describe("Paycom's Getting You Started step (Track 77)", () => {
     expect(siteWallReason("https://careers.fixturerobotics.example/jobs/1001/apply", started)).toBeNull();
     expect(siteWallReason(PAYCOM, [...started, field({ id: "resume", label: "Resume", kind: "file" })])).toBeNull();
     expect(siteWallReason(PAYCOM, started.filter((candidate) => candidate.id !== "confirm"))).toBeNull();
+  });
+});
+
+describe("Oracle's Easy Apply screens (Track 120)", () => {
+  const JOB = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10003";
+  const base: OracleInspection = {
+    emailInputs: 0, emailNext: false, emailNextDisabled: false, route: "", termsPresent: false, termsChecked: false, termsStatement: "", emailMethodActive: null,
+    pinInputs: 0, pinInvalid: false, pinLocked: false, identity: false, alreadyApplied: false, unconfirmedSubmission: false, loading: false
+  };
+
+  it("reads the quick email step at /easy-apply/email by its route or its path", () => {
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/email`, { ...base, emailInputs: 1, route: "job-details.quick-email-verification" }, false)).toBe("email");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/email`, { ...base, emailInputs: 1 }, false)).toBe("email");
+  });
+
+  it("names the Easy Apply flow and its block pages, its submission-exists page, and its PIN page", () => {
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply`, base, false)).toBe("easy-apply");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/`, base, false)).toBe("easy-apply");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/section/2/block/1`, base, false)).toBe("easy-apply");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/submission-exists`, base, false)).toBe("already-applied");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/pin`, { ...base, pinInputs: 6 }, false)).toBe("pin");
+    expect(oracleApplyScreenOf(`${JOB}/easy-apply/abc/thank-you-assessment`, base, false)).toBe("other");
+  });
+
+  it("keeps the standard application form a form", () => {
+    expect(oracleApplyScreenOf(`${JOB}/apply/section/1`, base, false)).toBe("form");
+    expect(isOracleEasyApplyFormPath("/x/job/1/apply/section/1")).toBe(false);
+    expect(isOracleEasyApplyFormPath("/x/job/1/easy-apply/email")).toBe(false);
+    expect(isOracleEasyApplyFormPath("/x/job/1/easy-apply")).toBe(true);
   });
 });

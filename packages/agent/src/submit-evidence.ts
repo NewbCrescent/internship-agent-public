@@ -732,8 +732,11 @@ export function workdayStops(walk: WorkdayWalkResult): StopRequest[] {
   return stops;
 }
 
-/** Oracle email-step stops before any code is typed (Track 63): the step's page is captured. Code-entry stops never are. */
-const ORACLE_EMAIL_STEP_STOP = /^Oracle Cloud HCM at \S+(?:: its email step did not show the expected email box| did not move past its email step| showed a step after its email step that the agent does not recognize|: the email step's Next button)/;
+/**
+ * Oracle email-step stops before any code is typed (Track 63): the step's page is captured. Code-entry stops never are.
+ * Track 120: Easy Apply stops (after the email step or on opening the flow) are captured too; the page carries no code, and digit runs are redacted anyway.
+ */
+const ORACLE_EMAIL_STEP_STOP = /^Oracle Cloud HCM at \S+(?:: its email step did not show the expected email box| did not move past its email step| showed a step after its email step that the agent does not recognize|: the email step's Next button| opened its Easy Apply application after the email step| shows its Easy Apply application)/;
 
 /**
  * The stop a thrown error is: `no-form` for "No application form was found

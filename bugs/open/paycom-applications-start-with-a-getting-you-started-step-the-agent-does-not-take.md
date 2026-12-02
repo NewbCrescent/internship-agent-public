@@ -8,3 +8,4 @@ Change so far (Track 77): `siteWallReason` (`packages/browser/src/site-navigatio
 Regression: the Paycom cases in `testing-harness/browser-worker/ats-classification.test.ts` (`pnpm test:browser-worker:fast`).
 Next step: a Paycom adapter needs a capture of the pages after "Continue To Application", which sends the candidate's name and email (a form submit outside Track 77's read-only clearance; the manager decides).
 fixture: captured 2026-11-27 (the stop evidence's text and region; the wall's cases use its four labels)
+Update 2026-12-01 (Track 120): Roto's run of 2026-11-28 stopped with an Oracle email-step reason at paycomonline.net instead of this step's reason (see bugs/resolved/oracles-email-step-ran-on-paycoms-getting-you-started-step.md); the Oracle step is now taken only on Oracle addresses, so this step's own stop shows.

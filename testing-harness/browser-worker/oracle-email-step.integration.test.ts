@@ -131,7 +131,7 @@ const QUESTION: RawControl = { tag: "input", type: "text", id: "robot", label: "
 
 type Script = {
   /** What Next leads to: the form, the PIN, or a stop screen; or the email step's own result. */
-  email?: "form" | "pin" | "identity" | "already-applied" | "captcha-before" | "stuck" | "unexpected";
+  email?: "form" | "pin" | "identity" | "already-applied" | "captcha-before" | "stuck" | "unexpected" | "easy-apply";
   /** The terms statement the email step shows, or none. */
   terms?: string | null;
   /** The PIN accepts any code (`right`) or none (`wrong`). */
@@ -139,19 +139,25 @@ type Script = {
   section?: RawControl[];
   /** The page opens at the section itself (a signed-in session), and its controls show only once formReady was awaited. */
   lateSection?: boolean;
+  /** The page opens at another address with other controls and text (Track 120: Paycom's Getting You Started step). */
+  at?: { url: string; controls: RawControl[]; body: string };
+  /** What `oracle.screen()` reads before the email step (default "email"). */
+  screen?: OracleApplyScreen;
 };
 
 /** An in-memory page at Oracle's email step whose `oracle` steps follow the script and switch to the section form. */
 function oraclePage(script: Script = {}) {
   const filled = new Map<string, string>();
   const state = { url: EMAIL_STEP, controls: EMAIL_CONTROLS, body: "You don't need to have an account\nEmail Address\nNext", submitted: false };
-  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0 };
+  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0, attempts: 0 };
   if (script.lateSection) Object.assign(state, { url: SECTION, controls: [] as RawControl[], body: "Job application form" });
+  if (script.at) Object.assign(state, script.at);
   const toForm = () => Object.assign(state, { url: SECTION, controls: script.section ?? SECTION_CONTROLS, body: "Contact Information\nFirst Name\nSubmit" });
-  let screen: OracleApplyScreen = "email";
+  let screen: OracleApplyScreen = script.screen ?? "email";
   const oracle: OracleApplySteps = {
     screen: async () => screen,
     async submitEmail(email, accept): Promise<OracleEmailResult> {
+      calls.attempts += 1;
       if (script.email === "captcha-before") return { result: "captcha" };
       if (script.email === "unexpected") return { result: "unexpected" };
       const terms = script.terms === undefined ? TERMS : script.terms;
@@ -166,6 +172,8 @@ function oraclePage(script: Script = {}) {
       if (script.email === "stuck") return { result: "stuck", detail: "Enter a valid email address.", accepted };
       const next = script.email ?? "form";
       if (next === "form") toForm();
+      // Track 120: Oracle's Easy Apply flow behind the quick email step.
+      if (next === "easy-apply") Object.assign(state, { url: `${JOB}/easy-apply`, controls: SECTION_CONTROLS, body: "Contact information" });
       screen = next;
       return { result: "next", screen: next, clickedAt, accepted };
     },
@@ -505,6 +513,81 @@ describe("Oracle's email step in continue and submit", () => {
     expect(accepted.state.submitted).toBe(true);
     expect(submitted.status).toBe("submitted");
     expect(jobStatus(database, jobId)).toBe("SUBMITTED");
+    database.close();
+  });
+});
+
+describe("Track 120", () => {
+  const PAYCOM = "https://paycomonline.net/v4/ats/web.php/portal/0123456789abcdef0123456789abcdef/jobs/1000001";
+  // Labels captured 2026-11-28 from a Paycom "Getting You Started" stop capture; the portal address is fictional.
+  const PAYCOM_CONTROLS: RawControl[] = [
+    { tag: "input", type: "text", id: "firstName", label: "Legal First Name", required: true },
+    { tag: "input", type: "text", id: "lastName", label: "Legal Last Name", required: true },
+    { tag: "input", type: "email", id: "email", label: "Email Address", required: true },
+    { tag: "input", type: "email", id: "confirmEmail", label: "Confirm Email", required: true },
+    { tag: "button", label: "Continue To Application" }
+  ];
+  const PAYCOM_BODY = "Getting You Started\nLegal First Name\nLegal Last Name\nEmail Address\nConfirm Email\nContinue To Application";
+
+  it("leaves Paycom's Getting You Started step to its own stop, never Oracle's email step", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, filled, calls } = oraclePage({ email: "unexpected", screen: "other", at: { url: PAYCOM, controls: PAYCOM_CONTROLS, body: PAYCOM_BODY } });
+    const stopped = startBrowserRun(jobId, PAYCOM, {
+      database, dataDir: disposableDataDir(), automatic: true, voiceDrafter: null, renderPdf: async () => ({ pages: 1 }), openPage: async () => page,
+      standingConsent: DATA, oracleEmailStep: settings(fakeMailbox([CODE]).factory)
+    });
+    await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+    const error = await stopped.catch((caught: unknown) => caught as Error);
+    expect(error.message).toBe(
+      "Paycom asks for your name and email at paycomonline.net (\"Getting You Started\") before its application, and the agent has no Paycom adapter yet. Apply in your own browser."
+    );
+    expect(calls.attempts).toBe(0);
+    expect(filled.size).toBe(0);
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    database.close();
+  });
+
+  it("accepts Oracle's recruitment privacy terms box under the standing data-consent setting, and only under it", async () => {
+    const privacyTerms = "I agree with the recruitment privacy terms";
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, calls } = oraclePage({ email: "form", terms: privacyTerms });
+    const { run } = await start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory));
+    expect(run.status).toBe("awaiting-approval");
+    expect(calls.statements).toEqual([privacyTerms]);
+    expect(eventDetails(database, jobId).filter((detail) => detail.startsWith("Accepted"))).toEqual([
+      `Accepted data consent: '${privacyTerms}' (Oracle Cloud HCM email step at ${HOST})`
+    ]);
+    database.close();
+
+    const declinedDatabase = disposableDatabase();
+    const declinedJobId = externalJob(declinedDatabase, "qualified");
+    const declined = oraclePage({ email: "form", terms: privacyTerms });
+    const stopped = start(declinedDatabase, declinedJobId, declined.page, true, settings(fakeMailbox([CODE]).factory), OFF);
+    await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+    await expect(stopped).rejects.toThrow(
+      `Oracle Cloud HCM at ${HOST} asks you to accept "${privacyTerms}" before applying, and your standing data-consent setting does not cover it, so nothing was typed. Apply in your own browser.`
+    );
+    expect(declined.calls.submitEmail).toEqual([]);
+    expect(declined.filled.size).toBe(0);
+    declinedDatabase.close();
+  });
+
+  it("stops at Oracle's Easy Apply application after the email step, saving no run", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, filled, calls } = oraclePage({ email: "easy-apply" });
+    const stopped = start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory));
+    await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+    const error = await stopped.catch((caught: unknown) => caught as Error);
+    expect(error.message).toBe(
+      `Oracle Cloud HCM at ${HOST} opened its Easy Apply application after the email step (at /hcmUI/CandidateExperience/en/sites/CX_1/job/10001/easy-apply), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`
+    );
+    expect(calls.submitEmail).toEqual([EMAIL]);
+    expect(filled.size).toBe(0);
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    expect(eventDetails(database, jobId).filter((detail) => detail === CONSENT_EVENT)).toHaveLength(1);
     database.close();
   });
 });

@@ -139,7 +139,11 @@ const MARKETING = /\bnewsletters?\b|\bmarketing\b|\bpromotional\b|\bjob alerts?\
 
 const DATA_RETENTION = /\b(?:consent|agree|authori[sz]e|permit|allow)\b[^.]{0,160}\b(?:retain|retention|store|storing|stored|keep|keeping|hold|holding)\b[^.]{0,100}\b(?:data|information|details|application|cv|resume)\b|\bretain(?:s|ing)? my (?:personal )?(?:data|information|application)\b|\bhas my consent to retain\b/i;
 const DATA_PROCESSING = /\b(?:consent|agree|authori[sz]e|permit|allow)\b[^.]{0,160}\b(?:process|processing|processed|collect|collection|collecting|use|using|transfer|transferring)\b[^.]{0,100}\b(?:personal )?(?:data|information|details)\b/i;
-const PRIVACY_POLICY = /\b(?:agree|consent|accept)\b[^.]{0,80}\b(?:privacy (?:policy|notice|statement)|data (?:protection|privacy) (?:policy|notice|statement)|candidate privacy|applicant privacy|gdpr)\b|\bi have read and (?:agree|accept|consent)\b[^.]{0,80}\bprivacy\b/i;
+/**
+ * "privacy terms" is a privacy policy (Track 120: an Oracle box "I agree with the recruitment privacy terms" whose dialog
+ * lists the employer's applicant privacy notices, captured 2026-12-01).
+ */
+const PRIVACY_POLICY = /\b(?:agree|consent|accept)\b[^.]{0,80}\b(?:privacy (?:policy|notice|statement|terms)|data (?:protection|privacy) (?:policy|notice|statement)|candidate privacy|applicant privacy|gdpr)\b|\bi have read and (?:agree|accept|consent)\b[^.]{0,80}\bprivacy\b/i;
 /**
  * A site's terms and conditions or terms of use (2026-11-24); employment or offer terms are not site terms,
  * and never a statement that also asks about texts (textMessageTopic decides those).
@@ -152,7 +156,7 @@ const EMPLOYMENT_TERMS = /\bterms (?:and|&) conditions of (?:employment|the (?:o
  */
 const HEADED_AGREEMENT = /^(.+):\s*(?:yes[,.]?\s*)?(?:i\s+)?(?:agree|accept|consent|acknowledge)(?:\s*(?:,|and|&|\/)\s*(?:i\s+)?(?:agree|accept|consent|acknowledge|understand))*(?:\s+(?:this|the)\s+statement)?[.!]?$/i;
 const TERMS_NOUN = /\bterms (?:and|&) conditions\b|\bterms of (?:use|service)\b|\bterms and policies\b/i;
-const PRIVACY_NOUN = /\bprivacy (?:policy|notice|statement)\b|\b(?:candidate|applicant) privacy\b|\bdata (?:privacy|protection)\b|\bgdpr\b/i;
+const PRIVACY_NOUN = /\bprivacy (?:policy|notice|statement|terms)\b|\b(?:candidate|applicant) privacy\b|\bdata (?:privacy|protection)\b|\bgdpr\b/i;
 const PERSONAL_DATA_NOUN = /\bpersonal (?:data|information)\b|\bdata processing\b|\bprocessing of (?:my |your )?(?:personal )?(?:data|information)\b/i;
 
 const CERTIFY = /\b(?:certify|attest|affirm|declare|confirm|represent)\b[^.]{0,120}\b(?:true|accurate|correct|complete|truthful)\b/i;
