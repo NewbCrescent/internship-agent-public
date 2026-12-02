@@ -33,6 +33,7 @@ export type IcimsStepResult = { accepted: string[] } & (
   | { result: "consent-needed"; statement: string }
   | { result: "error"; kind: WorkdayAccountResult | null; message: string }
   | { result: "no-answer" }
+  | { result: "submit-disabled" }
   | { result: "other"; detail: string }
 );
 
@@ -357,6 +358,32 @@ async function click(frame: Frame, ref: string, failure: string): Promise<void> 
   }
 }
 
+async function isControlDisabled(locator: Locator): Promise<boolean> {
+  try {
+    return await locator.evaluate(
+      (element) =>
+        (element as HTMLButtonElement | HTMLInputElement).disabled === true ||
+        element.matches(":disabled") ||
+        element.getAttribute("aria-disabled") === "true",
+      undefined,
+      { timeout: 1_000 }
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function clickSubmit(frame: Frame, ref: string, wait: IcimsWaitOptions | undefined, failure: string): Promise<"clicked" | "disabled"> {
+  const control = byRef(frame, ref);
+  try {
+    await control.click({ timeout: Math.min(wait?.timeoutMs ?? 10_000, 10_000) });
+    return "clicked";
+  } catch {
+    if (await isControlDisabled(control)) return "disabled";
+    throw new IcimsAccountStepError(failure);
+  }
+}
+
 async function errorText(scope: Frame): Promise<string> {
   const texts = await visible(scope, ERRORS).allInnerTexts().catch(() => [] as string[]);
   return [...new Set(texts.map(collapse).filter(Boolean))].join(" ");
@@ -438,7 +465,9 @@ export async function submitIcimsEmail(
     await check(frame, box.ref);
     accepted.push(box.statement);
   }
-  await click(frame, inspection.submits[0]!, "the email step's submit control could not be clicked");
+  if ((await clickSubmit(frame, inspection.submits[0]!, wait, "the email step's submit control could not be clicked")) === "disabled") {
+    return { accepted, result: "submit-disabled" };
+  }
   return settle(page, "sign-in", "email", host, accepted, wait, reads);
 }
 
@@ -509,7 +538,9 @@ export async function signInToIcims(
   const login = inspection.fields.find((field) => field.ref === inspection.email) ?? inspection.fields.find((field) => LOGIN_LABEL.test(field.label));
   if (login && !login.value.trim()) await typeInto(byRef(frame, login.ref), input.email, "the email field could not be filled");
   await typeInto(byRef(frame, inspection.passwords[0]!), input.password, "the password field could not be filled");
-  await click(frame, inspection.submits[0]!, "the sign-in submit control could not be clicked");
+  if ((await clickSubmit(frame, inspection.submits[0]!, wait, "the sign-in submit control could not be clicked")) === "disabled") {
+    return { accepted: [], result: "submit-disabled" };
+  }
   return settle(page, "sign-in", "sign-in", host, [], wait, reads);
 }
 

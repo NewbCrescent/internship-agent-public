@@ -225,6 +225,8 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
 
   // Track 114: the agent's submit whose answer was a CAPTCHA, waiting for the candidate's turn in a dashboard session.
   let pending: { screen: "email" | "create" | "sign-in"; after: "sign-in" | "create" } | null = null;
+  let emailCaptcha = false;
+  let signInCaptcha = false;
   let handoffs = 0;
   const solvedByCandidate = async (): Promise<boolean> => {
     if (!input.handOff || handoffs >= MAX_HANDOFFS) return false;
@@ -241,8 +243,13 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
     pending = { screen, after };
     return "again";
   };
-  const emailError = (outcome: Extract<IcimsStepResult, { result: "error" }>): "again" =>
-    outcome.kind === "captcha" ? captchaAfter("email", "sign-in") : siteError("the email step", outcome);
+  const emailError = (outcome: Extract<IcimsStepResult, { result: "error" }>): "again" => {
+    if (outcome.kind === "captcha") {
+      emailCaptcha = true;
+      return captchaAfter("email", "sign-in");
+    }
+    return siteError("the email step", outcome);
+  };
   const createError = (outcome: Extract<IcimsStepResult, { result: "error" }>): "again" => {
     if (outcome.kind === "exists") {
       return hold("exists", `iCIMS ${host}: iCIMS says an account already exists for this email; the agent never resets passwords. ${yourself}`, { account: "refused" });
@@ -261,7 +268,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       return hold("wrong-password", `iCIMS ${host}: iCIMS refused the saved password; the agent does not try it again. ${yourself}`);
     }
     if (outcome.kind === "locked") return hold("locked", `iCIMS ${host}: iCIMS says the account is locked or disabled; the agent does not try again. ${yourself}`);
-    if (outcome.kind === "captcha") return captchaAfter("sign-in", "sign-in");
+    if (outcome.kind === "captcha") {
+      signInCaptcha = true;
+      return captchaAfter("sign-in", "sign-in");
+    }
     return siteError("the sign-in", outcome);
   };
 
@@ -330,6 +340,8 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
     const screen = await safely(() => page.icims.screen());
     // The challenge went away by itself: the new screen is handled normally.
     if (screen !== "captcha") pending = null;
+    if (screen !== "email" && screen !== "captcha") emailCaptcha = false;
+    if (screen !== "sign-in" && screen !== "captcha") signInCaptcha = false;
     switch (screen) {
       case "captcha": {
         if (!(await solvedByCandidate())) return captcha();
@@ -341,7 +353,11 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           ? page.icims.afterChallenge(from, after, runtime.accountWait)
           : Promise.resolve<IcimsStepResult>({ accepted: [], result: "no-answer" }));
         if (outcome.result === "next") {
-          if (outcome.screen === "captcha") pending = { screen: from, after };
+          if (outcome.screen === "captcha") {
+            if (from === "email") emailCaptcha = true;
+            if (from === "sign-in") signInCaptcha = true;
+            pending = { screen: from, after };
+          }
           if (from === "sign-in") signedIn = true;
           if (from === "create") created = true;
           continue;
@@ -359,7 +375,12 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           continue;
         }
         if (outcome.result === "consent-needed") return consentHold(outcome.statement, from === "create" ? "create-profile step" : "email step");
-        return unexpected(outcome.detail);
+        if (outcome.result === "submit-disabled") {
+          if (from === "create") return createNoAnswer();
+          const sawCaptcha = from === "email" ? emailCaptcha : signInCaptcha;
+          return sawCaptcha ? captcha() : unexpected(`the ${from} submit control is disabled`);
+        }
+        return unexpected(outcome.result === "other" ? outcome.detail : undefined);
       }
       case "application": {
         if (created) {
@@ -378,7 +399,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         const outcome = await safely(() => page.icims.submitEmail(runtime.email, accept, runtime.accountWait));
         logAccepted(outcome.accepted, "email step");
         if (outcome.result === "next") {
-          if (outcome.screen === "captcha" && input.handOff) pending = { screen: "email", after: "sign-in" };
+          if (outcome.screen === "captcha") {
+            emailCaptcha = true;
+            if (input.handOff) pending = { screen: "email", after: "sign-in" };
+          }
           continue;
         }
         if (outcome.result === "consent-needed") return consentHold(outcome.statement, "email step");
@@ -387,6 +411,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           continue;
         }
         if (outcome.result === "no-answer") return unexpected("iCIMS did not answer the email step");
+        if (outcome.result === "submit-disabled") {
+          return emailCaptcha ? captcha() : unexpected("the email step's submit control is disabled");
+        }
+        if (emailCaptcha && outcome.detail === "no single submit control") return captcha();
         return unexpected(outcome.detail);
       }
       case "create": {
@@ -445,7 +473,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         const outcome = await safely(() => page.icims.signIn({ email: entry.email, password }, runtime.accountWait));
         if (outcome.result === "next") {
           signedIn = true;
-          if (outcome.screen === "captcha" && input.handOff) pending = { screen: "sign-in", after: "sign-in" };
+          if (outcome.screen === "captcha") {
+            signInCaptcha = true;
+            if (input.handOff) pending = { screen: "sign-in", after: "sign-in" };
+          }
           continue;
         }
         if (outcome.result === "error") {
@@ -453,6 +484,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           continue;
         }
         if (outcome.result === "no-answer") return unexpected("iCIMS did not answer the sign-in");
+        if (outcome.result === "submit-disabled") {
+          return signInCaptcha ? captcha() : unexpected("the sign-in submit control is disabled");
+        }
+        if (signInCaptcha && outcome.result === "other" && outcome.detail === "no single submit control") return captcha();
         return unexpected(outcome.result === "other" ? outcome.detail : undefined);
       }
       case "verify-email": {

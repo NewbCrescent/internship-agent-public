@@ -40,7 +40,12 @@
  *     hCaptcha-shaped address) whose solve fills its token box but sends
  *     nothing: under the policy's approval the agent clicks Submit exactly
  *     once more after the solve and reads the confirmation (two agent clicks,
- *     two page clicks, one trusted click on the challenge, none untrusted).
+ *     two page clicks, one trusted click on the challenge, none untrusted);
+ * (i) Track 127 (fixture: modelled from the 2026-12-02 Lifeway
+ *     trace/screenshot): an invisible-hCaptcha challenge on iCIMS's email step
+ *     disables Next (`?fixture=invisible-disabled`) and clears without solving;
+ *     when the retried email step sees Next still disabled, ensureIcimsAccount
+ *     holds the host as `captcha` instead of `unexpected`.
  *
  * Usage: pnpm test:browser:captcha-handoff
  */
@@ -55,7 +60,8 @@ import {
   icimsChallengeHandOff,
   submitAndConfirm,
   withChallengeHandoff,
-  type BrowserPage
+  type BrowserPage,
+  type IcimsWaitOptions
 } from "@internship-agent/browser";
 import {
   createHandoffController,
@@ -351,14 +357,25 @@ type IcimsOpened = {
 };
 
 /** Track 114: opens the framed iCIMS account step in invisible-CAPTCHA mode on a fresh host and starts the account step with the candidate handoff. */
-async function openIcims(context: BrowserContext, temp: string, host: string, idleMs: number): Promise<IcimsOpened> {
+async function openIcims(
+  context: BrowserContext,
+  temp: string,
+  host: string,
+  idleMs: number,
+  options: { fixtureMode?: string; accountWait?: IcimsWaitOptions } = {}
+): Promise<IcimsOpened> {
   const database = createDatabase(join(temp, `${host}.sqlite`));
   seedDevelopmentData(database);
   const jobId = (database.prepare("SELECT id FROM jobs LIMIT 1").get() as { id: string }).id;
   const file = join(temp, `${host}-icims-accounts.json`);
-  const runtime: IcimsAccountRuntime = { email: ICIMS_EMAIL, file, mailbox: null, accountWait: { timeoutMs: 15_000, pollMs: 100 } };
+  const runtime: IcimsAccountRuntime = {
+    email: ICIMS_EMAIL,
+    file,
+    mailbox: null,
+    accountWait: options.accountWait ?? { timeoutMs: 15_000, pollMs: 100 }
+  };
   const tab = await context.newPage();
-  const url = `https://${host}/jobs/9001/intern/login?fixture=invisible`;
+  const url = `https://${host}/jobs/9001/intern/login?fixture=${options.fixtureMode ?? "invisible"}`;
   await tab.goto(url);
   const controller = createHandoffController({ idleMs, pollMs: 200 });
   const adapter = withChallengeHandoff(createApplicationPage(tab), controller);
@@ -455,6 +472,42 @@ async function icimsIdleTimeout(context: BrowserContext, temp: string): Promise<
   return notes;
 }
 
+async function icimsDisabledAfterCaptcha(context: BrowserContext, temp: string): Promise<string[]> {
+  const notes: string[] = [];
+  const host = "careers-fixture23.icims.com";
+  const opened = await openIcims(context, temp, host, 60_000, {
+    fixtureMode: "invisible-disabled",
+    accountWait: { timeoutMs: 1_500, pollMs: 100 }
+  });
+  const { adapter, controller } = opened;
+  try {
+    await until(() => controller.phase() === "challenge", "the candidate's turn on iCIMS's CAPTCHA", 30_000);
+    await controller.waitForFrame(0, 10_000);
+    const content = opened.content();
+    if (!content) throw new Error("the content frame is missing");
+    // Simulate hCaptcha's modal closing/expiring with no token while Next remains disabled.
+    await content.evaluate(() => {
+      document.getElementById("fixture-hcaptcha")?.remove();
+    });
+    const finished = await Promise.race([opened.outcome, sleep(45_000).then(() => ({ result: "still waiting", error: null }))]);
+    const expected = `iCIMS ${host}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${host} yourself.`;
+    if (!(finished.error instanceof IcimsAccountHeld) || finished.error.message !== expected) {
+      notes.push(`expected the CAPTCHA hold, got ${finished.result ?? finished.error?.message}`);
+    }
+    const entry = getIcimsAccount(opened.file, host);
+    if (entry?.hold?.kind !== "captcha") notes.push(`the accounts file holds ${JSON.stringify(entry?.hold ?? null)}`);
+    const state = await opened.state();
+    if (state.emailSubmits !== 1) notes.push(`the email step was submitted ${state.emailSubmits} times`);
+    if (state.creates !== 0 && state.creates !== undefined) notes.push(`the create-profile form was submitted ${state.creates} times`);
+    if (controller.phase() !== "running") notes.push(`phase ${controller.phase()} after the hold`);
+  } finally {
+    await opened.outcome;
+    await controller.close().catch(() => undefined);
+    await adapter.close().catch(() => undefined);
+  }
+  return notes;
+}
+
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
   const results: Result[] = [];
@@ -498,7 +551,8 @@ async function main(): Promise<void> {
       ["e-widget-token", widget],
       ["f-icims-account-step", (current) => icimsAccountStep(current, temp)],
       ["g-icims-idle-timeout", (current) => icimsIdleTimeout(current, temp)],
-      ["h-lever-one-resubmit", leverResubmit]
+      ["h-lever-one-resubmit", leverResubmit],
+      ["i-icims-disabled-after-captcha", (current) => icimsDisabledAfterCaptcha(current, temp)]
     ];
     for (const [name, run] of scenarios) {
       try {

@@ -1252,10 +1252,10 @@ describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () 
   const NO_ANSWER_CREATE = `iCIMS ${ICIMS_HOST}: iCIMS did not answer the create-profile submit, so the account may not exist; the agent does not submit it again. Finish the step at ${ICIMS_HOST} yourself.`;
 
   /** Scripted iCIMS steps: each call takes the next scripted answer, and a "next" answer moves the screen. A cleared turn returns the screen to the one the CAPTCHA covered. */
-  function scripted(script: { email: IcimsStepResult[]; create?: IcimsStepResult[]; after?: IcimsStepResult[] }) {
+  function scripted(script: { email: IcimsStepResult[]; create?: IcimsStepResult[]; signIn?: IcimsStepResult[]; after?: IcimsStepResult[] }) {
     let screen: IcimsAccountScreen = "email";
     let covered: IcimsAccountScreen = "email";
-    const calls = { email: 0, create: 0, after: [] as string[] };
+    const calls = { email: 0, create: 0, signIn: 0, after: [] as string[] };
     const move = (from: IcimsAccountScreen, result: IcimsStepResult) => {
       if (result.result !== "next") return result;
       if (result.screen === "captcha") covered = from;
@@ -1266,7 +1266,12 @@ describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () 
       screen: async () => screen,
       submitEmail: async () => { calls.email += 1; return move("email", script.email.shift()!); },
       createProfile: async (_input, _accept, beforeSubmit) => { calls.create += 1; beforeSubmit(); return move("create", script.create!.shift()!); },
-      signIn: async () => ({ accepted: [], result: "other", detail: "the fake has no sign-in" }),
+      signIn: async () => {
+        if (!script.signIn) return { accepted: [], result: "other", detail: "the fake has no sign-in" };
+        calls.signIn += 1;
+        const next = script.signIn.shift()!;
+        return next.result === "next" ? move("sign-in", next) : next;
+      },
       openInNewTab: async () => {},
       goto: async () => {},
       challenge: async () => (screen === "captcha" ? HCAPTCHA : null),
@@ -1314,7 +1319,7 @@ describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () 
     const fake = scripted({ email: [next("create")], create: [next("captcha")], after: [next("application")] });
     const turn = handOffWith(["cleared"], fake.clear);
     expect(await run(values, fake.steps, turn.handOff)).toBe("created");
-    expect(fake.calls).toEqual({ email: 1, create: 1, after: ["create/create"] });
+    expect(fake.calls).toEqual({ email: 1, create: 1, signIn: 0, after: ["create/create"] });
     expect(turn.calls.count).toBe(1);
     expect(getIcimsAccount(values.file, ICIMS_HOST)).toMatchObject({ account: "created", hold: null });
     values.database.close();
@@ -1337,7 +1342,7 @@ describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () 
     const fake = scripted({ email: [next("captcha"), next("create")], create: [next("application")], after: [{ accepted: [], result: "no-answer" }] });
     const turn = handOffWith(["cleared"], fake.clear);
     expect(await run(values, fake.steps, turn.handOff)).toBe("created");
-    expect(fake.calls).toEqual({ email: 2, create: 1, after: ["email/sign-in"] });
+    expect(fake.calls).toEqual({ email: 2, create: 1, signIn: 0, after: ["email/sign-in"] });
     values.database.close();
   });
 
@@ -1367,7 +1372,54 @@ describe("ensureIcimsAccount with a candidate handoff", { timeout: 30_000 }, () 
     const values = setup();
     const fake = scripted({ email: [next("captcha")] });
     await expect(run(values, fake.steps, null)).rejects.toThrow(ICIMS_HOLD_TEXT);
-    expect(fake.calls).toEqual({ email: 1, create: 0, after: [] });
+    expect(fake.calls).toEqual({ email: 1, create: 0, signIn: 0, after: [] });
+    values.database.close();
+  });
+
+  it("holds as captcha (not unexpected) when the email step's submit control stays disabled after a candidate handoff returns no-answer", async () => {
+    const values = setup();
+    const fake = scripted({ email: [next("captcha"), { accepted: [], result: "submit-disabled" }], after: [{ accepted: [], result: "no-answer" }] });
+    const turn = handOffWith(["cleared"], fake.clear);
+    const held = run(values, fake.steps, turn.handOff);
+    await expect(held).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(held).rejects.toThrow(ICIMS_HOLD_TEXT);
+    expect(fake.calls).toEqual({ email: 2, create: 0, signIn: 0, after: ["email/sign-in"] });
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold?.kind).toBe("captcha");
+    values.database.close();
+  });
+
+  it("holds as unexpected when the email step's submit control is disabled before any CAPTCHA", async () => {
+    const values = setup();
+    const fake = scripted({ email: [{ accepted: [], result: "submit-disabled" }] });
+    const held = run(values, fake.steps, null);
+    await expect(held).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold?.kind).toBe("unexpected");
+    values.database.close();
+  });
+
+  it("holds as captcha (not unexpected) when the sign-in step's submit control stays disabled after a sign-in captcha error and a retried sign-in", async () => {
+    const values = setup();
+    const stamp = new Date().toISOString();
+    putIcimsAccount(values.file, { host: ICIMS_HOST, email: "jordan@example.test", password: "Saved-Pass-1234!", account: "created", hold: null, createdAt: stamp, updatedAt: stamp });
+    // The error-captcha sets signInCaptcha without setting signedIn, so the retried signIn() reaches the new submit-disabled line. The scripted fake reports "captcha" only via next(), so no captcha-screen turn occurs here (the handoff is passed but unconsumed); in production the challenge frame is independently visible.
+    const fake = scripted({ email: [next("sign-in")], signIn: [{ accepted: [], result: "error", kind: "captcha", message: "iCIMS shows a robot check" }, { accepted: [], result: "submit-disabled" }], after: [] });
+    const turn = handOffWith(["cleared"], fake.clear);
+    const held = run(values, fake.steps, turn.handOff);
+    await expect(held).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(held).rejects.toThrow(ICIMS_HOLD_TEXT);
+    expect(fake.calls).toEqual({ email: 1, create: 0, signIn: 2, after: [] });
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold?.kind).toBe("captcha");
+    values.database.close();
+  });
+
+  it("holds as unexpected when the sign-in step's submit control is disabled before any CAPTCHA", async () => {
+    const values = setup();
+    const stamp = new Date().toISOString();
+    putIcimsAccount(values.file, { host: ICIMS_HOST, email: "jordan@example.test", password: "Saved-Pass-1234!", account: "created", hold: null, createdAt: stamp, updatedAt: stamp });
+    const fake = scripted({ email: [next("sign-in")], signIn: [{ accepted: [], result: "submit-disabled" }] });
+    const held = run(values, fake.steps, null);
+    await expect(held).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(values.file, ICIMS_HOST)?.hold?.kind).toBe("unexpected");
     values.database.close();
   });
 });

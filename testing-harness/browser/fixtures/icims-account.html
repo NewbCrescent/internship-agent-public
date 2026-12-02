@@ -27,6 +27,8 @@
     invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
     frame posts {fixtureChallenge: "solved"} (the candidate's trusted click), the token box gets a value, the frame is hidden, and the page moves
     on by itself, as hCaptcha's callback does, with no second click.
+    Track 127, fixture: modelled from the 2026-12-02 Lifeway trace/screenshot (hq-lifeway.icims.com):
+    invisible-disabled disables #enterEmailSubmitButton when showing the invisible challenge and keeps it disabled if #fixture-hcaptcha is removed without solving.
     The path
     picks the screen: .../login is the email step, .../candidate the application, .../verify marks
     the pending account verified. Before a create or login completes the page awaits
@@ -145,7 +147,10 @@
           state.email = email;
           save();
           if (!state.gdprChecked) return;
-          if (mode === "invisible" && state.captchaSolved !== true) {
+          if ((mode === "invisible" || mode === "invisible-disabled") && state.captchaSolved !== true) {
+            if (mode === "invisible-disabled") {
+              document.getElementById("enterEmailSubmitButton").disabled = true;
+            }
             showInvisibleChallenge();
             return;
           }
@@ -171,7 +176,7 @@
         document.body.appendChild(frame);
       }
       window.addEventListener("message", function (event) {
-        if (mode !== "invisible" || !event.data || event.data.fixtureChallenge !== "solved" || state.captchaSolved === true) return;
+        if ((mode !== "invisible" && mode !== "invisible-disabled") || !event.data || event.data.fixtureChallenge !== "solved" || state.captchaSolved === true) return;
         var form = document.getElementById("loginForm");
         var frame = document.getElementById("fixture-hcaptcha");
         if (!form || !frame) return;
