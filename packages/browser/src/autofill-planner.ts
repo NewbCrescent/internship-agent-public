@@ -10,6 +10,7 @@ import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type Educat
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
+import { otherDegreeGraduationQuestion, savedFactOptionHold } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
@@ -319,6 +320,13 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   // A question that names high school or asks for every school comes first, so the contact and college rules never answer it; it returns null for every other label, so field-of-study and current-location lists still reach profileListDecision below.
   const school = schoolQuestionDecision(field, inputs.schools, resolution);
   if (school) return school;
+  // (Track 124) A graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date.
+  if (resolution?.status === "RESOLVED" && resolution.key === "graduation_date" &&
+    otherDegreeGraduationQuestion(field.label, inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null)) {
+    return field.required
+      ? pauseDecision(field, { question: `"${field.label}" asks about a degree other than yours, so your saved graduation date is not used for it. How should it be answered?`, key: resolution.key, scope: resolution.scope, safeguard: false, heldByRule: true })
+      : skip(field, "An optional graduation question about another degree stays empty.");
+  }
 
   if (isHearAboutQuestion(field.label)) {
     const saved = resolution?.status === "RESOLVED" && resolution.key === "how_heard" ? resolution : null;
@@ -455,7 +463,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       question: `How should "${field.label}" be answered?`,
       key: resolution?.status === "NEEDS_INPUT" ? resolution.key : null,
       scope: resolution?.status === "NEEDS_INPUT" ? resolution.scope : null,
-      safeguard: false
+      safeguard: false,
+      ...(resolution?.status === "NEEDS_INPUT" && resolution.key ? { heldByRule: true as const } : {})
     });
   }
   if (field.kind === "file") {
@@ -578,7 +587,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       question: `How should "${field.label}" be answered?`,
       key: resolution?.status === "NEEDS_INPUT" ? resolution.key : null,
       scope: resolution?.status === "NEEDS_INPUT" ? resolution.scope : null,
-      safeguard: false
+      safeguard: false,
+      ...(resolution?.status === "NEEDS_INPUT" && resolution.key ? { heldByRule: true as const } : {})
     });
   }
   if (field.kind === "checkbox") {
@@ -611,7 +621,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
         question: `How should "${field.label}" be answered?`,
         key: resolution.key,
         scope: resolution.scope,
-        safeguard: false
+        safeguard: false,
+        ...(resolution.key ? { heldByRule: true as const } : {})
       });
     }
     if (!field.required) {
@@ -668,13 +679,16 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
           return { fieldId: field.id, action: "choose", value: moving, basis: { kind: "fact", key: resolution.key, scope: resolution.scope }, reason: "You are open to on-site work and willing to relocate anywhere in the U.S. (your saved answers).", pause: null };
         }
       }
+      // (Track 124) Why the saved fact deliberately picks none of the options, if a rule says so; the board then files the question as the candidate's.
+      const held = match ? null : savedFactOptionHold({ key: resolution.key, value: resolution.value, question: field.label, options: field.options, window: inputs.availability });
       if (!match && isStandardAnswerKey(resolution.key)) {
         // A legal or background answer is never echoed in the pause.
         return pauseDecision(field, {
           question: `The saved answer is not among the options for "${field.label}". How should it be answered?`,
           key: resolution.key,
           scope: resolution.scope,
-          safeguard: false
+          safeguard: false,
+          ...(held ? { heldByRule: true as const } : {})
         });
       }
       if (!match) {
@@ -682,7 +696,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
           question: `The remembered answer is "${resolution.display}", which is not among the options for "${field.label}". How should it be answered?`,
           key: resolution.key,
           scope: resolution.scope,
-          safeguard: false
+          safeguard: false,
+          ...(held ? { heldByRule: true as const } : {})
         });
       }
       return {
@@ -701,7 +716,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       question: `How should "${field.label}" be answered?`,
       key: resolution.key,
       scope: resolution.scope,
-      safeguard: false
+      safeguard: false,
+      ...(resolution.key ? { heldByRule: true as const } : {})
     });
   }
   if (resolution?.status === "REMEMBERED_ANSWER") {
@@ -797,7 +813,8 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     degreeLevel: inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null,
     question: field.label,
     closest: /\b(?:closest|nearest)\b/.test(normalizedLabel(field.label)),
-    regionCode: profileRegionCode(inputs.profile.addressRegion)
+    regionCode: profileRegionCode(inputs.profile.addressRegion),
+    window: inputs.availability
   }) : null;
   if (picked) return { fieldId: field.id, action: "choose", value: picked.option, basis, reason: picked.reason, pause: null };
   // (Track 87) An "at least one previous internship" Yes/No takes Yes or No from the saved count, never the count itself:
@@ -1080,7 +1097,8 @@ function fill(
         : `"${field.label}" takes a number, and the known answer ("${value.slice(0, 80)}") is not one. How should it be answered?`,
       key: basis?.kind === "fact" ? basis.key : null,
       scope: basis?.kind === "fact" ? basis.scope : null,
-      safeguard: false
+      safeguard: false,
+      ...(basis?.kind === "fact" ? { heldByRule: true as const } : {})
     });
   }
   return { fieldId: field.id, action: "fill", value, basis, reason, pause: null };
@@ -1849,7 +1867,8 @@ function pauseRecord(field: BrowserField, decision: FillDecision, sensitive: boo
     draft: null,
     fieldKind: field.kind,
     ...(field.options?.length ? { options: field.options } : {}),
-    ...(field.multiple ? { multiple: true } : {})
+    ...(field.multiple ? { multiple: true } : {}),
+    ...(decision.pause?.heldByRule ? { heldByRule: true as const } : {})
   };
 }
 

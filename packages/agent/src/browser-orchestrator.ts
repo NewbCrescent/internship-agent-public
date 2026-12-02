@@ -1529,6 +1529,9 @@ function factAliasTarget(key: string, resolution: QuestionResolution): QuestionA
   return null;
 }
 
+/** pauseRecordSchema's label limit (packages/domain/src/browser.ts). */
+const PAUSE_LABEL_LIMIT = 300;
+
 export type RecheckRunResult = {
   runId: string;
   /** Open stops a saved answer or the profile answers now (Q<index + 1>): from a saved fact, a saved question-memory answer, or the profile. */
@@ -1537,6 +1540,8 @@ export type RecheckRunResult = {
   skipped: number;
   /** Open stops it looked at that no saved answer answers; `aiEligible` when the AI review may look at them. */
   left: Array<{ index: number; label: string; aiEligible: boolean }>;
+  /** (Track 124) Open stops whose saved-fact link today's plan changed (suggested key or scope, or the heldByRule flag); written only with apply. */
+  refreshed: Array<{ index: number; label: string }>;
   /** Set when the run could not be read or re-checked; nothing was written for it. */
   error?: string;
 };
@@ -1559,7 +1564,7 @@ export async function recheckRunPauses(
   options: { apply: boolean; candidateId?: string }
 ): Promise<RecheckRunResult> {
   const candidateId = options.candidateId ?? LOCAL_CANDIDATE_ID;
-  const result: RecheckRunResult = { runId, matches: [], skipped: 0, left: [] };
+  const result: RecheckRunResult = { runId, matches: [], skipped: 0, left: [], refreshed: [] };
   const run = getBrowserRun(database, runId);
   if (!run || run.status !== "paused-needs-input") return result;
   const posting = getJobPosting(database, run.jobId);
@@ -1574,6 +1579,9 @@ export async function recheckRunPauses(
   const standing = standingConsentSettings(process.env);
   type Match = { index: number; pause: PauseRecord; kind: SavedMatchKind; answer: string | null; basis: NonNullable<FillDecision["basis"]>; hit?: AliasHit; settlement?: SensitiveSettlement; savedQuestion: { id: string; question: string; questionKey: string } | null };
   const found: Match[] = [];
+  // (Track 124) Open stops left open whose saved-fact link today's plan changed.
+  type Refresh = { index: number; pause: PauseRecord; key: string | null; scope: string | null; held: boolean };
+  const refreshes: Refresh[] = [];
   // (Track 88) A prefixed address stop on a form that also asked the city or ZIP gets the street line, never the whole address.
   const addressSplit = run.decisions.some((entry) => entry.basis?.kind === "profile" && (entry.basis.field === "addressCity" || entry.basis.field === "addressPostalCode")) ||
     run.pauses.some((entry) => isCityOrPostalLabel(entry.label));
@@ -1637,6 +1645,21 @@ export async function recheckRunPauses(
       && (fromProfile || ((basis?.kind === "fact" || basis?.kind === "question_answer") && hit?.source !== "ai_review"));
     if (!accepted || !decision || !basis) {
       result.left.push({ index, label: pause.label, aiEligible: pauseReviewEligible(pause, field) });
+      // (Track 124) A stop today's rules tie to a different saved fact (or none), or hold by rule, gets its link refreshed.
+      // A clipped label may have lost words that changed the mapping, so it only gains the flag when today's link is the stored one.
+      if (decision?.action === "pause" && decision.pause) {
+        const key = decision.pause.key ?? null;
+        const scope = decision.pause.scope ?? null;
+        const held = decision.pause.heldByRule === true;
+        const clipped = pause.label.length >= PAUSE_LABEL_LIMIT || pause.label.endsWith("…");
+        const changed = clipped
+          ? key === pause.suggestedKey && scope === pause.suggestedScope && held && pause.heldByRule !== true
+          : key !== pause.suggestedKey || scope !== pause.suggestedScope || held !== (pause.heldByRule === true);
+        if (changed) {
+          refreshes.push({ index, pause, key, scope, held });
+          result.refreshed.push({ index, label: pause.label });
+        }
+      }
       continue;
     }
     let savedQuestion: Match["savedQuestion"] = null;
@@ -1657,15 +1680,22 @@ export async function recheckRunPauses(
     found.push({ index, pause, kind, answer, basis, hit, savedQuestion });
     result.matches.push({ index, fieldId: pause.fieldId, label: pause.label, kind });
   }
-  if (!options.apply || found.length === 0) return result;
+  if (!options.apply || (found.length === 0 && refreshes.length === 0)) return result;
 
   // The run must not have moved while it was planned (a continue, an answer, a cancel); otherwise nothing is written.
   const now = getBrowserRun(database, runId);
-  if (!now || now.status !== "paused-needs-input" || now.updatedAt !== run.updatedAt) return { ...result, matches: [] };
+  if (!now || now.status !== "paused-needs-input" || now.updatedAt !== run.updatedAt) return { ...result, matches: [], refreshed: [] };
   const byField = new Map(found.map((match) => [match.pause.fieldId, match]));
+  const refreshByField = new Map(refreshes.map((refresh) => [refresh.pause.fieldId, refresh]));
   updateBrowserRun(database, runId, {
     pauses: run.pauses.map((pause) => {
       const match = byField.get(pause.fieldId);
+      const refresh = refreshByField.get(pause.fieldId);
+      if (!match && refresh && pause.status === "open") {
+        // No timeline line and no recorded wording: only the stop's saved-fact link changes.
+        const { heldByRule: _previous, ...rest } = pause;
+        return { ...rest, suggestedKey: refresh.key, suggestedScope: refresh.scope, ...(refresh.held ? { heldByRule: true as const } : {}) };
+      }
       if (!match || pause.status !== "open") return pause;
       // A protected option is never copied into the pause record.
       if (match.kind === "self_identification") return { ...pause, sensitive: true, status: "answered" as const, answer: null };
@@ -1721,7 +1751,7 @@ export async function recheckPausedRuns(database: DatabaseSync, options: { apply
     try {
       results.push(await recheckRunPauses(database, runId, options));
     } catch (error) {
-      results.push({ runId, matches: [], skipped: 0, left: [], error: error instanceof Error ? error.name : "Error" });
+      results.push({ runId, matches: [], skipped: 0, left: [], refreshed: [], error: error instanceof Error ? error.name : "Error" });
     }
   }
   return results;

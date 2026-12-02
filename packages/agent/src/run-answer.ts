@@ -536,6 +536,8 @@ export type QuestionsRecheckDeps = {
  * held run's open questions against the saved answers (recheckPausedRuns).
  * The default dry run opens the database read-only and writes nothing;
  * `--apply` marks the matched questions answered under the pipeline lock.
+ * (Track 124) It also refreshes the saved-fact link of open questions today's
+ * rules tie to a different saved fact (or none) or hold by rule, and counts them.
  * Prints counts and question labels only, never an answer.
  */
 export async function runQuestionsRecheckCommand(argv: string[], deps: Partial<QuestionsRecheckDeps> = {}): Promise<number> {
@@ -592,6 +594,7 @@ function printRecheck(log: (line: string) => void, database: DatabaseSync, resul
   let left = 0;
   let toReview = 0;
   let unread = 0;
+  let refreshed = 0;
   for (const result of results) {
     if (result.error) unread += 1;
     skipped += result.skipped;
@@ -599,14 +602,20 @@ function printRecheck(log: (line: string) => void, database: DatabaseSync, resul
     toReview += result.left.filter((entry) => entry.aiEligible).length;
     matched += result.matches.length;
     for (const match of result.matches) kinds.set(match.kind, (kinds.get(match.kind) ?? 0) + 1);
-    if (result.matches.length === 0) continue;
+    // (Track 124) Open questions whose saved-fact link the re-check refreshed.
+    const reclassified = result.refreshed;
+    refreshed += reclassified.length;
+    if (result.matches.length === 0 && reclassified.length === 0) continue;
     const run = getBrowserRun(database, result.runId);
     const posting = run ? getJobPosting(database, run.jobId) : null;
     const name = posting ? `${clip(posting.companyName, 120)} — ${clip(posting.title, 120)}` : "Unknown posting";
-    log(`Run ${ref(result.runId)}: ${name}: ${result.matches.map((match) => `Q${match.index + 1} ${match.kind}`).join(", ")}`);
+    if (result.matches.length > 0) log(`Run ${ref(result.runId)}: ${name}: ${result.matches.map((match) => `Q${match.index + 1} ${match.kind}`).join(", ")}`);
+    // Indices only, never a value.
+    if (reclassified.length > 0) log(`Run ${ref(result.runId)}: ${name}: ${reclassified.map((entry) => `Q${entry.index + 1} reclassified`).join(", ")}`);
   }
   const perKind = SAVED_MATCH_KINDS.map((kind) => `${kind} ${kinds.get(kind) ?? 0}`).join(", ");
   const open = matched + skipped + left;
   log(`open pauses: ${open}; ${applied ? "answered" : "would be answered"} by saved answers: ${matched} (${perKind}); skipped (safeguard, upload, sensitive, page failures, faults, older runs): ${skipped}; still open: ${left}, of which would reach AI review: ${toReview}`);
+  if (refreshed > 0) log(`Stale question classifications ${applied ? "refreshed" : "that would be refreshed"}: ${refreshed} (today's rules tie them to a different saved fact, or none, or say the saved fact does not settle them).`);
   if (unread > 0) log(`${unread} held run(s) could not be read and were left as they are.`);
 }

@@ -202,6 +202,12 @@ export function usPersonYesNoOption(question: string, key: string, value: boolea
   return /^yes,/.test(text) && /\bcomply\b/.test(text) && !QUALIFIED.test(text) ? yes : null;
 }
 
+/** (Track 124) the question names something a saved export-control status never settles (dual citizenship, sanctioned countries, a license, a non-U.S. person). */
+export function usPersonQuestionUnsettled(question: string): boolean {
+  const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+  return US_PERSON_NOT_SETTLED.test(asked);
+}
+
 /**
  * (Track 79, round 2) The saved categories a U.S.-person Yes/No question accepts: for a citizen requirement, a citizen
  * or national plus every other category the question names, or a citizen or national alone when the question excludes

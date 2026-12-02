@@ -299,9 +299,9 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
   const suggested = pause.suggestedKey?.trim() ?? "";
   if (suggested && FACT_KEY.test(suggested)) {
     const saved = context.factScopes.has(`${suggested}\u0000${pause.suggestedScope ?? "global"}`);
-    return saved
-      ? { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested }
-      : { kind: "missing-fact", category: "needs-candidate", label: `missing fact: ${suggested}`, causeText: suggested };
+    if (!saved) return { kind: "missing-fact", category: "needs-candidate", label: `missing fact: ${suggested}`, causeText: suggested };
+    // (Track 124) A saved fact the deterministic rules leave to the candidate: the question itself is the blocker.
+    if (!pause.heldByRule) return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
   }
   if (context.questionKeys.has(normalizeQuestionText(pause.label))) {
     return guard({ kind: "saved-answer-unused", category: "needs-fix", label: `saved answer not used: "${question}"`, causeText: question });

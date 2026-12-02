@@ -1,4 +1,5 @@
 import { booleanOption } from "./standard-answers";
+import { startDateSessionOption, type AvailabilityWindow } from "./term-availability";
 
 /**
  * Deterministic rules by which a saved fact picks one offered option when no
@@ -57,6 +58,8 @@ export type FactOptionContext = {
   closest?: boolean;
   /** (Track 83) The profile's two-letter state code, so a "<County>, <ST>" list matches only the profile's state. */
   regionCode?: string;
+  /** (Track 124) the saved availability window, for dated session lists */
+  window?: AvailabilityWindow;
 };
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -392,6 +395,8 @@ const OPEN_YEAR = /^(20\d\d)\s+(or later|or after|and later|and after|or earlier
 const AFTER_TERM = /^(?:after|later than)\s+(.+)$/;
 const BEFORE_TERM = /^(?:before|earlier than|prior to)\s+(.+)$/;
 const YEAR_ONLY = /^(20\d\d)$/;
+// (Track 124) "05/2028" or "5/2028": one month.
+const NUMERIC_MONTH_YEAR = /^(0?[1-9]|1[0-2])\s*\/\s*(20\d\d)$/;
 
 /** A bare year ("2028") as its twelve months; only read inside an open or prefixed option. */
 function yearMonths(key: string): { from: number; to: number } | null {
@@ -442,6 +447,12 @@ function extendedTermMonths(key: string): { from: number; to: number } | null {
     const term = baseTermMonths(match[1]!) ?? yearMonths(match[1]!);
     return term && Number.isFinite(term.from) ? { from: -Infinity, to: term.from - 1 } : null;
   }
+  match = NUMERIC_MONTH_YEAR.exec(key);
+  if (match) {
+    const month = Number(match[1]);
+    const year = Number(match[2]);
+    return { from: year * 12 + month - 1, to: year * 12 + month - 1 };
+  }
   return null;
 }
 
@@ -449,7 +460,7 @@ function extendedTermMonths(key: string): { from: number; to: number } | null {
  * The months (year * 12 + month - 1) a graduation term option covers: "Spring 2027", "Spring/Summer 2028", "Fall/Winter
  * 2027", "December 2027", "Dec 2027", "December 2028 or later", "Spring 2026 or earlier"; (Track 79) "May/June 2028",
  * "January – June 2028", "Spring 2028 (January - May)", "Summer 2028 (June or later)", "2029 or later", "After Spring
- * 2028", "Later than Summer 2028", "Before 2026", and any of these with another trailing parenthetical ("2026 or earlier
+ * 2028", "Later than Summer 2028", "Before 2026", (Track 124) "05/2028"-style MM/YYYY, and any of these with another trailing parenthetical ("2026 or earlier
  * (already graduated …)"). Winter alone stays unread. Null when it names none.
  */
 export function graduationTermMonths(option: string): { from: number; to: number } | null {
@@ -501,6 +512,44 @@ export function graduationTermOption(options: readonly string[], date: string): 
   if (parsed.length < 2) return null;
   const hits = parsed.filter(({ months }) => months.from <= value && value <= months.to);
   return hits.length === 1 ? hits[0]!.option : null;
+}
+
+/**
+ * (Track 124) The offered terms all leave out the saved graduation date (Riot's years, Verkada's month spans): the
+ * candidate decides. True when at least two options read as months (a term, a bare year, or a month-year range) and
+ * none holds the YYYY-MM-DD date; false for an invalid date or fewer than two readable options.
+ */
+export function graduationOptionsMiss(options: readonly string[], date: string): boolean {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(date);
+  if (!match) return false;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return false;
+  const value = Number(match[1]) * 12 + month - 1;
+  const ranges: { from: number; to: number }[] = [];
+  for (const option of options) {
+    const key = optionKey(option);
+    const months = graduationTermMonths(option) ?? yearMonths(key);
+    if (months) {
+      ranges.push(months);
+      continue;
+    }
+    const range = DATE_RANGE.exec(key);
+    if (!range) continue;
+    const m1 = monthIndex(range[1]!);
+    const m2 = monthIndex(range[3]!);
+    if (m1 < 0 || m2 < 0) continue;
+    const from = Number(range[2]) * 12 + m1;
+    const to = Number(range[4]) * 12 + m2;
+    if (to >= from) ranges.push({ from, to });
+  }
+  return ranges.length >= 2 && ranges.every(({ from, to }) => value < from || to < value);
+}
+
+/** (Track 124) a graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date. */
+export function otherDegreeGraduationQuestion(question: string, degreeLevel: "bachelor" | null): boolean {
+  if (degreeLevel !== "bachelor") return false;
+  const asked = optionKey(question);
+  return /\b(?:master'?s?|mba|doctor\w*|ph\.?\s?d|graduate (?:degree|program|school|studies))\b/.test(asked) && !/\b(?:bachelor'?s?|undergrad\w*)\b/.test(asked);
 }
 
 const MONTH = "(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)";
@@ -562,9 +611,12 @@ export function factOption(key: string, value: boolean | string, options: readon
       reason: picked.local ? "Your saved current location is the posting's location." : "You are willing to relocate at your own expense (your saved answer)."
     };
   }
-  if (key === "available_start_date" && typeof value === "string" && context.today) {
-    const picked = startBucketOption(options, value, context.today);
-    return picked ? { option: picked.option, reason: `Your available start date is ${picked.days} days from today, which falls in "${picked.option}".` } : null;
+  if (key === "available_start_date" && typeof value === "string") {
+    const picked = context.today ? startBucketOption(options, value, context.today) : null;
+    if (picked) return { option: picked.option, reason: `Your available start date is ${picked.days} days from today, which falls in "${picked.option}".` };
+    // (Track 124) A dated session list: the one session inside the saved window.
+    const session = context.window ? startDateSessionOption(options, context.window) : null;
+    return session ? { option: session, reason: "The one offered session that lies inside your saved availability (start and end dates)." } : null;
   }
   if (key === "willing_background_check" && typeof value === "boolean") {
     const option = booleanOption(value, options);

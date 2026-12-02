@@ -216,3 +216,40 @@ export function withoutCoveredTerm(text: string, window: AvailabilityWindow | un
   }
   return rest.replace(/\s+/g, " ").replace(/\s+([?.!,:;])/g, "$1").trim();
 }
+
+const SESSION_DAY = String.raw`(?:(?:${WEEKDAY})\.?,?\s+)?(${MONTH_ALT})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d\d)`;
+const SESSION = new RegExp(String.raw`^${SESSION_DAY}(?:\s*(?:-|to|through|until)\s*${SESSION_DAY})?$`);
+
+/**
+ * (Track 124) A dated session list ("Monday, May 17, 2031- August 6, 2031"): exactly one session inside the saved
+ * window answers it; several (a preference) or none stay with the candidate. The sessions that lie inside the window
+ * (from its start date, ending by its end date when one is saved), possibly none; null when the window has no valid
+ * start, fewer than two options remain after placeholders, or any option is not a dated day or day span.
+ */
+export function startDateSessionFits(options: readonly string[], window: AvailabilityWindow | undefined): string[] | null {
+  if (!window || !isoParts(window.start)) return null;
+  const start = window.start!;
+  const end = isoParts(window.end) ? window.end! : null;
+  const offered = options.filter((option) => !PLACEHOLDER.test(key(option)));
+  if (offered.length < 2) return null;
+  const fits: string[] = [];
+  for (const option of offered) {
+    const match = SESSION.exec(key(option));
+    if (!match) return null;
+    const from = iso(Number(match[3]), monthOf(match[1]!), Number(match[2]));
+    if (!from) return null;
+    let to: string | null = null;
+    if (match[4] !== undefined) {
+      to = iso(Number(match[6]), monthOf(match[4]), Number(match[5]));
+      if (!to || to < from) return null;
+    }
+    if (start <= from && (end === null || (from <= end && (to === null || to <= end)))) fits.push(option);
+  }
+  return fits;
+}
+
+/** (Track 124) The one offered session inside the saved availability window (startDateSessionFits); null otherwise. */
+export function startDateSessionOption(options: readonly string[], window: AvailabilityWindow | undefined): string | null {
+  const fits = startDateSessionFits(options, window);
+  return fits && fits.length === 1 ? fits[0]! : null;
+}

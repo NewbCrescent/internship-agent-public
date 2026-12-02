@@ -1,0 +1,53 @@
+import { graduationOptionsMiss } from "./fact-options";
+import { usPersonQuestionUnsettled } from "./standard-answers";
+import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
+
+/**
+ * (Track 124) Why a resolved saved fact deliberately picks none of a choice question's options. The planner marks
+ * such a pause `heldByRule`, and the application scoreboard files it as the candidate's question ("needs the
+ * candidate"), never as "saved fact not used". A null answer means the miss may be a reuse gap, which stays visible
+ * as "saved fact not used". The reasons are fixed sentences that never repeat the saved value.
+ */
+
+/** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
+function optionKey(option: string): string {
+  return option
+    .normalize("NFKC")
+    .toLocaleLowerCase("en-US")
+    .replace(/[‘’‛′]/g, "'")
+    .replace(/[“”″]/g, '"')
+    .replace(/[‐-―−]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// A Yes option that also states where the candidate lives, on-site days, help with the move, or a condition.
+const QUALIFIED_YES = /\b(?:expenses?|costs?|assist\w*|support\w*|reimburs\w*|packages?|stipends?|housing|commut\w*|located|live|living|nearby|near|resid\w*|remote|hybrid|office|temporar\w*|but|however|unless|until|except|if)\b/;
+
+export function savedFactOptionHold(input: {
+  key: string;
+  value: boolean | string;
+  question: string;
+  options: readonly string[];
+  window?: AvailabilityWindow;
+}): string | null {
+  const { key, value, question, options, window } = input;
+  if (key === "us_person_export_controls" && typeof value === "string" && usPersonQuestionUnsettled(question)) {
+    return "It asks something your saved export-control status does not settle (dual citizenship, sanctioned countries, a license, or a non-U.S. status).";
+  }
+  if (key === "graduation_date" && typeof value === "string" && graduationOptionsMiss(options, value)) {
+    return "None of the offered options holds your saved graduation date.";
+  }
+  if (key === "available_start_date") {
+    const fits = startDateSessionFits(options, window);
+    if (fits && fits.length === 0) return "No offered session lies inside your saved availability.";
+    if (fits && fits.length >= 2) return "More than one offered session lies inside your saved availability; which you prefer is your choice.";
+  }
+  if (key === "willing_to_relocate" && value === true) {
+    const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));
+    if (yes.length > 0 && yes.every((option) => QUALIFIED_YES.test(option))) {
+      return "Each Yes option also states something your saved answers do not settle (where you live now, on-site days, or help with the move).";
+    }
+  }
+  return null;
+}

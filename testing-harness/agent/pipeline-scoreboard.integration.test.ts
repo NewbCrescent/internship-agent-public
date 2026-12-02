@@ -302,6 +302,20 @@ describe("blocker board", () => {
     expect(text).toContain("By category: needs a fix 3, needs the candidate 3, site safeguard 1");
   });
 
+  it("files a saved fact the rules leave to the candidate (heldByRule) as that question, not as a saved fact left unused (Track 124)", async () => {
+    seed((database) => {
+      candidate(database);
+      fact(database, "authorized_to_work", { kind: "country", code: "US" }, true);
+      pausedJob(database, "Held Co", [pause("Are you authorized to work in Fixture City permanently?", { suggestedKey: "authorized_to_work", suggestedScope: "country:US", heldByRule: true })]);
+      pausedJob(database, "Unused Co", [pause("Are you authorized to work in the United States?", { suggestedKey: "authorized_to_work", suggestedScope: "country:US" })]);
+    });
+    const result = await board();
+    expect(result.blockers.map(({ label, kind, category }) => [label, kind, category]).sort()).toEqual([
+      ['question: "are you authorized to work in fixture city permanently"', "question", "needs-candidate"],
+      ["saved fact not used: authorized_to_work", "saved-fact-unused", "needs-fix"]
+    ]);
+  });
+
   it("lists a policy submit held as a possible submission as waiting for a receipt, apart from other possible submissions (Track 85)", async () => {
     const approved = { submissionApprovedAt: "2026-11-25T10:30:00.000Z", updatedAt: "2026-11-25T10:40:00.000Z" };
     seed((database) => {

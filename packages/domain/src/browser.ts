@@ -121,7 +121,9 @@ export const pauseSuggestionSchema = z.object({
   question: z.string().min(1).max(DECISION_TEXT_MAX),
   key: z.string().min(1).max(80).nullable(),
   scope: z.string().min(1).max(160).nullable(),
-  safeguard: z.boolean()
+  safeguard: z.boolean(),
+  /** (Track 124) A saved fact exists or may exist for suggestedKey, but the deterministic rules decided it does not settle this question as asked (the resolver held it, or the saved value deliberately picks none of the offered options); the board files it as the candidate's question, never as a saved fact left unused. */
+  heldByRule: z.literal(true).optional()
 });
 
 export const fillDecisionSchema = z.object({
@@ -156,7 +158,9 @@ export const pauseRecordSchema = z.object({
   fieldKind: browserFieldKindSchema.optional(),
   options: z.array(z.string().min(1).max(200)).max(500).optional(),
   /** (Track 111) A question that takes several options (a checkbox group, a multi-select list); absent on older records. */
-  multiple: z.boolean().optional()
+  multiple: z.boolean().optional(),
+  /** (Track 124) A saved fact exists or may exist for suggestedKey, but the deterministic rules decided it does not settle this question as asked (the resolver held it, or the saved value deliberately picks none of the offered options); the board files it as the candidate's question, never as a saved fact left unused. */
+  heldByRule: z.literal(true).optional()
 });
 
 export const browserRunStatusSchema = z.enum([
