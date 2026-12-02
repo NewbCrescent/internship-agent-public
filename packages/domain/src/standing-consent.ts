@@ -400,3 +400,33 @@ export function noticeAgreementDecision(box: NoticeAgreementBox, settings: Stand
   if (groups.length === 0) return decision;
   return settings.acceptDataConsent ? { verdict: "accept", setting: "accept_data_consent", groups } : { verdict: "needs-setting", groups };
 }
+
+/**
+ * Track 119 (2026-12-01; the manager's decision under the candidate's standing authority, recorded in
+ * bugs/resolved/icims-consent-boxes-described-only-by-screen-reader-text-were-held-as-unknown-consent.md): a box labelled
+ * only "I accept" or "I agree" whose read statement and visible block are exactly that label (no visible statement) and
+ * whose accessible description is exactly iCIMS's consent-to-processing sentence ("You must indicate that you have read
+ * the privacy notice and consent to the processing of your personal data before you can continue.", hq-lifeway.icims.com,
+ * captured 2026-12-01) is data-processing consent under the data-consent setting. The sentence is matched narrowly (read
+ * the privacy notice and consent to processing of personal data; nothing else in it), and the fact and marketing vetoes
+ * and a clipped description still refuse it. Only the iCIMS email step passes a described box, so no other path uses this
+ * rule; any other label, a visible statement, another description, or a missing one keeps "none".
+ */
+const BARE_ACCEPT = /^i (?:accept|agree)[.!]?$/i;
+const ICIMS_PROCESSING_DESCRIPTION = /^(?:you must indicate that )?you have read the privacy (?:notice|policy|statement) and consent to the processing of your personal (?:data|information)(?: before you can continue)?\.?$/i;
+
+export type DescribedAgreementBox = { statement: string; label: string; blockText: string; description: string };
+
+export function describedAgreementDecision(box: DescribedAgreementBox, settings: StandingConsentSettings): StandingDecision {
+  const none: StandingDecision = { verdict: "none" };
+  const key = (text: string) => normalize(text).toLocaleLowerCase("en-US");
+  const label = normalize(box.label);
+  if (!BARE_ACCEPT.test(label)) return none;
+  if (key(box.statement) !== key(label) || key(box.blockText) !== key(label)) return none;
+  const description = normalize(box.description);
+  if (!ICIMS_PROCESSING_DESCRIPTION.test(description)) return none;
+  const classified = classifyStandingStatement(description);
+  if (classified.fact || classified.marketing || classified.truncated) return none;
+  const groups: StandingGroup[] = ["data-processing"];
+  return settings.acceptDataConsent ? { verdict: "accept", setting: "accept_data_consent", groups } : { verdict: "needs-setting", groups };
+}

@@ -21,11 +21,15 @@
  * #gdpr_container) is read whole, without iCIMS's screen-reader-only
  * description, ticked under the attestation setting and logged "Accepted
  * attestation", and held as attestation-setting with the data-consent setting
- * alone; a box whose legal text is empty ("I accept") stays held as
+ * alone; a box with empty legal text and no description ("I accept") stays held as
  * consent-unknown. Track 117 (markup captured 2026-12-01 at three iCIMS career sites, names fictional): a bare "I accept" or
  * "I agree" box under linked privacy notices (in the content frame), a personal-data notice, or a privacy policy in its own
  * block is ticked under the data-consent setting and logged with the whole block's text, the policy without that setting holds
- * as consent-setting, and a notice asserting citizenship (modelled) holds as consent-unknown, nothing typed. Jobvite's residence follows the profile country and Accept is clicked,
+ * as consent-setting, and a notice asserting citizenship (modelled) holds as consent-unknown, nothing typed. Track 119 (markup captured
+ * 2026-12-01 at two iCIMS career sites, names fictional): a bare "I accept" with empty legal text described only by iCIMS's
+ * consent-to-processing sentence (in the content frame) is ticked under the data-consent setting and logged with that sentence,
+ * held as consent-setting without it, and held as consent-unknown with another description; the framed email step with an
+ * hCaptcha after Next holds as a CAPTCHA, not an unrecognized page (the Garmin and IDEMIA path). Jobvite's residence follows the profile country and Accept is clicked,
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
@@ -284,7 +288,7 @@ async function main(): Promise<void> {
     check((await inputValue(ackOff.tab, "#email")) === "", "ack without attestations: the email was typed");
     await ackOff.tab.close();
 
-    // A box whose legal text is empty ("I accept"): held as consent-unknown with both settings on, nothing typed.
+    // A box with empty legal text and no description ("I accept"): held as consent-unknown with both settings on, nothing typed.
     const blankHost = "careers-fixture11.icims.com";
     const blank = await icims("blank", blankHost, "blank", true, false, true);
     heldWith("blank", blank, `asks you to agree to "I accept"`);
@@ -335,6 +339,42 @@ async function main(): Promise<void> {
     check(getIcimsAccount(file, citizenHost)?.hold?.kind === "consent-unknown", `citizen notice: the hold is ${getIcimsAccount(file, citizenHost)?.hold?.kind}`);
     check((await inputValue(citizen.tab, "#email")) === "", "citizen notice: the email was typed");
     await citizen.tab.close();
+
+    // Track 119 (Lifeway's email step, markup captured 2026-12-01; names fictional): a bare "I accept" with empty legal text,
+    // described only by iCIMS's consent-to-processing sentence, in the content frame.
+    const SR = "You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.";
+    const describedHost = "careers-fixture17.icims.com";
+    const described = await icims("described", describedHost, "described", true, true, false);
+    check(described.result === "created", `described: expected "created", got ${described.result ?? described.error?.message}`);
+    const describedEvent = events().find((detail) => detail.includes(`(iCIMS email step at ${describedHost}`)) ?? "";
+    const describedExpected = `Accepted data consent: '${SR}' (iCIMS email step at ${describedHost}; box "I accept", described only by iCIMS's screen-reader text)`;
+    check(describedEvent === describedExpected, `described: the event is ${describedEvent}`);
+    const describedState = await fixtureState(described.tab);
+    check(describedState.gdprChecked && !describedState.alertsChecked, `described: gdpr ${describedState.gdprChecked}, alerts ${describedState.alertsChecked}`);
+    await described.tab.close();
+
+    const describedOffHost = "careers-fixture18.icims.com";
+    const describedOff = await icims("described without data consent", describedOffHost, "described", false, true, true);
+    heldWith("described without data consent", describedOff, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, describedOffHost)?.hold?.kind === "consent-setting", `described without data consent: the hold is ${getIcimsAccount(file, describedOffHost)?.hold?.kind}`);
+    check((await frameInputValue(describedOff.tab, "#email")) === "", "described without data consent: the email was typed");
+    await describedOff.tab.close();
+
+    const describedPolicyHost = "careers-fixture19.icims.com";
+    const describedPolicy = await icims("described policy wording", describedPolicyHost, "described-policy", true, true, true);
+    heldWith("described policy wording", describedPolicy, "which is not a data-processing consent the agent may accept");
+    check(getIcimsAccount(file, describedPolicyHost)?.hold?.kind === "consent-unknown", `described policy wording: the hold is ${getIcimsAccount(file, describedPolicyHost)?.hold?.kind}`);
+    check((await frameInputValue(describedPolicy.tab, "#email")) === "", "described policy wording: the email was typed");
+    await describedPolicy.tab.close();
+
+    // Track 119: the Garmin and IDEMIA path (captures 2026-11-21/22 and 2026-11-30, screenshots only): the framed email step is
+    // read and its hCaptcha after Next holds as a CAPTCHA, not an unrecognized page.
+    const framedInvisibleHost = "careers-fixture20.icims.com";
+    const framedInvisible = await icims("framed invisible", framedInvisibleHost, "invisible", true, true);
+    heldWith("framed invisible", framedInvisible, "the agent never solves CAPTCHAs");
+    check(getIcimsAccount(file, framedInvisibleHost)?.hold?.kind === "captcha", `framed invisible: the hold is ${getIcimsAccount(file, framedInvisibleHost)?.hold?.kind}`);
+    check((await fixtureState(framedInvisible.tab)).emailSubmits === 1, `framed invisible: ${(await fixtureState(framedInvisible.tab)).emailSubmits} email submits`);
+    await framedInvisible.tab.close();
 
     // hCaptcha inside the content frame: held before anything is typed.
     const framedCaptchaHost = "careers-fixture8.icims.com";

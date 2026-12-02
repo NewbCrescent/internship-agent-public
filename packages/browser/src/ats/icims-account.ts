@@ -16,6 +16,7 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * module stores nothing and logs nothing; credentials pass through only.
  * Track 114: inside a dashboard CAPTCHA session (a session's reads) a solved widget counts as gone, and afterChallenge waits for iCIMS's answer after the candidate's turn without clicking anything.
  * Track 117: each box carries its own label and whether its statement is its whole own block, so the agent can read a bare "I accept" as agreement to the notice in that block.
+ * Track 119: at the email step a required box in iCIMS's #gdpr_container also carries its container's visible text and its accessible description (aria-describedby), so the agent can read a bare "I accept" described only by iCIMS's consent-to-processing sentence.
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
@@ -36,7 +37,14 @@ export type IcimsStepResult = { accepted: string[] } & (
 );
 
 /** Track 117: a box's own label (required markers dropped) and whether its statement is the box's whole own block (iCIMS's #gdpr_container), not nearby text. */
-export type IcimsBoxContext = { label: string; wholeBlock: boolean };
+export type IcimsBoxContext = {
+  label: string;
+  wholeBlock: boolean;
+  /** Track 119: set only at the email step, for a required box in iCIMS's #gdpr_container with an accessible description; null otherwise. */
+  described?: IcimsDescribedBox | null;
+};
+/** Track 119: the visible text of a box's #gdpr_container (its descriptions removed) and the box's accessible description. */
+export type IcimsDescribedBox = { blockText: string; description: string };
 /** Decides one box; this module's steps always pass `box`. */
 export type IcimsAcceptBox = (statement: string, box?: IcimsBoxContext) => boolean;
 
@@ -50,7 +58,7 @@ const OTHER_CAPTCHA = 'iframe[src*="hcaptcha"], iframe[src*="turnstile"]';
 const ERRORS = '[role="alert"], .iCIMS_Error, .iCIMS_ErrorMessage, .error, .errorMessage, .field-error';
 const CHECK_EMAIL = /check your (?:e-?mail|inbox)/i;
 
-type InspectedBox = { ref: string; statement: string; label: string; wholeBlock: boolean; required: boolean; checked: boolean };
+type InspectedBox = { ref: string; statement: string; label: string; wholeBlock: boolean; required: boolean; checked: boolean; described: { blockText: string; description: string } | null };
 type InspectedField = { ref: string; label: string; tag: string; type: string; required: boolean; value: string };
 type Inspection = {
   email: string | null;
@@ -148,6 +156,37 @@ function inspectIcimsIn(mark: string): Inspection {
     parts.push(own);
     return { statement: collapse(parts.join(" ")).slice(0, 600), wholeBlock: false };
   };
+  // Track 119: a required box in iCIMS's #gdpr_container (no other control in it) whose aria-describedby targets all sit
+  // inside that container and hold its only screen-reader text: the container's visible text (descriptions removed) and
+  // the description. Null otherwise.
+  const describedOf = (box: HTMLInputElement, required: boolean): { blockText: string; description: string } | null => {
+    if (!required) return null;
+    const container = box.closest("#gdpr_container");
+    if (!container || container === scope || !scope.contains(container)) return null;
+    if (inScope.some((other) => other !== box && container.contains(other))) return null;
+    const ids = (box.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+    if (ids.length === 0) return null;
+    const described: Element[] = [];
+    for (const id of ids) {
+      const element = document.getElementById(id);
+      if (!element || !container.contains(element)) return null;
+      described.push(element);
+    }
+    const description = collapse(described.map((element) => element.textContent ?? "").join(" "));
+    if (!description || description.length > 400) return null;
+    for (const element of Array.from(container.querySelectorAll(".sr-only, .visually-hidden, .screen-reader-text"))) {
+      if (!described.includes(element) && collapse(element.textContent ?? "")) return null;
+    }
+    let blockText = collapse((container as HTMLElement).innerText ?? container.textContent ?? "");
+    for (const element of described) {
+      const words = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
+      const quiet = collapse(element.textContent ?? "");
+      for (const remove of [words, quiet]) if (remove) blockText = blockText.split(remove).join(" ");
+    }
+    blockText = collapse(blockText);
+    if (blockText.length > 600) return null;
+    return { blockText, description };
+  };
   const inspection: Inspection = { email: null, passwords: [], code: false, submits: [], boxes: [], fields: [], controls: 0, text: "" };
   for (const element of inScope) {
     const type = element instanceof HTMLInputElement ? element.type.toLowerCase() : element.tagName.toLowerCase();
@@ -160,7 +199,16 @@ function inspectIcimsIn(mark: string): Inspection {
     if (element instanceof HTMLInputElement && type === "checkbox") {
       const label = labelOf(element);
       const read = statementOf(element);
-      inspection.boxes.push({ ref: tag(element, "box"), statement: read.statement, label: label.replace(marker, ""), wholeBlock: read.wholeBlock, required: requiredOf(element, label), checked: element.checked });
+      const required = requiredOf(element, label);
+      inspection.boxes.push({
+        ref: tag(element, "box"),
+        statement: read.statement,
+        label: label.replace(marker, ""),
+        wholeBlock: read.wholeBlock,
+        required,
+        checked: element.checked,
+        described: describedOf(element, required)
+      });
       continue;
     }
     const label = labelOf(element);
@@ -314,12 +362,15 @@ async function errorText(scope: Frame): Promise<string> {
   return [...new Set(texts.map(collapse).filter(Boolean))].join(" ");
 }
 
-/** Which boxes to tick; a required box the candidate's settings do not accept stops the step before anything is typed. */
-function boxPlan(boxes: InspectedBox[], accept: IcimsAcceptBox): { tick: InspectedBox[]; refused: InspectedBox | null } {
+/**
+ * Which boxes to tick; a required box the candidate's settings do not accept stops the step before anything is typed.
+ * Track 119: only the email step passes `described`, so only there does a box carry its accessible description.
+ */
+function boxPlan(boxes: InspectedBox[], accept: IcimsAcceptBox, described: boolean): { tick: InspectedBox[]; refused: InspectedBox | null } {
   const tick: InspectedBox[] = [];
   for (const box of boxes) {
     if (box.checked) continue;
-    if (accept(box.statement, { label: box.label, wholeBlock: box.wholeBlock })) tick.push(box);
+    if (accept(box.statement, { label: box.label, wholeBlock: box.wholeBlock, described: described ? box.described : null })) tick.push(box);
     else if (box.required) return { tick, refused: box };
   }
   return { tick, refused: null };
@@ -379,7 +430,7 @@ export async function submitIcimsEmail(
   const inspection = await inspect(page, frame);
   if (!inspection.email) return { accepted: [], result: "other", detail: "the email step has no email field" };
   if (inspection.submits.length !== 1) return { accepted: [], result: "other", detail: "no single submit control" };
-  const { tick, refused } = boxPlan(inspection.boxes, accept);
+  const { tick, refused } = boxPlan(inspection.boxes, accept, true);
   if (refused) return { accepted: [], result: "consent-needed", statement: refused.statement };
   await typeInto(byRef(frame, inspection.email), email, "the email field could not be filled");
   const accepted: string[] = [];
@@ -427,7 +478,7 @@ export async function createIcimsProfile(
       return { accepted: [], result: "other", detail: `the create-profile form asks for "${(field.label || "an unlabeled field").slice(0, 80)}"` };
     }
   }
-  const { tick, refused } = boxPlan(inspection.boxes, accept);
+  const { tick, refused } = boxPlan(inspection.boxes, accept, false);
   if (refused) return { accepted: [], result: "consent-needed", statement: refused.statement };
   for (const entry of typed) await typeInto(byRef(frame, entry.ref), entry.value, entry.failure);
   await typeInto(byRef(frame, inspection.passwords[0]!), input.password, "the password field could not be filled");

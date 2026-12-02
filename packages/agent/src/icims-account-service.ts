@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { getJobPosting, logApplicationEvent, resolveProfileDataDirectory } from "@internship-agent/db";
 import { icimsHostOf, resolveDataDir, type IcimsAccountSteps, type IcimsBoxContext, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
-import { DATA_CONSENT_GROUPS, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
+import { DATA_CONSENT_GROUPS, describedAgreementDecision, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { getIcimsAccount, icimsAccountsFile, IcimsAccountsFileError, putIcimsAccount, type IcimsAccountEntry, type IcimsAccountHoldKind } from "./icims-account-store";
@@ -28,6 +28,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * return value carries the password or the email.
  * Track 114: in a dashboard CAPTCHA session the candidate solves the CAPTCHA in the live view, and the account step continues.
  * Track 117: a bare agreement box read with its whole block (iCIMS's #gdpr_container) is decided on the notice in that block (`noticeAgreementDecision`).
+ * Track 119: at the email step a bare "I accept"/"I agree" box in #gdpr_container with no visible statement, described only by iCIMS's consent-to-processing sentence, is data-processing consent under the data-consent setting (`describedAgreementDecision`); the timeline line quotes that sentence.
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -273,10 +274,24 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
   // Track 117: a box read with its whole block may agree to that block's notice (noticeAgreementDecision); each box's decision is
   // kept by its statement, so the timeline line and any hold use the decision the step made.
   const settings = { acceptDataConsent, signAttestations };
+  // Track 119: a box the described rule decided (describedAgreementDecision, only when Track 117's rule says "none") keeps its
+  // collapsed description by its statement, so the timeline line quotes the sentence the box was accepted on.
   const decisions = new Map<string, StandingDecision>();
+  const describedText = new Map<string, string>();
   const decide = (statement: string, box?: IcimsBoxContext): StandingDecision => {
     if (!box) return decisions.get(statement) ?? standingStatementDecision(statement, settings);
-    const decision = noticeAgreementDecision({ statement, label: box.label, wholeBlock: box.wholeBlock }, settings);
+    let decision = noticeAgreementDecision({ statement, label: box.label, wholeBlock: box.wholeBlock }, settings);
+    describedText.delete(statement);
+    if (decision.verdict === "none" && box.described) {
+      const described = describedAgreementDecision(
+        { statement, label: box.label, blockText: box.described.blockText, description: box.described.description },
+        settings
+      );
+      if (described.verdict !== "none") {
+        decision = described;
+        describedText.set(statement, box.described.description.replace(/\s+/g, " ").trim());
+      }
+    }
     decisions.set(statement, decision);
     return decision;
   };
@@ -289,7 +304,9 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       logged.add(statement);
       const decision = decide(statement);
       const words = decision.verdict === "accept" ? ACCEPTED_WORDS[decision.setting] : "Accepted data consent";
-      event(`${words}: '${statement}' (iCIMS ${step} at ${host})`);
+      const description = describedText.get(statement);
+      if (description) event(`${words}: '${description}' (iCIMS ${step} at ${host}; box "${statement}", described only by iCIMS's screen-reader text)`);
+      else event(`${words}: '${statement}' (iCIMS ${step} at ${host})`);
     }
   };
   const consentHold = (statement: string, step: string): never => {

@@ -493,6 +493,55 @@ describe("iCIMS's account step on an automatic run", () => {
     database.close();
   });
 
+  // Track 119 (iCIMS's own description, captured 2026-12-01 at hq-lifeway.icims.com's #gdpr_container; no names).
+  const SR = "You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.";
+  const DESCRIBED: IcimsBoxContext = { label: "I accept", wholeBlock: false, described: { blockText: "I accept", description: SR } };
+
+  it("ticks a bare \"I accept\" described only by iCIMS's consent-to-processing text under the data-consent setting, logging the description", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", "I accept", DESCRIBED);
+    await expect(automaticIcims(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted data consent: '${SR}' (iCIMS email step at ${HOST}; box "I accept", described only by iCIMS's screen-reader text)`);
+    database.close();
+  });
+
+  it("holds the same box as consent-setting without the data-consent setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", "I accept", DESCRIBED);
+    const stopped = automaticIcims(database, jobId, page, file, ATTEST);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing data-consent setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("keeps the box held as unknown consent when its description is any other wording", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const other: IcimsBoxContext = {
+      label: "I accept",
+      wholeBlock: false,
+      described: { blockText: "I accept", description: "You must indicate that you have read and accept the Privacy/GDPR Policy before you can continue." }
+    };
+    const page = icimsPage(file, "new", "I accept", other);
+    await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
   it("keeps today's stop without the iCIMS opt-in, never taking the account step", async () => {
     const database = disposableDatabase();
     const jobId = approvedJobId(database);

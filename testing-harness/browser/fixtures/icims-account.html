@@ -21,6 +21,7 @@
     2026-11-25 read-only capture of a career site's email step did, its legal text in a
     #gdpr_container beside a box labelled "Acknowledgement Received" with iCIMS's screen-reader-only
     description; blank draws the same container with empty legal text and a box labelled "I accept").
+    Track 119: described draws Lifeway's captured email step (2026-12-01, read-only): an empty #gdpr_legal_text and a box labelled only "I accept" whose sole description is iCIMS's screen-reader sentence ("You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue."); described-policy is the same box with careers-gdms.icims.com's captured description ("...read and accept the Privacy/GDPR Policy..."); blank now has no description at all (the missing-description case). Hosts and names fictional.
     Track 117: notice, processing, and policy draw the email step's #gdpr_container as three iCIMS career sites did (markup captured 2026-12-01, read-only; names and links fictional): linked privacy notices above a box labelled "I accept", a personal-data notice above "I agree", and a privacy policy's title and term above "I accept"; citizen (modelled) is policy with a sentence asserting U.S. citizenship added to the term.
     Track 114, fixture: modelled from the 2026-11-30 Lutron capture (an invisible hCaptcha challenge popped over the email step after Next):
     invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
@@ -93,6 +94,15 @@
             '<p style="margin: 0px;"><span>Our Privacy Policy governs your access to, and use of, all Fixture Homecare operated websites, software, apps, and any other Fixture Homecare internet connected products; it also applies to in-person, over-the-phone, and online services provided by Fixture Homecare (collectively, the &ldquo;Services&rdquo;).&nbsp;</span><a href="https://www.example.test/privacy">Click here</a><span>&nbsp;for more information.&nbsp;</span><span>If you have any questions about our privacy practices, please contact&nbsp;<a href="mailto:privacy@example.test">privacy@example.test</a>.</span>' + (mode === "citizen" ? '<span> By checking the box you certify that you are a U.S. citizen.</span>' : '') + '</p>',
             "I accept", SR_TEXT);
         }
+        // Track 119: Lifeway's email step (markup captured 2026-12-01, read-only): empty legal text, a bare "I accept", and only
+        // iCIMS's screen-reader description; described-policy carries careers-gdms.icims.com's other description (captured 2026-12-01).
+        if (mode === "described") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)", "", "", "", "I accept", SR_TEXT);
+        }
+        if (mode === "described-policy") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)", "", "", "", "I accept",
+            "You must indicate that you have read and accept the Privacy/GDPR Policy before you can continue.");
+        }
         if (mode === "ack") {
           return '<div id="gdpr_container"><div id="gdpr_legal_text">' +
             '<p>Please review the Fixture Robotics Applicant Privacy Notice, which can be found <a href="#">here</a>.</p>' +
@@ -103,7 +113,7 @@
         }
         if (mode === "blank") {
           return '<div id="gdpr_container"><div id="gdpr_legal_text"><p class="gdprLegalTitle"></p><p></p></div>' +
-            '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true" aria-describedby="icims_accept_gdpr_desc"> I accept</label>' + SR_DESCRIPTION + '</div></div>';
+            '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> I accept</label></div></div>';
         }
         return '<div class="iCIMS_TableRow"><p>I consent to Fixture Robotics collecting, processing and storing my personal data for recruitment purposes as described in its privacy policy.</p></div>' +
           '<div class="iCIMS_TableRow"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" required><label for="accept_gdpr">I agree</label></div>';
