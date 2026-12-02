@@ -2,6 +2,7 @@ import type { Page } from "playwright-core";
 
 import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
 import { findVisibleChallengeIn } from "../challenge";
+import { rejectCookieConsent } from "../cookie-consent";
 import { ensureNameShim } from "../handshake-executor";
 
 /**
@@ -36,6 +37,12 @@ import { ensureNameShim } from "../handshake-executor";
  * `/easy-apply/submission-exists` and `.quick-apply-flow-already-applied` are
  * already-applied (routes and templates from Oracle's public CE bundle
  * 2607.26).
+ *
+ * Track 126: `submitEmail` (after `terms-declined`) and `clickVisible`
+ * (when `visiblePointIn` finds no uncovered point on Next or Verify) run
+ * reject-first cookie dismissal (`rejectCookieConsent`) so direct-entry or
+ * late-rendered cookie banners are rejected before clicking Next or Verify,
+ * never clicking Accept.
  */
 export type OracleApplyScreen = "email" | "pin" | "identity" | "already-applied" | "captcha" | "loading" | "form" | "easy-apply" | "other";
 
@@ -313,11 +320,16 @@ export function visiblePointIn(element: Element): { x: number; y: number } | nul
   return points.find((point) => hits(point.x, point.y)) ?? null;
 }
 
-/** Clicks the element once, at a point of it the page shows when one exists (else a plain click); never another element. */
+/** Clicks the element once, at a point of it the page shows when one exists (rejecting a covering cookie banner first if needed, else a plain click); never another element. */
 async function clickVisible(page: Page, locator: ReturnType<typeof tagged>): Promise<void> {
   await locator.scrollIntoViewIfNeeded({ timeout: 10_000 });
   await ensureNameShim(page);
-  const point = await locator.evaluate(visiblePointIn);
+  let point = await locator.evaluate(visiblePointIn);
+  if (!point && (await rejectCookieConsent(page)) !== null) {
+    await locator.scrollIntoViewIfNeeded({ timeout: 10_000 });
+    await ensureNameShim(page);
+    point = await locator.evaluate(visiblePointIn);
+  }
   await locator.click({ timeout: 10_000, ...(point ? { position: point } : {}) });
 }
 
@@ -361,6 +373,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
       const needsTerms = current.inspection.termsPresent && !current.inspection.termsChecked;
       const statement = current.inspection.termsStatement;
       if (needsTerms && !accept(statement)) return { result: "terms-declined", statement };
+      await rejectCookieConsent(page);
       if (current.inspection.emailMethodActive === false) {
         await step("the email verification method could not be chosen", () => page.locator("#applyFlowVerifyEmail").first().click({ timeout: 10_000 }));
         current = await read(page, reads);

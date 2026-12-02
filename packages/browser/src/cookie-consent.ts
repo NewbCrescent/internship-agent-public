@@ -3,13 +3,14 @@ import type { Page } from "playwright-core";
 /**
  * Cookie consent, rejected first. One deterministic choice shared by every
  * path that meets a cookie banner (the posting's Apply entry in
- * handshake-executor.ts and the bounded navigation in site-navigation.ts):
- * a reject control first ("Reject All", "Decline", OneTrust's
- * #onetrust-reject-all-handler), then a necessary-only control ("Necessary
- * only", or "Confirm My Choices" when every optional group is off), then a
- * close or dismiss control. Never "Accept all", "Allow all", "Got it", or a
- * settings link. A banner that offers only accept gets no click and stays as
- * it is.
+ * handshake-executor.ts, the bounded navigation in site-navigation.ts, and
+ * Oracle's email/PIN steps in ats/oracle-apply.ts): a reject control first
+ * ("Reject All", "Decline", "I Decline", "I Reject", "I Do Not Consent",
+ * OneTrust's #onetrust-reject-all-handler), then a necessary-only control
+ * ("Necessary only", or "Confirm My Choices" when every optional group is
+ * off), then a close or dismiss control. Never "Accept all", "Allow all",
+ * "Got it", or a settings link. A banner that offers only accept gets no
+ * click and stays as it is.
  */
 
 /**
@@ -105,7 +106,7 @@ export function collectConsentControlsIn(): ConsentCandidate[] {
 }
 
 const NECESSARY = /^(?:(?:use|allow|accept)\s+)?(?:only\s+)?(?:strictly\s+)?(?:necessary|essential|required)(?:\s+cookies)?(?:\s+only)?$|^(?:only|strictly)\s+(?:necessary|essential|required)(?:\s+cookies)?$|^(?:necessary|essential|required)\s+only$/;
-const REJECT = /^(?:reject|decline|deny|refuse)(?:\s+all)?(?:\s+(?:optional|non-essential|additional|unnecessary))?(?:\s+cookies)?$|^(?:i\s+)?(?:do not|don't)\s+(?:accept|agree)$|^continue without accepting$/;
+const REJECT = /^(?:i\s+)?(?:reject|decline|deny|refuse)(?:\s+all)?(?:\s+(?:optional|non-essential|additional|unnecessary))?(?:\s+cookies)?$|^(?:i\s+)?(?:do not|don't)\s+(?:accept|agree|consent)$|^continue without accepting$/;
 const REJECT_IDS = new Set(["onetrust-reject-all-handler", "cybotcookiebotdialogbodybuttondecline"]);
 const CONFIRM = /^(?:confirm my choices|save (?:my )?(?:preferences|choices|settings))$/;
 const ACCEPT = /\b(?:accept|allow|agree|consent|i understand|got it|ok(?:ay)?)\b/;

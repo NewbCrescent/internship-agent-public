@@ -13,6 +13,9 @@
     .pin-code-input__input { width: 24px; }
     .captcha-frame { width: 300px; height: 80px; border: 0; }
     .oda-dialog { border: 1px solid #ccc; margin-top: 24px; }
+    .cookie-consent-modal { position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.35); }
+    .cookie-consent-modal[data-cookie="late"] { display: none; }
+    .cookie-consent__content { background: #fff; padding: 16px; max-width: 600px; margin: 40px auto; border: 1px solid #333; }
   </style>
 </head>
 <body data-route="__ROUTE__">
@@ -37,6 +40,11 @@
     the footer's submit removed and a round icon-only Next button after the form, disabled until
     the email and the terms are given, whose click submits the form). Next leads to
     .../apply/section/1: /apply/email replaced, else appended to the job page's path.
+    Track 126: optional <!--COOKIE--> overlay (removed by default so (1)–(23) are unchanged).
+    Oracle's .cookie-consent-modal, .cookie-consent__content[role="dialog"][aria-label="Cookie Consent Message"],
+    #cookieConsentMessage, Learn more, I CONSENT, and I DECLINE classes and labels come from
+    Cantor Fitzgerald's 2026-12-02 capture (stop evidence + run trace); fixed full-screen overlay
+    covering Next, click-to-dismiss, and data-cookie="late" reveal on terms toggle are modelled.
   -->
   <div id="fixture" data-flow="__FLOW__" data-code="__CODE__" data-next="__NEXT_MODE__"></div>
   <main class="app-main">
@@ -140,6 +148,7 @@
     </oj-text-area>
   </section>
 
+  <!--COOKIE-->
   <script>
     (() => {
       const fixture = document.getElementById("fixture");
@@ -147,9 +156,22 @@
       const code = fixture.dataset.code;
       const path = location.pathname.replace(/\/$/, "");
       const section = /\/apply\/email$/.test(path) ? path.replace(/\/apply\/email$/, "/apply/section/1") : `${path}/apply/section/1`;
-      const state = { email: "", terms: false, nextClicks: 0, verifyClicks: 0, resendClicks: 0, codeRequests: 0 };
+      const state = { email: "", terms: false, nextClicks: 0, verifyClicks: 0, resendClicks: 0, codeRequests: 0, consentAcceptClicks: 0, consentDeclineClicks: 0 };
       const save = () => localStorage.setItem("fixture-oracle", JSON.stringify(state));
       save();
+      const cookieModal = document.querySelector(".cookie-consent-modal");
+      if (cookieModal) {
+        cookieModal.querySelector(".cookie-consent__button.decline")?.addEventListener("click", () => {
+          state.consentDeclineClicks += 1;
+          save();
+          cookieModal.remove();
+        });
+        cookieModal.querySelector(".cookie-consent__button.accept")?.addEventListener("click", () => {
+          state.consentAcceptClicks += 1;
+          save();
+          cookieModal.remove();
+        });
+      }
       const model = { email: "" };
       const emailBox = document.getElementById("primary-email-0");
       const terms = document.getElementById("legal-disclaimer-checkbox");
@@ -177,6 +199,9 @@
           terms.checked = !terms.checked;
           toggle.classList.toggle("apply-flow-input-checkbox__button--checked", terms.checked);
           updateNext();
+          if (cookieModal && cookieModal.dataset.cookie === "late") {
+            cookieModal.style.display = "block";
+          }
         });
       }
       const show = (id, text) => {

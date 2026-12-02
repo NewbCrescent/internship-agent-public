@@ -461,6 +461,21 @@ describe("cookie consent is rejected, never accepted", () => {
       consent({ index: 2, className: "cky-btn cky-btn-accept", texts: ["Accept All"] })
     ])).toEqual({ index: 1, kind: "reject", text: "Reject All" });
   });
+
+  it("clicks Oracle's I DECLINE over I CONSENT and handles first-person reject and consent phrasing (Track 126)", () => {
+    expect(chooseConsentControl([
+      consent({ index: 0, className: "cookie-consent__read-more", texts: ["Learn more", "Learn more about cookies"] }),
+      consent({ index: 1, className: "cookie-consent__button button accept app-dialog__footer-button large", texts: ["I CONSENT"] }),
+      consent({ index: 2, className: "cookie-consent__button button decline app-dialog__footer-button large", texts: ["I DECLINE"] })
+    ])).toEqual({ index: 2, kind: "reject", text: "I DECLINE" });
+    for (const label of ["I reject", "I reject all", "I refuse", "I deny", "I do not consent", "Don't consent"]) {
+      expect(chooseConsentControl([
+        consent({ index: 0, texts: ["I consent"] }),
+        consent({ index: 1, texts: [label] })
+      ])).toEqual({ index: 1, kind: "reject", text: label });
+    }
+    expect(chooseConsentControl([consent({ index: 0, texts: ["I consent"] })])).toBeNull();
+  });
 });
 
 describe("site navigation", () => {

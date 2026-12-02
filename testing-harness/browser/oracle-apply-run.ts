@@ -91,6 +91,16 @@
  * anything is typed (27); and `/easy-apply/submission-exists` is the
  * already-applied screen (28).
  *
+ * Track 126 (oracle-ce-email.html: Cantor Fitzgerald's 2026-12-02 capture of
+ * the cookie banner's classes and labels, with fixed overlay, dismiss, and
+ * late-reveal behaviour modelled): a direct `/apply/email` start run rejects
+ * `I DECLINE` (never `I CONSENT`), logs `"I agree with the recruitment privacy
+ * terms"` once, clicks `Next` once, and fills the section (29, fails on the
+ * old code); and a late `I CONSENT` / `I DECLINE` banner revealed after the
+ * terms toggle so it covers `Next` is rejected via `clickVisible` (`I DECLINE`
+ * once, `I CONSENT` 0, `Next` once) and advances to `"form"` (30, fails on
+ * the old code).
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -153,6 +163,7 @@ const EMAIL_STEP = `${JOB}/apply/email`;
 const SECTION_PATH = "/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/section/1";
 const TENANT_TERMS = "I agree with the terms and conditions and consent to the processing of my personal data";
 const DEFAULT_TERMS = "I agree with the terms and conditions";
+const RECRUITMENT_TERMS = "I agree with the recruitment privacy terms";
 const ODA = "oda-work-summary-text-area|input";
 const DATA: StandingConsentSettings = { acceptDataConsent: true, signAttestations: false };
 const STEP_WAIT = { timeoutMs: 8_000, pollMs: 100 };
@@ -187,8 +198,13 @@ type Scenario = {
   sharedZip?: 0 | 1 | 2;
   /** (Track 104) How long a typed geography search shows it is loading, and how long a parent list's loading placeholder stays (ms). */
   searchMs?: number; cascadeMs?: number;
+  /** (Track 126) Cantor-shaped cookie banner covering Next on /apply/email (immediate or revealed on terms toggle). */
+  cookie?: "decline-over-next" | "late-decline-over-next";
 };
-type FixtureState = { email: string; terms: boolean; nextClicks: number; verifyClicks: number; resendClicks: number; codeRequests: number };
+type FixtureState = {
+  email: string; terms: boolean; nextClicks: number; verifyClicks: number; resendClicks: number; codeRequests: number;
+  consentAcceptClicks?: number; consentDeclineClicks?: number;
+};
 /** (Track 120) oracle-ce-easy-apply.html's record: the email page's extra counters and the honeypot's value. */
 type EasyFixtureState = FixtureState & { phoneClicks: number; cookieClicks: number; honeypot: string };
 
@@ -271,6 +287,25 @@ async function main(): Promise<void> {
       return html.replaceAll("__PAGE__", page).replaceAll("__ROUTE__", EASY_ROUTES[page]).replaceAll("__FLOW__", easyFlow).replaceAll("__CODE__", CODE);
     };
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
+    const cookieMarkup = (mode: Scenario["cookie"]) => {
+      if (!mode) return "";
+      const attr = mode === "late-decline-over-next" ? ' data-cookie="late"' : "";
+      return [
+        `<div class="cookie-consent-modal cookie-consent-site narrow"${attr}>`,
+        '  <div class="cookie-consent__pulse">',
+        '    <div class="cookie-consent__content" role="dialog" aria-label="Cookie Consent Message">',
+        '      <div id="cookieConsentMessage">',
+        '        <p>This site uses cookies to operate and improve your experience. <a class="cookie-consent__read-more" href="#cookie-policy">Learn more</a></p>',
+        '      </div>',
+        '      <div class="cookie-consent__buttons">',
+        '        <button type="button" class="cookie-consent__button button accept app-dialog__footer-button large">I CONSENT</button>',
+        '        <button type="button" class="cookie-consent__button button decline app-dialog__footer-button large">I DECLINE</button>',
+        '      </div>',
+        '    </div>',
+        '  </div>',
+        '</div>'
+      ].join("\n");
+    };
     const emailDocument = () => {
       let html = emailTemplate
         .replaceAll("__ROUTE__", scenario.route ?? "")
@@ -278,7 +313,8 @@ async function main(): Promise<void> {
         .replaceAll("__NEXT_MODE__", scenario.nextMode ?? "form")
         .replaceAll("__FLOW__", scenario.flow)
         .replaceAll("__CODE__", CODE)
-        .replaceAll("__CAPTCHA__", scenario.captcha ? '<iframe class="captcha-frame" src="https://newassets.hcaptcha.com/captcha/v1/fixture"></iframe>' : "");
+        .replaceAll("__CAPTCHA__", scenario.captcha ? '<iframe class="captcha-frame" src="https://newassets.hcaptcha.com/captcha/v1/fixture"></iframe>' : "")
+        .replaceAll("<!--COOKIE-->", cookieMarkup(scenario.cookie));
       if (scenario.terms === null) html = html.replace(/<!--TERMS-->[\s\S]*?<!--\/TERMS-->/, "");
       else html = html.replaceAll("__TERMS__", scenario.terms);
       return html;
@@ -1055,6 +1091,54 @@ async function main(): Promise<void> {
     {
       const tab = await openEasy(`${EASY_JOB}/easy-apply/submission-exists`);
       check((await oracleApplySteps(tab).screen()) === "already-applied", `easy exists: reads as ${await oracleApplySteps(tab).screen()}`);
+      await tab.close();
+    }
+
+    // (29) Track 126: direct /apply/email start run with Cantor's recruitment privacy terms and an I CONSENT / I DECLINE
+    // banner covering 100% of Next: rejects I DECLINE once (never I CONSENT), logs consent once, clicks Next once, fills section.
+    scenarios += 1;
+    {
+      const { database, jobId, report, error } = await startRun("cantor-cookie", EMAIL_STEP, {
+        flow: "new", terms: RECRUITMENT_TERMS, captcha: false, pagination: "single", cookie: "decline-over-next"
+      });
+      check(error === null, `cantor cookie run: stopped: ${error?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval" && report.run.pauses.length === 0,
+        `cantor cookie run: status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
+      check(report?.run.applicationUrl === EMAIL_STEP, `cantor cookie run: saved address ${report?.run.applicationUrl}`);
+      const events = (database.prepare("SELECT detail FROM application_events WHERE job_id = ?").all(jobId) as Array<{ detail: string | null }>).map((row) => row.detail ?? "");
+      const expectedConsent = `Accepted data consent: '${RECRUITMENT_TERMS}' (Oracle Cloud HCM email step at ${HOST})`;
+      check(events.filter((detail) => detail === expectedConsent).length === 1,
+        `cantor cookie run: consent events ${JSON.stringify(events.filter((detail) => detail.startsWith("Accepted")))}`);
+      const tab = tabs.at(-1);
+      const after = tab ? await state(tab) : null;
+      check(after?.consentDeclineClicks === 1 && after.consentAcceptClicks === 0 && after.email === EMAIL && after.nextClicks === 1,
+        `cantor cookie run: fixture state ${JSON.stringify(after)}`);
+      const dom = tab ? await sectionValues(tab) : null;
+      check(dom?.first === "Jordan" && dom.last === "Rivera" && dom.email === EMAIL && dom.resume === 1,
+        `cantor cookie run: section values ${JSON.stringify(dom)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (30) Track 126: late I CONSENT / I DECLINE banner appearing after email/terms fill (covering 100% of Next):
+    // clickVisible falls back to rejectCookieConsent, clicks I DECLINE once (never I CONSENT), clicks Next once, advances to "form".
+    scenarios += 1;
+    {
+      const tab = await open({ flow: "new", terms: RECRUITMENT_TERMS, captcha: false, pagination: "single", cookie: "late-decline-over-next" });
+      try {
+        const result = await oracleApplySteps(tab).submitEmail(
+          EMAIL,
+          (statement) => standingStatementDecision(statement, DATA).verdict === "accept",
+          STEP_WAIT
+        );
+        check(result.result === "next" && result.screen === "form" && result.accepted === RECRUITMENT_TERMS,
+          `cantor late cookie: ${JSON.stringify(result)}`);
+      } catch (error) {
+        failures.push(`cantor late cookie: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      const after = await state(tab);
+      check(after.consentDeclineClicks === 1 && after.consentAcceptClicks === 0 && after.email === EMAIL && after.nextClicks === 1,
+        `cantor late cookie: fixture state ${JSON.stringify(after)}`);
       await tab.close();
     }
 
