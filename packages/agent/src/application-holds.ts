@@ -7,7 +7,7 @@ import {
   listApplicationHolds, listApplicationHoldJobs, listBrowserRuns, logApplicationEvent, reconcileApplicationHolds,
   type ApplicationHold, type HoldObservation, type HoldReason
 } from "@internship-agent/db";
-import { atsKindNeedsApproval, isPossibleSubmissionNote, type BrowserRun } from "@internship-agent/domain";
+import { atsKindNeedsApproval, isPossibleSubmissionNote, isWorkdayRequiredFieldPause, type BrowserRun } from "@internship-agent/domain";
 
 import { readJobEvidence } from "./submit-evidence";
 import { challengeNotSent, neverClickedNote } from "./unsubmitted-evidence";
@@ -24,7 +24,7 @@ export function holdIdentity(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
-type HoldPause = { label: string; status: "open" | "answered"; safeguard: boolean; upload: boolean; fieldId?: string };
+type HoldPause = { label: string; status: "open" | "answered"; safeguard: boolean; upload: boolean; fieldId?: string; question?: string };
 export type ClassifiedPause<T> = { pause: T; index: number; kind: "fault" | "challenge" | "correction" | "question" };
 
 export function classifyOpenPauses<T extends HoldPause>(pauses: ReadonlyArray<T>): ClassifiedPause<T>[] {
@@ -32,9 +32,11 @@ export function classifyOpenPauses<T extends HoldPause>(pauses: ReadonlyArray<T>
     if (pause.status !== "open") return [];
     const label = pause.label.trim();
     const token = /^(?:g-recaptcha-response|h-captcha-response|cf-turnstile-response)(?:-\d+)?$/i.test(label);
-    const fault = !label || token || /^Unlabeled \S+ control \d+$/i.test(label)
+    // (Track 122) A Workday error pause that says its field needs a value is the candidate's question.
+    const workdayQuestion = isWorkdayRequiredFieldPause({ fieldId: pause.fieldId ?? "", label, question: pause.question, upload: pause.upload });
+    const fault = !workdayQuestion && (!label || token || /^Unlabeled \S+ control \d+$/i.test(label)
       || /::workday-error(?:-|::)|^\(workday errors\)$/i.test(pause.fieldId ?? "")
-      || /\(workday errors\)$|Workday did not answer/i.test(label) || pause.fieldId === "site-security-code";
+      || /\(workday errors\)$|Workday did not answer/i.test(label) || pause.fieldId === "site-security-code");
     const correction = pause.safeguard && /^site-error-\d+$/.test(pause.fieldId ?? "");
     const kind = fault ? "fault" : correction ? "correction" : pause.safeguard ? "challenge" : "question";
     return [{ pause, index, kind }];

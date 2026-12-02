@@ -2,7 +2,15 @@ import { basename } from "node:path";
 
 import type { Locator, Page } from "playwright-core";
 
-import type { ApplicationHistory, BrowserField, FillDecision, PauseRecord, RecognizedForm } from "@internship-agent/domain";
+import {
+  isWorkdayRequiredErrorText,
+  WORKDAY_REQUIRED_QUESTION_PREFIX,
+  type ApplicationHistory,
+  type BrowserField,
+  type FillDecision,
+  type PauseRecord,
+  type RecognizedForm
+} from "@internship-agent/domain";
 
 import { recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "../form-recognition";
 import { applyDecisions, createPlaywrightPage, ensureNameShim, FieldUnfillable, unfilledPause, type BrowserPage, type UnfilledField } from "../handshake-executor";
@@ -335,6 +343,10 @@ function readWorkdayUploadArea(area: Element): WorkdayUploadReading {
 }
 
 const UPLOAD_WAIT_MS = 60_000;
+/** (Track 122) Why a Workday text box that dropped a typed answer pauses (Copart <run id> and PTC <run id> were empty after the salary rule's text was typed). */
+export const WORKDAY_TEXT_NOT_KEPT_REASON = "the box did not keep the text (it may take only numbers)";
+/** (Track 122) How long a Workday text box is given, after it is left, before it is read back. */
+const KEPT_WAIT_MS = 300;
 const UPLOAD_POLL_MS = 500;
 
 /**
@@ -366,6 +378,17 @@ function fieldNamedIn(form: RecognizedForm, text: string): BrowserField | null {
   return matches.length === 1 ? matches[0]! : null;
 }
 
+/** (Track 122) The form fields Workday's errors name: an error on one of the form's field containers, else a banner or page error whose text names exactly one form field. First-seen order, each once. */
+export function workdayErrorFieldIds(form: RecognizedForm, errors: WorkdayPageError[]): string[] {
+  const ids: string[] = [];
+  for (const error of errors) {
+    const field = error.fieldId ? form.fields.find((candidate) => candidate.id === error.fieldId) ?? null
+      : error.source === "field" ? null : fieldNamedIn(form, error.text);
+    if (field && !ids.includes(field.id)) ids.push(field.id);
+  }
+  return ids;
+}
+
 /**
  * One pause per Workday error on a step that would not save, so the
  * candidate sees the real question: "<field label>: <Workday's error text>".
@@ -375,7 +398,8 @@ function fieldNamedIn(form: RecognizedForm, text: string): BrowserField | null {
  * attributed one, are dropped. Errors on no known field pause as
  * `workday-error-<n>`. At most 10 pauses; ids are not step-prefixed.
  * The labels carry Workday's text, so their answers never go to generic
- * question memory (isWorkdayErrorPauseId).
+ * question memory (isWorkdayErrorPauseId); a required-value error carries
+ * the field's own label and Workday's text in its question (Track 122).
  */
 export function workdayErrorPauses(stepName: string, form: RecognizedForm, errors: WorkdayPageError[]): PauseRecord[] {
   const entries = errors.map((error) => {
@@ -400,11 +424,14 @@ export function workdayErrorPauses(stepName: string, form: RecognizedForm, error
       // One pause per field: the first kept error (inline errors win over banner items).
       if (!attributed.includes(entry) || paused.has(field.id)) continue;
       paused.add(field.id);
-      const label = `${field.label}: ${text}`;
+      // (Track 122) A required-value error is the candidate's question: the field's own label, Workday's text in the question.
+      const required = isWorkdayRequiredErrorText(text);
+      const label = required ? field.label : `${field.label}: ${text}`;
+      const question = required ? `${WORKDAY_REQUIRED_QUESTION_PREFIX}${text}` : label;
       pauses.push({
         fieldId: `workday-error::${field.id}`,
         label: clip(label, 300),
-        question: clip(label, 500),
+        question: clip(question, 500),
         suggestedKey: null,
         suggestedScope: null,
         safeguard: false,
@@ -542,7 +569,18 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         }
         return;
       }
-      await box.locator('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), textarea').first().fill(value);
+      const input = box.locator('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), textarea').first();
+      // (Track 122) A Workday box can drop what was typed (a numbers-only box, or a value lost before it was committed): the box is
+      // left (blur) and read back; an empty box is typed once more; a box still empty pauses the field. An unreadable box counts as kept.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await input.fill(value);
+        if (value.trim() === "") return;
+        await input.blur().catch(() => undefined);
+        await page.waitForTimeout(KEPT_WAIT_MS);
+        const shown = await input.inputValue().catch(() => null);
+        if (shown === null || shown.trim() !== "") return;
+      }
+      throw new FieldUnfillable(WORKDAY_TEXT_NOT_KEPT_REASON);
     },
     chooseOption: async (field, option) => {
       const box = container(field);
@@ -900,14 +938,15 @@ export type WorkdayWalkResult = {
   confirmation: string | null;
   /** Form label of every field the walk recognized, by step-prefixed field id. */
   fieldLabels: Record<string, string>;
-  /** Workday's errors on the step that would not save (outcome "blocked"); empty otherwise. */
+  /** Workday's errors on the step that would not save (outcome "blocked") or, outcome "paused", the errors a recovery round answered by pausing (Track 122); empty otherwise. */
   workdayErrors: WorkdayPageError[];
 };
 
 /**
  * Walks the application step by step: read the step, let the caller plan it,
  * fill, read the step again and plan the fields Workday drew after an answer
- * (Track 95, at most DEPENDENT_FIELD_ROUNDS rounds), and Save and Continue. Stops at the first step with open questions,
+ * (Track 95, at most DEPENDENT_FIELD_ROUNDS rounds), and Save and Continue. When Workday refuses the step and names its
+ * fields, one recovery round (Track 122) fills them again or pauses on them before one more Save and Continue. Stops at the first step with open questions,
  * on Workday's own validation errors, on a step from which it could read no
  * field (blocked; that step is never saved), or on Review. Only in `submit` mode, and
  * only on Review, does it click Submit; the caller must hold the candidate's
@@ -1045,25 +1084,89 @@ export async function walkWorkdayApplication(
     let held = open.length > 0 || applied.unfilled.length > 0;
     // (Track 95) Workday draws some questions only after an answer: read the step again, then plan, record, and fill the new
     // fields before saving.
-    for (let round = 0; round < DEPENDENT_FIELD_ROUNDS; round += 1) {
-      const added = await newStepFields(page, step, form);
-      if (added.length === 0) break;
+    // Plans, records, and fills fields drawn after the step was read: "halt" on a safeguard, "held" when one pauses or would not fill.
+    const fillAdded = async (added: BrowserField[]): Promise<"ok" | "held" | "halt"> => {
       const extra: RecognizedForm = { ...form, fields: added };
       const extraPlan = await planStep(step, extra, { transcript: result.transcript });
       form = { ...form, fields: [...form.fields, ...added] };
       for (const field of added) result.fieldLabels[prefix(step, field.id)] = field.label;
       result.decisions.push(...extraPlan.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) })));
       result.pauses.push(...extraPlan.pauses.map((pause) => ({ ...pause, fieldId: prefix(step, pause.fieldId) })));
-      if (extraPlan.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return result; }
+      if (extraPlan.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return "halt"; }
       const extraApplied = await applyDecisions(page, extra, extraPlan.decisions, extraPlan.uploadPathFor);
       pauseUnfilled(extraApplied.unfilled);
-      if (extraPlan.pauses.some((pause) => pause.status === "open") || extraApplied.unfilled.length > 0) held = true;
+      return extraPlan.pauses.some((pause) => pause.status === "open") || extraApplied.unfilled.length > 0 ? "held" : "ok";
+    };
+    for (let round = 0; round < DEPENDENT_FIELD_ROUNDS; round += 1) {
+      const added = await newStepFields(page, step, form);
+      if (added.length === 0) break;
+      const outcome = await fillAdded(added);
+      if (outcome === "halt") return result;
+      if (outcome === "held") held = true;
     }
     if (held) {
       result.outcome = "paused";
       return result;
     }
-    const moved = await page.nextStep();
+    // (Track 122) One recovery round when Workday refuses the step and names fields of it: a field Workday drew after the last
+    // read is read and filled first; a named field the walk put a value in (answered and lost: Samsung <run id>) gets that
+    // decision again; in fill mode a named field without one (read but skipped as optional: Littelfuse <run id>) is planned
+    // again as required, so it is filled from the saved answers or paused on as the candidate's question with its own label.
+    // In submit mode nothing is planned again (the approval covered what the candidate saw).
+    const recoverWorkdayErrors = async (details: WorkdayPageError[]): Promise<"retry" | "held" | "halt" | "none"> => {
+      const added = await newStepFields(page, step, form);
+      let changed = false;
+      if (added.length > 0) {
+        const outcome = await fillAdded(added);
+        if (outcome !== "ok") return outcome;
+        changed = true;
+      }
+      const reapply: FillDecision[] = [];
+      const replan: BrowserField[] = [];
+      for (const id of workdayErrorFieldIds(form, details)) {
+        const field = form.fields.find((candidate) => candidate.id === id);
+        if (!field || field.kind === "file") continue;
+        const prior = [...result.decisions].reverse().find((decision) => decision.fieldId === prefix(step, id));
+        if (prior && (prior.action === "fill" || prior.action === "choose" || prior.action === "check") && prior.value !== null) reapply.push({ ...prior, fieldId: id });
+        else if (options.mode === "fill") replan.push({ ...field, required: true });
+      }
+      let applied = 0;
+      let stopped = false;
+      if (replan.length > 0) {
+        const replanForm: RecognizedForm = { ...form, fields: replan };
+        const replanned = await planStep(step, replanForm, { transcript: result.transcript });
+        const ids = new Set(replan.map((field) => prefix(step, field.id)));
+        result.decisions = [
+          ...result.decisions.filter((decision) => !ids.has(decision.fieldId)),
+          ...replanned.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) }))
+        ];
+        result.pauses.push(...replanned.pauses.map((pause) => ({ ...pause, fieldId: prefix(step, pause.fieldId) })));
+        if (replanned.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return "halt"; }
+        const outcome = await applyDecisions(page, replanForm, replanned.decisions, replanned.uploadPathFor);
+        pauseUnfilled(outcome.unfilled);
+        applied += outcome.applied;
+        stopped ||= replanned.pauses.some((pause) => pause.status === "open") || outcome.unfilled.length > 0;
+      }
+      if (reapply.length > 0) {
+        const outcome = await applyDecisions(page, form, reapply, plan.uploadPathFor);
+        pauseUnfilled(outcome.unfilled);
+        applied += outcome.applied;
+        stopped ||= outcome.unfilled.length > 0;
+      }
+      if (stopped) return "held";
+      return applied > 0 || changed ? "retry" : "none";
+    };
+    let moved = await page.nextStep();
+    if (!moved.moved && moved.details?.length) {
+      const recovery = await recoverWorkdayErrors(moved.details);
+      if (recovery === "halt") return result;
+      if (recovery === "held") {
+        result.workdayErrors = moved.details;
+        result.outcome = "paused";
+        return result;
+      }
+      if (recovery === "retry") moved = await page.nextStep();
+    }
     if (!moved.moved) {
       result.errors.push(...moved.errors.map((error) => `${step.name}: ${error}`));
       // Each Workday error becomes its own pause, so the candidate sees the real question.

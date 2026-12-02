@@ -348,6 +348,39 @@ describe("re-checking held stops after a saved answer", () => {
   });
 });
 
+describe("(Track 122) the stop re-check answers a Workday error pause that says its field needs a value", () => {
+  it("matches it by the field's own label on a dry run, answers it with --apply, and still skips any other Workday error", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const own = "Have you ever served on a fixture review board?";
+    const held = heldRun(ws, { ...like, atsKind: "workday" }, [
+      questionPause(`${own}: The field ${own} is required and must have a value.`, "Application Questions::workday-error::formField-board", {
+        options: ["Select One", "Yes", "No"], question: `${own}: The field ${own} is required and must have a value.`
+      }),
+      questionPause("Phone Device Type: Select a value.", "My Information::workday-error::formField-phoneType", {
+        options: ["Home", "Mobile"], question: "Phone Device Type: Select a value."
+      })
+    ]);
+    saveQuestionAnswer(ws.database, { candidateId: LOCAL_CANDIDATE_ID, question: own, answerKind: "option", answer: "No", sourceRunId: null });
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.label])).toEqual([["Application Questions::workday-error::formField-board", own]]);
+    expect(dry.skipped).toBe(1);
+    expect(getBrowserRun(ws.database, held.id)!.pauses.every((pause) => pause.status === "open")).toBe(true);
+
+    const applied = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(applied.matches).toHaveLength(1);
+    const after = getBrowserRun(ws.database, held.id)!;
+    expect(after.pauses[0]).toMatchObject({ status: "answered", answer: "No", label: `${own}: The field ${own} is required and must have a value.` });
+    expect(after.pauses[1]).toMatchObject({ status: "open" });
+    const lines = eventDetails(ws).filter((detail) => detail.includes("found in your saved answers"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain(`"${own}"`);
+    expect(lines[0]).not.toContain("is required and must have a value");
+    ws.database.close();
+  });
+});
+
 describe("(Track 88) the stop re-check answers previous-employment and address stops", () => {
   const CURRENT = "Are you currently an employee of this company?";
   const PARENT = "Have you ever worked for Fixturesoft Corporation or any of its subsidiaries?";

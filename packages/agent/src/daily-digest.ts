@@ -19,7 +19,7 @@ import {
   resolveProfileDataDirectory,
   type ApplicationHold
 } from "@internship-agent/db";
-import { autoSubmitBlockers, NO_APPLICATION_CONTENT_BLOCKER, type WorkspaceProfile } from "@internship-agent/domain";
+import { autoSubmitBlockers, NO_APPLICATION_CONTENT_BLOCKER, workdayRequiredFieldLabel, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { acquireHoldDeliveryGuard, awaitsReceipt, candidateDeliveryRecipient, classifyOpenPauses, classifyRunHold, observeApplicationHolds, refreshApplicationHolds } from "./application-holds";
 
@@ -43,7 +43,11 @@ const MAX_NAMES = 4;
 const FAILURE_RETRY_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type DigestPause = { label: string; status: "open" | "answered"; safeguard: boolean; upload: boolean; fieldId?: string };
+export type DigestPause = {
+  label: string; status: "open" | "answered"; safeguard: boolean; upload: boolean; fieldId?: string;
+  /** (Track 122) Read only to tell a Workday required-field error pause (the candidate's question) from a fault; never shown. */
+  question?: string;
+};
 export type DigestRun = {
   id: string; status: string; atsConfirmed: boolean;
   /** The recognized site the candidate approves each run on (Oracle, SmartRecruiters); null or absent otherwise. */
@@ -84,7 +88,8 @@ export function classifyHold(run: DigestRun | null, numbered = false): Hold {
   const open = classifyOpenPauses(run.pauses);
   const captcha = open.some(({ kind }) => kind === "challenge");
   const asks = open.filter(({ kind }) => kind === "question").map(({ pause, index }) =>
-    (numbered ? `Q${index + 1} ` : "") + quote(pause.label, 60) + (pause.upload ? " (file)" : "")
+    // (Track 122) A Workday required-field error pause is asked by the field's own label.
+    (numbered ? `Q${index + 1} ` : "") + quote(workdayRequiredFieldLabel({ ...pause, fieldId: pause.fieldId ?? "" }) ?? pause.label, 60) + (pause.upload ? " (file)" : "")
   );
   const corrections = open.filter(({ kind }) => kind === "correction")
     .map(({ pause, index }) => `Q${index + 1} ${quote(pause.label, 60)}`);
@@ -206,7 +211,8 @@ export function collectDigestSnapshot(database: DatabaseSync, sinceIso: string):
         run: run ? {
           id: run.id, status: run.status, atsConfirmed: run.atsConfirmed, suggestedAtsKind: run.suggestedAtsKind, submissionApprovedAt: run.submissionApprovedAt,
           voiceDraft: run.decisions.some((decision) => decision.basis?.kind === "voice_draft"),
-          pauses: run.pauses.map(({ label, status, safeguard, upload, fieldId }) => ({ label, status, safeguard, upload, fieldId })),
+          // (Track 122) The question is passed only to tell a Workday required-field error pause from a fault; it is never shown.
+          pauses: run.pauses.map(({ label, status, safeguard, upload, fieldId, question }) => ({ label, status, safeguard, upload, fieldId, question })),
           noApplicationContent: autoSubmitBlockers(run).includes(NO_APPLICATION_CONTENT_BLOCKER)
         } : null
       });

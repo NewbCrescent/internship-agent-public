@@ -25,6 +25,7 @@ import {
   saveCandidate,
   saveCandidateFact,
   setCandidateHighSchoolDetails,
+  updateBrowserRun,
   seedDevelopmentData
 } from "@internship-agent/db";
 import { AUTO_SUBMIT_EVENT, type BrowserField } from "@internship-agent/domain";
@@ -42,6 +43,7 @@ import {
   SubmissionUnconfirmed,
   SUBMIT_TARGET_FIELD,
   submitEvidenceRoot,
+  WORKDAY_TEXT_NOT_KEPT_REASON,
   type BrowserPage,
   type CoveringDialog,
   type InvalidField,
@@ -2700,11 +2702,14 @@ describe("retrying a browser run", () => {
       const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => strictWorkday() });
       const run = started.run;
       expect(run.status).toBe("paused-needs-input");
+      // (Track 122) The recovery round plans the field Workday named again as required, so the run pauses on the field
+      // itself with its own label (the candidate's question), not on a Workday error report.
       expect(run.pauses.filter((pause) => pause.status === "open")).toEqual([expect.objectContaining({
-        fieldId: "My Information::workday-error::formField-referralCode",
-        label: `Referral Code: ${text}`,
+        fieldId: "My Information::formField-referralCode",
+        label: "Referral Code",
         fieldKind: "text"
       })]);
+      expect(run.pauses.some((pause) => pause.fieldId.includes("workday-error"))).toBe(false);
       expect(run.pauses.some((pause) => pause.label.endsWith("(Workday errors)"))).toBe(false);
 
       // Evidence for the run: the field with Workday's text, files 600, a relative path in the timeline.
@@ -2726,7 +2731,7 @@ describe("retrying a browser run", () => {
       expect(lines).toContain(`  - Referral Code: ${text}`);
 
       // The answer fills the field on continue, and the run moves on.
-      await answerRunPause(run.id, "My Information::workday-error::formField-referralCode", "FRIEND-42", false, { database });
+      await answerRunPause(run.id, "My Information::formField-referralCode", "FRIEND-42", false, { database });
       const continued = await continueBrowserRun(run.id, { database, dataDir, voiceDrafter: null, openPage: async () => strictWorkday() });
       expect(continued.run.status).toBe("awaiting-approval");
       expect(continued.run.decisions.find((decision) => decision.fieldId === "My Information::formField-referralCode")).toMatchObject({ action: "fill", value: "FRIEND-42" });
@@ -2782,6 +2787,124 @@ describe("retrying a browser run", () => {
       expect(continued.run.status).toBe("awaiting-approval");
       expect(second.filled.get(locations.id)).toBe("Fixture City, Fixture State");
       expect(second.saves.count).toBe(1);
+      expect(continued.run.pauses.filter((pause) => pause.status === "open")).toEqual([]);
+      database.close();
+    });
+
+    it("chooses again an answer Workday lost and saves the step (Track 122)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      // A fictional saved relocation answer, so the planner chooses Yes from it.
+      saveCandidateFact(database, {
+        candidateId: LOCAL_CANDIDATE_ID, key: "willing_to_relocate", scope: { kind: "country", code: "US" }, value: true, source: "user",
+        sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-11-28T12:00:00.000Z"
+      });
+      const relocation: RawControl = { tag: "select", id: "formField-openToRelocation", label: "Are you open to relocation?*", required: true, options: ["Select One", "Yes", "No"] };
+      const steps: Step[] = [{ name: "Application Questions", controls: [relocation] }, { name: "Review", controls: [] }];
+      const base = fakeWorkday({ steps });
+      let chosen = 0;
+      let saves = 0;
+      const text = "The field Are you open to relocation? is required and must have a value.";
+      const page = {
+        ...base,
+        chooseOption: async (field: BrowserField, option: string) => { chosen += 1; await base.chooseOption(field, option); },
+        // Workday's model drops the first choice (Samsung <run id>): the first save is refused and the list shows Select One again.
+        nextStep: async () => {
+          saves += 1;
+          if (saves === 1) {
+            base.filled.delete(relocation.id!);
+            return { moved: false, errors: [text], details: [{ fieldId: relocation.id!, label: "Are you open to relocation?", text, source: "field" as const }] };
+          }
+          return base.nextStep();
+        }
+      };
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => page });
+      expect(started.run.status).toBe("awaiting-approval");
+      expect(chosen).toBe(2);
+      expect(saves).toBe(2);
+      expect(base.filled.get(relocation.id!)).toBe("Yes");
+      expect(started.run.pauses.filter((pause) => pause.status === "open")).toEqual([]);
+      database.close();
+    });
+
+    it("pauses on a text box that did not keep its saved answer before saving, then fills the candidate's answer (Track 122)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      // A fictional saved how-heard answer the planner types into the text box.
+      saveCandidateFact(database, {
+        candidateId: LOCAL_CANDIDATE_ID, key: "how_heard", scope: { kind: "global" }, value: "Fixture Job Board", source: "user",
+        sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-11-28T12:00:00.000Z"
+      });
+      const heard: RawControl = { tag: "input", type: "text", id: "formField-howHeard", label: "How did you hear about us?*", required: true };
+      const steps: Step[] = [{ name: "Application Questions", controls: [heard] }, { name: "Review", controls: [] }];
+      const first = fakeWorkday({ steps });
+      let saves = 0;
+      const dropping = {
+        ...first,
+        fillField: async (field: BrowserField, value: string) => {
+          if (field.id === heard.id) throw new FieldUnfillable(WORKDAY_TEXT_NOT_KEPT_REASON);
+          await first.fillField(field, value);
+        },
+        nextStep: async () => { saves += 1; return first.nextStep(); }
+      };
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => dropping });
+      expect(started.run.status).toBe("paused-needs-input");
+      expect(saves).toBe(0);
+      const open = started.run.pauses.filter((pause) => pause.status === "open");
+      expect(open).toEqual([expect.objectContaining({ fieldId: "Application Questions::formField-howHeard", label: "How did you hear about us?" })]);
+      expect(open[0]!.question).toContain(WORKDAY_TEXT_NOT_KEPT_REASON);
+
+      await answerRunPause(started.run.id, "Application Questions::formField-howHeard", "Fixture Career Fair", false, { database });
+      const second = fakeWorkday({ steps });
+      const continued = await continueBrowserRun(started.run.id, { database, dataDir, voiceDrafter: null, openPage: async () => second });
+      expect(continued.run.status).toBe("awaiting-approval");
+      expect(continued.run.decisions.find((decision) => decision.fieldId === "Application Questions::formField-howHeard")).toMatchObject({ action: "fill", value: "Fixture Career Fair" });
+      expect(second.filled.get(heard.id!)).toBe("Fixture Career Fair");
+      database.close();
+    });
+
+    it("fills a field drawn after an answer from an answered unattributed Workday error pause naming it (Track 122)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      saveCandidateFact(database, {
+        candidateId: LOCAL_CANDIDATE_ID, key: "willing_to_relocate", scope: { kind: "country", code: "US" }, value: true, source: "user",
+        sourceDetail: { kind: "remembered_answer", question: "Seeded for tests." }, confidence: 1, rememberedAt: "2026-11-28T12:00:00.000Z"
+      });
+      const relocation: RawControl = { tag: "input", type: "radio", id: "formField-openToRelocation", label: "Are you open to relocation?*", required: true, options: ["Yes", "No"] };
+      const locations: RawControl = { tag: "textarea", id: "formField-relocationLocations", label: "What locations are you open to relocating to?*", required: true };
+      const relocationWorkday = () => {
+        let page: ReturnType<typeof fakeWorkday> | null = null;
+        const shown = () => page?.filled.get(relocation.id!) === "Yes";
+        const steps: Step[] = [
+          { name: "Application Questions", get controls(): RawControl[] { return shown() ? [relocation, locations] : [relocation]; } },
+          { name: "Review", controls: [] }
+        ];
+        page = fakeWorkday({ steps });
+        return page;
+      };
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => relocationWorkday() });
+      expect(started.run.status).toBe("paused-needs-input");
+      // The run as UMB <run id> held it (before Track 95): the drawn question only as Workday's unattributed error, answered.
+      const text = "The field What locations are you open to relocating to? is required and must have a value.";
+      updateBrowserRun(database, started.run.id, {
+        pauses: [{
+          fieldId: "Application Questions::workday-error-1",
+          label: `What locations are you open to relocating to?: ${text}`,
+          question: `Workday could not save Application Questions: What locations are you open to relocating to?: ${text}`,
+          suggestedKey: null, suggestedScope: null, safeguard: false, sensitive: false, upload: false,
+          status: "answered", answer: "Fixture City, Fixture State", draft: null
+        }]
+      });
+      const second = relocationWorkday();
+      const continued = await continueBrowserRun(started.run.id, { database, dataDir, voiceDrafter: null, openPage: async () => second });
+      expect(continued.run.status).toBe("awaiting-approval");
+      expect(second.filled.get(locations.id!)).toBe("Fixture City, Fixture State");
       expect(continued.run.pauses.filter((pause) => pause.status === "open")).toEqual([]);
       database.close();
     });

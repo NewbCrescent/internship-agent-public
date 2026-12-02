@@ -162,6 +162,21 @@ describe("digest text", () => {
     expect(digest.text).not.toContain("g-recaptcha-response");
   });
 
+  it("asks a Workday error pause that says its field needs a value by the field's own label, not as being fixed (Track 122)", () => {
+    const salary = "What are your annual salary expectations?";
+    const old = run("paused-needs-input", [pause(`${salary}: The field ${salary} is required and must have a value.`, {
+      fieldId: "Application Questions 1 of 2::workday-error::formField-b165a1c01a8510013fa5bf3b11f10002"
+    })]);
+    expect(classifyHold(old)).toEqual({ kind: "candidate", captcha: false, asks: [`"${salary}"`], ready: false });
+    const fresh = run("paused-needs-input", [pause("Phone Extension", {
+      fieldId: "My Information::workday-error::formField-phoneExtension",
+      question: "Workday says this field needs an answer: The field Phone Extension is required and must have a value."
+    })]);
+    expect(classifyHold(fresh)).toEqual({ kind: "candidate", captcha: false, asks: ['"Phone Extension"'], ready: false });
+    const other = run("paused-needs-input", [pause("Phone Device Type: Select a value.", { fieldId: "My Information::workday-error::formField-phoneType" })]);
+    expect(classifyHold(other)).toEqual({ kind: "fixing" });
+  });
+
   it("shows manual field corrections by original question number apart from visible CAPTCHAs", () => {
     const held = run("paused-needs-input", [
       pause("Unlabeled input control 1"),

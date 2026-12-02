@@ -14,7 +14,7 @@ import {
   saveApplicationPackage,
   saveBrowserRun
 } from "@internship-agent/db";
-import { answerInboxSubmissionSchema, type AnswerInboxAnswer, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import { answerInboxSubmissionSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, type AnswerInboxAnswer, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import {
   answeredContinueBlocker,
   answerInboxOrder,
@@ -184,6 +184,27 @@ describe("listing the answer inbox", () => {
     for (const question of listed.questions) expect(question.hint).toBe(hints.get(question.number));
     expect(listed.browserOnly[0]!.hint).toBe(hints.get(4));
     expect(hints.size).toBe(5);
+  });
+
+  it("lists a Workday error pause that says its field needs a value by the field's own label, as run:questions does (Track 122)", async () => {
+    const ws = workspace();
+    const salary = "What are your annual salary expectations?";
+    const run = heldRun(ws, [
+      questionPause(`${salary}: The field ${salary} is required and must have a value.`, "Application Questions 1 of 2::workday-error::formField-b165a1c01a8510013fa5bf3b11f10002", {
+        fieldKind: "text", options: undefined, question: `${salary}: The field ${salary} is required and must have a value.`
+      }),
+      questionPause("Phone Extension", "My Information::workday-error::formField-phoneExtension", {
+        fieldKind: "text", options: undefined, question: `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field Phone Extension is required and must have a value.`
+      })
+    ]);
+    const listed = application((await listAnswerInbox(ws.database)).applications, run.id);
+    expect(listed.questions.map((question) => [question.number, question.label])).toEqual([[1, salary], [2, "Phone Extension"]]);
+    const output: string[] = [];
+    expect(await runQuestionsCommand(["--run", run.id, "--profile", "demo"], {
+      open: () => ws.database, close: () => {}, dataDir: () => ws.dataDir, log: (line) => output.push(line)
+    })).toBe(0);
+    expect(output.find((line) => line.startsWith("Q1"))).toContain(`"${salary}"`);
+    expect(output.join("\n")).not.toContain("is required and must have a value");
   });
 
   it("does not list a held run with only browser steps, and counts it", async () => {

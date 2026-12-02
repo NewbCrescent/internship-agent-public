@@ -11,7 +11,7 @@ import {
 } from "@internship-agent/db";
 import {
   ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, normalizeAnswerText, normalizeCompanyName,
-  normalizeQuestionText, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord
+  normalizeQuestionText, QUICK_SKIP_REASONS, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
 } from "@internship-agent/domain";
 
 import {
@@ -290,8 +290,10 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
   const { company, matches } = context;
   if (kind === "fault") return faultCause(pause, context.atsKind, company, matches);
   const history = historyFieldLabel(pause.label, pause.fieldId);
-  const rawText = history ?? (pause.sensitive ? SENSITIVE_QUESTION : pause.label);
-  const question = history ?? (pause.sensitive ? SENSITIVE_QUESTION : questionCauseText(pause.label, company));
+  // (Track 122) A Workday error pause that says its field needs a value is named by the field's own label.
+  const ownLabel = workdayRequiredFieldLabel(pause) ?? pause.label;
+  const rawText = history ?? (pause.sensitive ? SENSITIVE_QUESTION : ownLabel);
+  const question = history ?? (pause.sensitive ? SENSITIVE_QUESTION : questionCauseText(ownLabel, company));
   const guard = (cause: Cause) => guardCause(cause, rawText, matches);
   if (kind === "challenge") return guard({ kind: "challenge", category: "site-safeguard", label: `safeguard challenge: "${question}"`, causeText: question });
   if (kind === "correction") return guard({ kind: "field-correction", category: "needs-candidate", label: `fix in the browser: "${question}"`, causeText: question });
@@ -303,7 +305,7 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
     // (Track 124) A saved fact the deterministic rules leave to the candidate: the question itself is the blocker.
     if (!pause.heldByRule) return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
   }
-  if (context.questionKeys.has(normalizeQuestionText(pause.label))) {
+  if (context.questionKeys.has(normalizeQuestionText(ownLabel))) {
     return guard({ kind: "saved-answer-unused", category: "needs-fix", label: `saved answer not used: "${question}"`, causeText: question });
   }
   return guard({ kind: "question", category: "needs-candidate", label: `question: "${question}"`, causeText: question });

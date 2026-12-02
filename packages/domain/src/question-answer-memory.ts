@@ -184,6 +184,59 @@ export function isWorkdayErrorPauseId(fieldId: string): boolean {
   return /::workday-errors$|::workday-error::|::workday-error-\d+$/.test(fieldId);
 }
 
+/** (Track 122) The question text of a Workday error pause on a known field whose error says the field needs a value; the label is then the field's own. */
+export const WORKDAY_REQUIRED_QUESTION_PREFIX = "Workday says this field needs an answer: ";
+const WORKDAY_REQUIRED_TEXT = /^(?:the field .+ is required and must have a value|value required in field|this field is required(?: and must have a value)?)\.?$/i;
+const WORKDAY_NAMED_REQUIRED = /\bthe field (.+?) is required and must have a value\b/i;
+
+/** (Track 122) Workday's words for a required field left empty ("The field X is required and must have a value.", littelfuse.wd1's "Value required in field"). */
+export function isWorkdayRequiredErrorText(text: string): boolean {
+  return WORKDAY_REQUIRED_TEXT.test(text.replace(/\s+/g, " ").trim());
+}
+
+type WorkdayErrorPauseLike = { fieldId: string; label: string; question?: string; upload?: boolean };
+
+/**
+ * (Track 122) The field's own label when a Workday error pause says that field needs a value, else null: a pause on a
+ * known field (`<step>::workday-error::<id>`) made since Track 122 (its question starts with WORKDAY_REQUIRED_QUESTION_PREFIX;
+ * its label is the field's), or an older one labelled "<field label>: <Workday's text>" (the text possibly clipped with
+ * "…", as Samsung <run id>'s was); or an unattributed `<step>::workday-error-<n>` pause whose text names the field
+ * ("The field <label> is required and must have a value", UMB <run id>). Never an upload, a `::workday-errors` pause, or
+ * any other error.
+ */
+export function workdayRequiredFieldLabel(pause: WorkdayErrorPauseLike): string | null {
+  if (pause.upload) return null;
+  const label = pause.label.replace(/\s+/g, " ").trim();
+  if (/::workday-error::/.test(pause.fieldId)) {
+    if ((pause.question ?? "").startsWith(WORKDAY_REQUIRED_QUESTION_PREFIX)) return label || null;
+    const split = /^(.+?)\s*:\s*(the field .*|value required in field\.?|this field is required.*)$/i.exec(label);
+    if (!split) return null;
+    const own = split[1]!.trim();
+    const rest = split[2]!.trim();
+    if (isWorkdayRequiredErrorText(rest)) return own || null;
+    if (rest.endsWith("…")) {
+      const shown = rest.slice(0, -1).toLocaleLowerCase("en-US");
+      if (`the field ${own} is required and must have a value.`.toLocaleLowerCase("en-US").startsWith(shown)) return own || null;
+    }
+    return null;
+  }
+  if (/::workday-error-\d+$/.test(pause.fieldId)) {
+    const named = WORKDAY_NAMED_REQUIRED.exec(label) ?? WORKDAY_NAMED_REQUIRED.exec(pause.question ?? "");
+    return named ? named[1]!.trim() || null : null;
+  }
+  return null;
+}
+
+/** (Track 122) A Workday error pause that is the candidate's question (the field needs a value), not a fault. */
+export function isWorkdayRequiredFieldPause(pause: WorkdayErrorPauseLike): boolean {
+  return workdayRequiredFieldLabel(pause) !== null;
+}
+
+/** (Track 122) The answers-map key under which an answered unattributed Workday required-field error pause answers its field by label on the next walk. */
+export function workdayErrorLabelAnswerKey(stepName: string, fieldLabel: string): string {
+  return `${stepName}::workday-error-label::${normalizeQuestionText(fieldLabel)}`;
+}
+
 /** Why a question is never saved to, or reused from, question memory; null when it may be. First rule wins. */
 export function questionSaveBlocker(input: QuestionRuleInput): QuestionAnswerNotSavedReason | null {
   const { label } = input;

@@ -17,6 +17,7 @@ import {
 import {
   highSchoolPlaceOf,
   parseWorkdayUrl,
+  workdayErrorLabelAnswerKey,
   workdaySiteKey,
   type ApplicationProfile,
   type Candidate,
@@ -207,9 +208,13 @@ async function planWorkdayStep(
 
 /**
  * Turns the candidate's answers to earlier pauses into fills for this step:
- * a pause on the field itself, or a Workday error pause on it
- * (`workday-error::<field>`), which answers the field whatever the planner
- * decided (except a row removal), since Workday said the field needs it.
+ * a pause on the field itself (Track 122: whatever the planner decided, except
+ * a row removal, so a field the page would not take a saved answer into, or one
+ * Workday said needs a value, is never planned from the fact again over the
+ * candidate's answer), a Workday error pause on it (`workday-error::<field>`),
+ * or (Track 122) an unattributed Workday error pause naming its label
+ * (workdayErrorLabelAnswerKey); each answers the field whatever the planner
+ * decided (except a row removal).
  */
 function applyAnswers(
   step: WorkdayStep,
@@ -223,8 +228,11 @@ function applyAnswers(
   const next = decisions.map((decision): FillDecision => {
     const field = fields.get(decision.fieldId);
     if (!field) return decision;
-    const answer = decision.action === "pause" ? answers.get(`${step.name}::${decision.fieldId}`) : undefined;
-    const value = answer ?? (decision.action === "remove" ? undefined : answers.get(`${step.name}::workday-error::${decision.fieldId}`));
+    const removal = decision.action === "remove";
+    const own = removal ? undefined : answers.get(`${step.name}::${decision.fieldId}`);
+    const value = own
+      ?? (removal ? undefined : answers.get(`${step.name}::workday-error::${decision.fieldId}`))
+      ?? (removal ? undefined : answers.get(workdayErrorLabelAnswerKey(step.name, field.label)));
     if (value === undefined) return decision;
     const filled = answeredPauseDecision(field, value, null);
     if (filled) answered.set(decision.fieldId, value);

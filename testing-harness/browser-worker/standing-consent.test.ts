@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { BrowserField, RecognizedForm } from "@internship-agent/domain";
+import { isWorkdayDateSignedField, type BrowserField, type RecognizedForm } from "@internship-agent/domain";
 import {
   applicationWallKind,
   applicationWallReason,
@@ -15,6 +15,7 @@ import {
   planAutofill,
   SIGNATURE_QUESTION,
   standingDialogDecision,
+  standingFieldDecision,
   STANDING_DIALOG_TEXT_LIMIT,
   TEXT_MESSAGE_QUESTION,
   type BrowserPage,
@@ -99,6 +100,24 @@ describe("standing attestations in the planner", () => {
 
   it("never dates a lone Date box that has no signature beside it", () => {
     expect(decisionOf(form(text("when", "Date")), "when", BOTH_ON).action).toBe("pause");
+  });
+
+  it("dates Workday's CC-305 dateSignedOn box with today's date under the attestation setting only (Track 122)", () => {
+    const signedOn: BrowserField = { id: "formField-dateSignedOn", label: "Date", kind: "date", required: false };
+    const name = text("formField-name", "Name");
+    const standing: StandingInputs = { acceptDataConsent: false, signAttestations: true, today: "2026-12-01" };
+    expect(standingFieldDecision(signedOn, form(name, signedOn), standing)).toMatchObject({
+      action: "fill", value: "2026-12-01", basis: { kind: "standing_consent", setting: "sign_attestations", group: "signature-date" }
+    });
+    expect(standingFieldDecision({ ...signedOn, id: "Self Identify::formField-dateSignedOn" }, form(name, signedOn), standing)).toMatchObject({ action: "fill", value: "2026-12-01" });
+    expect(standingFieldDecision(signedOn, form(name, signedOn), { ...standing, signAttestations: false })).toBeNull();
+    expect(standingFieldDecision(signedOn, form(name, signedOn), undefined)).toBeNull();
+    const otherDate: BrowserField = { ...signedOn, id: "formField-startDate" };
+    expect(standingFieldDecision(otherDate, form(name, otherDate), standing)).toBeNull();
+    expect(isWorkdayDateSignedField("formField-dateSignedOn")).toBe(true);
+    expect(isWorkdayDateSignedField("Self Identify::formField-dateSignedOn")).toBe(true);
+    expect(isWorkdayDateSignedField("formField-dateSignedOnExtra")).toBe(false);
+    expect(isWorkdayDateSignedField("formField-startDate")).toBe(false);
   });
 
   it("checks an equal-opportunity acknowledgment box but never answers a sensitive list", () => {

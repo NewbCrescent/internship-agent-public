@@ -8,6 +8,7 @@ import {
   manualOnly,
   normalizeQuestionText,
   notSavedReasonText,
+  workdayRequiredFieldLabel,
   type AnswerInboxAnswer,
   type AnswerInboxSort,
   type BrowserRun,
@@ -189,7 +190,8 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
       for (const { index, pause, kind } of open) {
         const route = await openPauseRoute(pause, kind, found, mapper);
         if (!route.answerable) {
-          browserOnly.push({ number: index + 1, label: pause.label, hint: route.hint });
+          // (Track 122) A Workday required-field error pause is shown by the field's own label.
+          browserOnly.push({ number: index + 1, label: workdayRequiredFieldLabel(pause) ?? pause.label, hint: route.hint });
           continue;
         }
         const input = inputFor(pause, route.memory);
@@ -197,7 +199,7 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
         questions.push({
           fieldId: pause.fieldId,
           number: index + 1,
-          label: pause.label,
+          label: workdayRequiredFieldLabel(pause) ?? pause.label,
           input,
           options: input === "choice" || input === "choices" ? [...(pause.options ?? [])] : [],
           exclusive: input === "choices" ? (pause.options ?? []).filter(isExclusiveOption) : [],

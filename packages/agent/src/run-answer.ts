@@ -28,6 +28,7 @@ import {
   PROMOTABLE_FACT_KEYS,
   promotableFactValue,
   scopeKey,
+  workdayRequiredFieldLabel,
   workspaceProfileSchema,
   type BrowserRun,
   type CandidateFactKey,
@@ -92,8 +93,9 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function labelOf(pause: Pick<PauseRecord, "label">): string {
-  return clip(redactNoticeText(pause.label), 200);
+// (Track 122) A Workday required-field error pause is shown by the field's own label.
+function labelOf(pause: Pick<PauseRecord, "label" | "fieldId" | "question" | "upload">): string {
+  return clip(redactNoticeText(workdayRequiredFieldLabel(pause) ?? pause.label), 200);
 }
 
 function ref(id: string): string {

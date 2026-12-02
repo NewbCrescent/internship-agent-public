@@ -290,6 +290,11 @@ export function isSignatureDateLabel(label: string): boolean {
   return SIGNATURE_DATE.test(labelKey(label));
 }
 
+/** (Track 122) Workday's CC-305 self-identification date box (`formField-dateSignedOn`, littelfuse.wd1's Self Identify step, 2026-11-30): the date the form is signed. */
+export function isWorkdayDateSignedField(fieldId: string): boolean {
+  return /(?:^|::)formField-dateSignedOn$/.test(fieldId);
+}
+
 /** A text box that takes the candidate's typed name as an electronic signature. */
 export function isSignatureLabel(label: string): boolean {
   const key = labelKey(label);

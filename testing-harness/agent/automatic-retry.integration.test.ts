@@ -694,8 +694,9 @@ describe("pnpm pipeline:retry and Workday", () => {
     const report = await pass(database, dataDir, async () => strictWorkday());
     expect(report.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
     const run = listBrowserRuns(database, jobId)[0]!;
+    // (Track 122) The recovery round plans the field Workday named again as required and pauses on it with its own label.
     expect(run.pauses.filter((pause) => pause.status === "open").map((pause) => [pause.fieldId, pause.label])).toEqual([
-      ["My Information::workday-error::formField-referralCode", `Referral Code: ${errorText}`]
+      ["My Information::formField-referralCode", "Referral Code"]
     ]);
     const { deps, lines } = commandDeps(database, { dataDir: () => dataDir });
     expect(await runRetryCommand(["--held"], deps)).toBe(0);

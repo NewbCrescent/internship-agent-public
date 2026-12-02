@@ -302,6 +302,44 @@ describe("blocker board", () => {
     expect(text).toContain("By category: needs a fix 3, needs the candidate 3, site safeguard 1");
   });
 
+  it("files a Workday error report that says a field needs a value under the field's own question, and other Workday errors as fixes (Track 122)", async () => {
+    // The labels are the held runs' question text (PTC, Copart, UMB, Samsung, 2026-11-28 and 2026-11-30); the companies are fictional.
+    const sge = "Have you ever served as a “Special Government Employee”? (A Special Government Employee is an employee of a private sector organization who is assigned to a federal agency or who is part of the Information Technology Exchange Program (“ITEP”))";
+    const workday = { atsKind: "workday" as const };
+    seed((database) => {
+      candidate(database);
+      pausedJob(database, "Alpha Co", [pause("What are your annual salary expectations?: The field What are your annual salary expectations? is required and must have a value.", {
+        fieldId: "Application Questions 1 of 2::workday-error::formField-b165a1c01a8510013fa5bf3b11f10002", fieldKind: "text"
+      })], workday);
+      pausedJob(database, "Bravo Co", [pause("What is your desired compensation?", {
+        fieldId: "Application Questions::workday-error::formField-ded8cb16da7310017a52dbdc6c020005", fieldKind: "text",
+        question: "Workday says this field needs an answer: The field What is your desired compensation? is required and must have a value."
+      })], workday);
+      pausedJob(database, "Charlie Co", [pause("What locations are you open to relocating to?: The field What locations are you open to relocating to? is required and must have a value.", {
+        fieldId: "Application Questions 1 of 2::workday-error-1"
+      })], workday);
+      pausedJob(database, "Delta Co", [pause(`${sge}: The field Have you ever served as a “Special Governmen…`, {
+        fieldId: "Application Questions::workday-error::formField-57a91a094e20101cb6967e9ff4ad0000", fieldKind: "select", options: ["Select One", "Yes", "No"]
+      })], workday);
+      pausedJob(database, "Echo Co", [pause("Phone Device Type: Select a value.", { fieldId: "My Information::workday-error::formField-phoneType", fieldKind: "select" })], workday);
+    });
+    const result = await board();
+    const byCompany = (company: string) => result.blockers.filter((blocker) => blocker.companies.includes(company)).map(({ label, category }) => [label, category]);
+    expect(byCompany("Alpha Co")).toEqual([['question: "what are your annual salary expectations"', "needs-candidate"]]);
+    expect(byCompany("Bravo Co")).toEqual([['question: "what is your desired compensation"', "needs-candidate"]]);
+    expect(byCompany("Charlie Co")).toEqual([['question: "what locations are you open to relocating to"', "needs-candidate"]]);
+    expect(byCompany("Delta Co")).toEqual([[expect.stringMatching(/^question: "have you ever served as a /), "needs-candidate"]]);
+    expect(byCompany("Echo Co")).toEqual([[expect.stringMatching(/^workday: Workday error report: /), "needs-fix"]]);
+
+    // With the SGE question saved, the stop is a saved answer the run did not use (a fix: the stop re-check settles it).
+    seed((database) => {
+      saveQuestionAnswer(database, { candidateId: LOCAL_CANDIDATE_ID, question: sge, answerKind: "option", answer: "No", sourceRunId: null });
+    });
+    const saved = await board();
+    expect(saved.blockers.filter((blocker) => blocker.companies.includes("Delta Co")).map(({ label, category }) => [label, category]))
+      .toEqual([[expect.stringMatching(/^saved answer not used: "have you ever served as a /), "needs-fix"]]);
+  });
+
   it("files a saved fact the rules leave to the candidate (heldByRule) as that question, not as a saved fact left unused (Track 124)", async () => {
     seed((database) => {
       candidate(database);

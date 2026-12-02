@@ -115,6 +115,9 @@ export function classifyFieldRole(field: BrowserField): FieldRole {
   if (field.kind === "email") return "email";
   if (field.kind === "tel") return "phone";
   if (field.kind === "file") return classifyUploadRole(field.label, field.id);
+  // (Track 122) A question whose answers name disability (the CC-305 form's "Please check one of the boxes below:") is
+  // self-identification whatever its label.
+  if ((field.options ?? []).filter((option) => /\bdisabilit(?:y|ies)\b/i.test(option)).length >= 2) return "eeo";
   // The candidate's own pronoun question is the saved pronouns answer's (question-mapper.ts `pronouns`), not
   // self-identification, even worded "gender pronouns" (Strava, Track 82); only a label isOwnPronounsQuestion accepts is
   // read that way, so another person's "gender pronouns" or "gender identity and pronouns" still names gender and stays

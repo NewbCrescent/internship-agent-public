@@ -137,6 +137,8 @@ import {
   formatMultiSelectAnswer,
   standingConsentSettings,
   uncapturedSiteRun,
+  workdayErrorLabelAnswerKey,
+  workdayRequiredFieldLabel,
   workdaySiteKey,
   type QuestionAliasTarget,
   type QuestionResolution,
@@ -1603,15 +1605,22 @@ export async function recheckRunPauses(
     });
     return { resolution: resolutions.get(field.id), decision: plan.decisions.find((entry) => entry.fieldId === field.id), hit: hits.find((entry) => entry.fieldId === field.id) };
   };
-  for (const [index, pause] of run.pauses.entries()) {
-    if (pause.status !== "open") continue;
-    if (!pause.fieldKind || !(stopEligible(pause) || selfIdentificationStopEligible(pause))) {
+  for (const [index, stored] of run.pauses.entries()) {
+    if (stored.status !== "open") continue;
+    if (!stored.fieldKind || !(stopEligible(stored) || selfIdentificationStopEligible(stored))) {
       result.skipped += 1;
       continue;
     }
+    // (Track 122) A Workday required-field error pause is planned, looked up, and logged by the field's own label, never
+    // Workday's text, and planned under the field's own id (a Workday error id is never reused from question memory).
+    const workdayError = isWorkdayErrorPauseId(stored.fieldId);
+    const pause = workdayError ? { ...stored, label: workdayRequiredFieldLabel(stored) ?? stored.label } : stored;
+    const plannedId = workdayError
+      ? stored.fieldId.replace("::workday-error::", "::").replace(/::workday-error-(\d+)$/, "::workday-required-$1")
+      : stored.fieldId;
     // Planned as required: a pause record does not keep whether the field was optional.
     const field: BrowserField = {
-      id: pause.fieldId, label: pause.label, kind: pause.fieldKind, required: true,
+      id: plannedId, label: pause.label, kind: stored.fieldKind, required: true,
       ...(pause.options?.length ? { options: pause.options } : {}),
       ...(pause.multiple ? { multiple: true } : {})
     };
@@ -1651,7 +1660,7 @@ export async function recheckRunPauses(
         const key = decision.pause.key ?? null;
         const scope = decision.pause.scope ?? null;
         const held = decision.pause.heldByRule === true;
-        const clipped = pause.label.length >= PAUSE_LABEL_LIMIT || pause.label.endsWith("…");
+        const clipped = stored.label.length >= PAUSE_LABEL_LIMIT || stored.label.endsWith("…");
         const changed = clipped
           ? key === pause.suggestedKey && scope === pause.suggestedScope && held && pause.heldByRule !== true
           : key !== pause.suggestedKey || scope !== pause.suggestedScope || held !== (pause.heldByRule === true);
@@ -2591,7 +2600,8 @@ async function startWorkdayRun(
       decisions: walk.decisions.map(boundDecisionText), pauses: pauses.map(boundPauseQuestion), submittedAnswers: null, confirmationText: null, submissionApprovedAt: null, createdAt: now, updatedAt: now
     });
     runTraceOf(page)?.setRun(run.id);
-    if (walk.outcome === "blocked") {
+    // (Track 122) Evidence is saved whenever Workday showed errors, including a step a recovery round paused on.
+    if (walk.outcome === "blocked" || walk.workdayErrors.length > 0) {
       await saveWorkdayEvidenceQuietly({
         database, dataDir: options.dataDir, run: { id: run.id, jobId: run.jobId }, page, outcome: "workday-errors",
         detail: workdayErrorsDetail(walk), errors: walk.workdayErrors,
@@ -2631,6 +2641,14 @@ async function continueWorkdayRun(
   const drafter = options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir: options.dataDir, database }) : options.voiceDrafter;
   const reviewer = options.mode === "submit" ? null : options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer;
   const answers = new Map(run.pauses.filter((pause) => pause.status === "answered" && pause.answer !== null).map((pause) => [pause.fieldId, pause.answer!]));
+  // (Track 122) An answered unattributed Workday error pause that names its field (UMB's relocation locations) answers that field by label.
+  for (const pause of run.pauses) {
+    if (pause.status !== "answered" || pause.answer === null) continue;
+    const at = pause.fieldId.lastIndexOf("::workday-error-");
+    if (at < 0) continue;
+    const label = workdayRequiredFieldLabel(pause);
+    if (label) answers.set(workdayErrorLabelAnswerKey(pause.fieldId.slice(0, at), label), pause.answer);
+  }
   const page = asWorkdayPage(await openPage(run.applicationUrl));
   const context = workdayContext(database, {
     jobId: run.jobId, candidateId: LOCAL_CANDIDATE_ID, posting, variantId: run.variantId,
@@ -2643,7 +2661,8 @@ async function continueWorkdayRun(
       dataDir: options.dataDir, run: target, account: options.account
     }, options.mode === "submit" ? readWorkdayConfirmation : undefined);
     logStandingAcceptances(database, run.jobId, walk.decisions, run.decisions);
-    if (walk.outcome === "blocked") {
+    // (Track 122) Evidence is saved whenever Workday showed errors, including a step a recovery round paused on.
+    if (walk.outcome === "blocked" || walk.workdayErrors.length > 0) {
       await saveWorkdayEvidenceQuietly({
         database, dataDir: options.dataDir, run: target, page, outcome: "workday-errors",
         detail: workdayErrorsDetail(walk), errors: walk.workdayErrors,

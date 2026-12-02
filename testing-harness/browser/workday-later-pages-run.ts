@@ -19,6 +19,21 @@
  *   (d) (Track 111) on the Voluntary Disclosures step (a walk held there), a
  *       several-option choose leaves exactly its two options checked (the
  *       saved draft's box unchecked), and then one option leaves only it.
+ * And, on the fixture's `?errors=1` variant (Track 122; fixture: modelled from
+ * Copart <run id>'s trace, Samsung <run id>'s screencast, and littelfuse.wd1's
+ * 2026-11-30 visible text):
+ *   (e) a numbers-only box that drops the saved text answer, and a required
+ *       list with no saved answer, pause the step before any save, on the
+ *       fields themselves with their own labels, never as Workday errors;
+ *   (f) with the candidate's fictional answers, a list choice Workday's model
+ *       dropped is chosen again by the recovery round and the step saves on
+ *       the second Save and Continue;
+ *   (g) the same walk fills the CC-305 Self Identify step: the Name from the
+ *       profile, the Date with today's date under the attestation setting, and
+ *       the one disability box a fictional saved answer picks; it reaches Review;
+ *   (h) without the attestation setting, the Date skipped as optional is
+ *       refused ("Value required in field"), planned again as required, and
+ *       paused on with its own label.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -33,9 +48,11 @@ import {
   matchSelfIdentificationOption,
   planAutofill,
   walkWorkdayApplication,
-  type FieldResolution
+  WORKDAY_TEXT_NOT_KEPT_REASON,
+  type FieldResolution,
+  type StandingInputs
 } from "@internship-agent/browser";
-import type { BrowserField, RecognizedForm, SelfIdentificationAnswers } from "@internship-agent/domain";
+import type { BrowserField, FillDecision, RecognizedForm, SelfIdentificationAnswers } from "@internship-agent/domain";
 
 const PREFIX = "internship-agent-workday-later-pages-";
 const HOST_PATH = "fixturecorp.wd1.myworkdayjobs.com/External/job/US-Remote/Fixture-Intern_R0001/apply/applyManually";
@@ -59,6 +76,15 @@ const RELOCATION: FieldResolution = { status: "RESOLVED", key: "willing_to_reloc
 const PROFILE = { legalFirstName: "Jordan", legalLastName: "Rivera", email: "jordan@example.test" };
 
 type FixtureState = { step: number; saves: number; values: Record<string, string>; checked: string[] };
+type ErrorsState = { step: number; saves: number; stepSaves: Record<string, number>; sgeClicks: number; model: Record<string, string | string[] | undefined> };
+const COMP_ID = "formField-desiredCompensation";
+const SGE_ID = "formField-specialGovernmentEmployee";
+const DATE_ID = "formField-dateSignedOn";
+const DISABILITY_ID = "formField-disabilityStatus";
+const NO_DISABILITY = "No, I do not have a disability and have not had one in the past";
+/** The salary rule's fictional text answer, which a numbers-only box drops. */
+const SALARY: FieldResolution = { status: "RESOLVED", key: "salary_expectation", scope: "global", display: "Open to discussion", value: "Open to discussion" };
+const ERRORS_PROFILE = { ...PROFILE, fullName: "Jordan Rivera" };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -175,6 +201,83 @@ async function main(): Promise<void> {
       }
       await held.close();
     }
+
+    // (Track 122) The errors variant: a planner stub that applies the candidate's answer to any decision on its field,
+    // as workday-run's answer-wins rule does, with the fictional saved answers and standing settings of each scenario.
+    const errorAnswers = new Map<string, string>();
+    let disability: SelfIdentificationAnswers = {};
+    let standing: StandingInputs | undefined;
+    const planErrors = async (_step: unknown, form: RecognizedForm) => {
+      const resolutions = new Map<string, FieldResolution>();
+      for (const field of form.fields) {
+        if (field.id === COMP_ID) { resolutions.set(field.id, SALARY); continue; }
+        const saved = matchSelfIdentificationOption(field, disability);
+        if (saved) resolutions.set(field.id, { status: "SELF_IDENTIFIED", key: saved.key, option: saved.option });
+      }
+      const planned = planAutofill(form, { profile: ERRORS_PROFILE, resolutions, packageAnswers: [], variantId: null, ...(standing ? { standing } : {}) });
+      const decisions = planned.decisions.map((decision): FillDecision => {
+        const answer = errorAnswers.get(decision.fieldId);
+        if (answer === undefined) return decision;
+        const field = form.fields.find((entry) => entry.id === decision.fieldId);
+        const choose = field?.kind === "select" || field?.kind === "radio" || field?.kind === "checkbox";
+        return { fieldId: decision.fieldId, action: choose ? "choose" : "fill", value: answer, basis: null, reason: "The candidate's answer.", pause: null };
+      });
+      return { decisions, pauses: planned.pauses.filter((pause) => !errorAnswers.has(pause.fieldId)), safeguardHalt: planned.safeguardHalt };
+    };
+    const openIds = (walk: { pauses: Array<{ status: string; fieldId: string }> }) => walk.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId);
+    {
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1`);
+      const errorsWorkday = createWorkdayPage(tab);
+      const errorsState = () => tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+
+      // (e) No candidate answers: the dropped text and the unknown list pause the step before any save.
+      const walkE = await walkWorkdayApplication(errorsWorkday, planErrors, { mode: "fill" });
+      const openE = openIds(walkE);
+      check(walkE.outcome === "paused", `(e) outcome: ${walkE.outcome} (${walkE.errors.join(" | ")})`);
+      check(JSON.stringify([...openE].sort()) === JSON.stringify([`Application Questions::${COMP_ID}`, `Application Questions::${SGE_ID}`].sort()), `(e) open pauses: ${openE.join(" | ")}`);
+      const comp = walkE.pauses.find((pause) => pause.fieldId === `Application Questions::${COMP_ID}`);
+      check(comp?.label === "What is your desired compensation?" && comp.question.includes(WORKDAY_TEXT_NOT_KEPT_REASON), `(e) the compensation pause: ${comp?.label} / ${comp?.question}`);
+      check(!walkE.pauses.some((pause) => pause.fieldId.includes("workday-error")), "(e) a Workday-error pause was recorded");
+      check((await errorsState()).saves === 0, `(e) Save and Continue clicked ${(await errorsState()).saves} time(s)`);
+
+      // (f) + (g) The candidate's fictional answers; the attestation setting and a fictional saved disability answer for Self Identify.
+      errorAnswers.set(COMP_ID, "25");
+      errorAnswers.set(SGE_ID, "No");
+      disability = { eeo_disability_status: "no_disability" };
+      standing = { acceptDataConsent: false, signAttestations: true, today: "2026-12-01" };
+      const walkF = await walkWorkdayApplication(errorsWorkday, planErrors, { mode: "fill" });
+      const afterF = await errorsState();
+      check(afterF.stepSaves["Application Questions"] === 2, `(f) Application Questions saved after ${afterF.stepSaves["Application Questions"]} click(s)`);
+      check(afterF.model.desiredCompensation === "25" && afterF.model.specialGovernmentEmployee === "No", `(f) the model: ${JSON.stringify([afterF.model.desiredCompensation, afterF.model.specialGovernmentEmployee])}`);
+      check(afterF.sgeClicks === 2, `(f) list option clicks: ${afterF.sgeClicks}`);
+      check(walkF.outcome === "review", `(g) outcome: ${walkF.outcome} (${walkF.errors.join(" | ")} ${openIds(walkF).join(" | ")})`);
+      check(afterF.model.name === "Jordan Rivera", `(g) the Name: ${String(afterF.model.name)}`);
+      check(afterF.model.date === "12/01/2026", `(g) the Date: ${String(afterF.model.date)}`);
+      check(JSON.stringify(afterF.model.disability) === JSON.stringify([NO_DISABILITY]), `(g) the disability boxes checked: ${JSON.stringify(afterF.model.disability)?.length ?? 0}`);
+      check(afterF.stepSaves["Self Identify"] === 1, `(g) Self Identify saved after ${afterF.stepSaves["Self Identify"]} click(s)`);
+      const disabilityChoice = walkF.decisions.find((decision) => decision.fieldId === `Self Identify::${DISABILITY_ID}`);
+      check(disabilityChoice?.action === "choose" && disabilityChoice.basis?.kind === "fact", `(g) the disability decision: ${disabilityChoice?.action}`);
+      await tab.close();
+    }
+    {
+      // (h) No attestation setting: the Date skipped as optional is refused, planned again as required, and paused on.
+      errorAnswers.clear();
+      disability = { eeo_disability_status: "no_disability" };
+      standing = undefined;
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1&start=self`);
+      const walkH = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "fill" });
+      const afterH = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      const openH = openIds(walkH);
+      check(walkH.outcome === "paused", `(h) outcome: ${walkH.outcome} (${walkH.errors.join(" | ")})`);
+      check(JSON.stringify(openH) === JSON.stringify([`Self Identify::${DATE_ID}`]), `(h) open pauses: ${openH.join(" | ")}`);
+      check(walkH.pauses.find((pause) => pause.fieldId === `Self Identify::${DATE_ID}`)?.label === "Date", "(h) the Date pause does not carry its own label");
+      check(walkH.workdayErrors.length > 0, "(h) Workday's errors were not kept on the paused walk");
+      check(afterH.stepSaves["Self Identify"] === 1, `(h) Self Identify saved ${afterH.stepSaves["Self Identify"]} time(s)`);
+      check(JSON.stringify(afterH.model.disability) === JSON.stringify([NO_DISABILITY]), "(h) the disability box was not checked");
+      await tab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -184,7 +287,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":4}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":8}`);
 }
 
 main().catch((error) => {

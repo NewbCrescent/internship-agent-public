@@ -7,7 +7,7 @@ import {
   acknowledgeApplicationHolds, applicationHoldDelivered, closeProfileDatabase, getApplicationHold,
   getProfileDatabase, type ApplicationHold
 } from "@internship-agent/db";
-import type { WorkspaceProfile } from "@internship-agent/domain";
+import { workdayRequiredFieldLabel, type WorkspaceProfile } from "@internship-agent/domain";
 
 import {
   acquireHoldDeliveryGuard, candidateDeliveryRecipient, CHALLENGE_NOT_SENT_NOTICE, classifyOpenPauses
@@ -31,7 +31,11 @@ import type { PipelineReport } from "./pipeline-orchestrator";
 export type NoticeSection = "held" | "sent" | "awaiting" | "stopped" | "errors";
 export type NoticeItem = { key: string; section: NoticeSection; lines: string[]; hold?: ApplicationHold };
 /** Only what a notice may show: no answers, drafts, or question rewordings. */
-export type NoticePause = { label: string; status: "open" | "answered"; safeguard: boolean; sensitive: boolean; upload: boolean; fieldId?: string };
+export type NoticePause = {
+  label: string; status: "open" | "answered"; safeguard: boolean; sensitive: boolean; upload: boolean; fieldId?: string;
+  /** (Track 122) Read only to tell a Workday required-field error pause (the candidate's question) from a fault; never shown. */
+  question?: string;
+};
 export type NoticeLookup = {
   posting(jobId: string): { companyName: string; title: string } | null;
   latestRun(jobId: string): { id: string; status: string; pauses: ReadonlyArray<NoticePause> } | null;
@@ -167,7 +171,8 @@ function questionLines(pauses: ReadonlyArray<NoticePause>, actionableOnly = fals
     if (CAPTCHA_TOKEN.test(pause.label.trim())) return;
     if (UNLABELED.test(pause.label.trim())) { unlabeled += 1; return; }
     if (lines.length >= MAX_QUESTIONS) { more += 1; return; }
-    const label = clip(redactNoticeText(pause.label), 200);
+    // (Track 122) A Workday required-field error pause is shown by the field's own label.
+    const label = clip(redactNoticeText(workdayRequiredFieldLabel({ ...pause, fieldId: pause.fieldId ?? "" }) ?? pause.label), 200);
     const q = `Q${index + 1}`;
     if (kind === "correction") lines.push(`  ${q} fix this field in the browser: "${label}"`);
     else if (pause.safeguard) lines.push(`  ${q} CAPTCHA or safeguard, the one step the agent never does for you; solve it in the browser: "${label}"`);

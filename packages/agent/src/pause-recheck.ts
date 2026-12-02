@@ -11,6 +11,7 @@ import {
   factDefinitions,
   formatFactValue,
   isWorkdayErrorPauseId,
+  isWorkdayRequiredFieldPause,
   questionReuseBlocked,
   STANDARD_ANSWER_KEYS,
   textMessageTopic,
@@ -125,7 +126,7 @@ const ATTACHED_RESUME_FIELD_ID = "handshake-attached-resume";
  * Whether the stop re-check may look at this pause: an open question pause
  * with a recorded field kind; never a safeguard, upload, sensitive pause (see
  * selfIdentificationStopEligible), the attached-resume confirmation, the
- * security-code step, a Workday error report, a fault, or a page failure
+ * security-code step, a Workday error report other than a required-field one (Track 122), a fault, or a page failure
  * ("The agent could not fill …").
  */
 export function stopEligible(pause: PauseRecord): boolean {
@@ -145,7 +146,9 @@ export function selfIdentificationStopEligible(pause: PauseRecord): boolean {
 
 function questionStop(pause: PauseRecord): boolean {
   if (pause.status !== "open" || pause.safeguard || pause.upload || !pause.fieldKind) return false;
-  if (pause.fieldId === ATTACHED_RESUME_FIELD_ID || pause.fieldId === "site-security-code" || isWorkdayErrorPauseId(pause.fieldId)) return false;
+  if (pause.fieldId === ATTACHED_RESUME_FIELD_ID || pause.fieldId === "site-security-code") return false;
+  // (Track 122) A Workday error report that says its field needs a value is the candidate's question; any other is not.
+  if (isWorkdayErrorPauseId(pause.fieldId) && !isWorkdayRequiredFieldPause(pause)) return false;
   if (classifyOpenPauses([pause])[0]?.kind !== "question") return false;
   return !pause.question.startsWith("The agent could not fill");
 }
@@ -156,6 +159,8 @@ function questionStop(pause: PauseRecord): boolean {
  * upload field, a consent or attestation statement, or a text-message consent.
  */
 export function pauseReviewEligible(pause: PauseRecord, field: BrowserField): boolean {
+  // (Track 122) The AI review never sees a Workday error pause.
+  if (isWorkdayErrorPauseId(pause.fieldId)) return false;
   if (!stopEligible(pause)) return false;
   if (isSensitiveRole(classifyFieldRole(field))) return false;
   if (["file", "email", "tel", "unknown"].includes(field.kind)) return false;

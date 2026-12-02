@@ -171,7 +171,19 @@ const isYesNo = (options: string[]) => options.some(yes) && options.some(no);
 type Tier = (option: string) => boolean;
 
 /** The one self-identification category a field asks about, or null when it is not a voluntary EEO select, radio, or "mark all that apply" group. */
+const CC305_PROMPT = /^please (?:check|select|choose) one of the (?:boxes|options) below$/;
+
+/** (Track 122) The federal CC-305 disability question (Workday's Self Identify step, littelfuse.wd1): "Please check one of the boxes below:" over its Yes/No disability answers; its label names no category. */
+export function isCc305DisabilityQuestion(field: BrowserField): boolean {
+  if (field.kind !== "checkbox" && field.kind !== "radio" && field.kind !== "select") return false;
+  if (!CC305_PROMPT.test(normalize(field.label))) return false;
+  const options = (field.options ?? []).map(normalize);
+  return options.some((option) => /^yes,? i have (?:a disability|had a disability)\b/.test(option))
+    && options.some((option) => /^no,? i (?:do not|don't) have a disability\b/.test(option));
+}
+
 export function selfIdentificationCategory(field: BrowserField): SelfIdentificationCategory | null {
+  if (isCc305DisabilityQuestion(field)) return "disability";
   // (Track 95) Workday's "Please select the race/ethnicity which most accurately describes how you identify yourself." is drawn
   // as one checkbox per option (danaher.wd1, littelfuse.wd1) and asks for the one option that describes the candidate.
   const listGroup =

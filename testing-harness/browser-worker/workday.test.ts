@@ -8,12 +8,13 @@ import {
   markWorkdayResumeUpload,
   newWorkdayVerifyNotice,
   planAutofill,
+  workdayErrorFieldIds,
   workdayErrorPauses,
   workdayUploadState,
   WORKDAY_RECOVERY_PATTERNS,
   type WorkdayPageError
 } from "@internship-agent/browser";
-import { browserSessionSchema, parseWorkdayUrl, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
+import { browserSessionSchema, parseWorkdayUrl, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
 
 const FORM: RecognizedForm = {
   url: "https://fixture.wd1.myworkdayjobs.com/External/job/x/apply",
@@ -132,13 +133,26 @@ describe("Workday career sites", () => {
       fieldError("formField-phoneExtension", "Phone Extension", "The field Phone Extension is required and must have a value."),
       bannerError("Phone Extension: The field Phone Extension is required and must have a value.")
     ]);
+    // (Track 122) A required-value error is the candidate's question: the field's own label, Workday's text in the question.
     expect(pauses).toEqual([{
       fieldId: "workday-error::formField-phoneExtension",
-      label: "Phone Extension: The field Phone Extension is required and must have a value.",
-      question: "Phone Extension: The field Phone Extension is required and must have a value.",
+      label: "Phone Extension",
+      question: `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field Phone Extension is required and must have a value.`,
       suggestedKey: null, suggestedScope: null, safeguard: false, sensitive: false, upload: false,
       status: "open", answer: null, draft: null, fieldKind: "text"
     }]);
+  });
+
+  it("lists the form fields Workday's errors name, each once (Track 122)", () => {
+    expect(workdayErrorFieldIds(FORM, [
+      fieldError("formField-phoneExtension", "Phone Extension", "The field Phone Extension is required and must have a value."),
+      bannerError("Phone Device Type: Select a value."),
+      bannerError("Phone Extension: The field Phone Extension is required and must have a value."),
+      fieldError("formField-phoneExtension", "Phone Extension", "Enter numbers only.")
+    ])).toEqual(["formField-phoneExtension", "formField-phoneType"]);
+    expect(workdayErrorFieldIds(FORM, [bannerError("Phone Number and Phone Extension do not match.")])).toEqual([]);
+    expect(workdayErrorFieldIds(FORM, [fieldError("formField-jobTitle", "Job Title", "The field Job Title is required and must have a value.")])).toEqual([]);
+    expect(workdayErrorFieldIds(FORM, [{ fieldId: null, label: "Phone Extension", text: "Phone Extension is required.", source: "field" }])).toEqual([]);
   });
 
   it("attributes a banner error to the one field it names, and keeps the field's options", () => {

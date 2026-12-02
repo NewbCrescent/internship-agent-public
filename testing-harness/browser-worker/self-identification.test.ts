@@ -4,6 +4,7 @@ import {
   classifyFieldRole,
   HISPANIC_CHECKBOX_REASON,
   hispanicCheckboxChoice,
+  isCc305DisabilityQuestion,
   isIdentityQuestion,
   isOwnPronounsQuestion,
   matchSelfIdentificationOption,
@@ -1003,5 +1004,39 @@ describe("the saved pronouns answer only the candidate's own pronoun question (T
       expect(result.decisions[0], label).toMatchObject({ action: "choose", value: "Xe/Xem/Xyr", basis: { kind: "fact", key: "pronouns" } });
       expect(result.decisions[1], label).toMatchObject({ action: "fill", value: "xe/xem", basis: { kind: "fact", key: "pronouns" } });
     });
+  });
+});
+
+describe("Workday's CC-305 disability boxes (Track 122, fictional answers)", () => {
+  // The federal CC-305 form's wording, as littelfuse.wd1's Self Identify step showed it on 2026-11-30.
+  const CC305_OPTIONS = [
+    "Yes, I have a disability, or have had one in the past",
+    "No, I do not have a disability and have not had one in the past",
+    "I do not want to answer"
+  ];
+  const CC305: BrowserField = { id: "formField-disabilityStatus", label: "Please check one of the boxes below:", kind: "checkbox", required: false, options: CC305_OPTIONS };
+
+  it("reads the group as the disability question though its label names no category", () => {
+    expect(isCc305DisabilityQuestion(CC305)).toBe(true);
+    expect(classifyFieldRole(CC305)).toBe("eeo");
+    expect(selfIdentificationCategory(CC305)).toBe("disability");
+    expect(pick(CC305, { eeo_disability_status: "no_disability" })).toBe(CC305_OPTIONS[1]);
+    expect(pick(CC305, { eeo_disability_status: "has_disability" })).toBe(CC305_OPTIONS[0]);
+    expect(pick(CC305, {})).toBeNull();
+    const result = plan([CC305], [[CC305.id, { status: "SELF_IDENTIFIED", key: "eeo_disability_status", option: CC305_OPTIONS[1]! }]]);
+    expect(result.decisions[0]).toMatchObject({ action: "choose", value: CC305_OPTIONS[1], basis: { kind: "fact", key: "eeo_disability_status" } });
+    const unsaved = plan([{ ...CC305, required: true }], [[CC305.id, { status: "UNAVAILABLE" }]]);
+    expect(unsaved.decisions[0]).toMatchObject({ action: "pause" });
+    expect(unsaved.pauses[0]).toMatchObject({ sensitive: true });
+  });
+
+  it("does not read the same prompt over other answers as CC-305, and keeps a disability list eeo under another label", () => {
+    const other: BrowserField = { ...CC305, options: ["I agree", "I do not agree"] };
+    expect(isCc305DisabilityQuestion(other)).toBe(false);
+    expect(classifyFieldRole(other)).not.toBe("eeo");
+    expect(selfIdentificationCategory(other)).toBeNull();
+    const relabelled: BrowserField = { ...CC305, label: "Form CC-305 answers" };
+    expect(isCc305DisabilityQuestion(relabelled)).toBe(false);
+    expect(classifyFieldRole(relabelled)).toBe("eeo");
   });
 });

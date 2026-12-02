@@ -177,7 +177,8 @@ export async function runPipelinePass(options: {
             const run = listBrowserRuns(database, jobId)[0];
             return run ? {
               id: run.id, status: run.status,
-              pauses: run.pauses.map(({ label, status, safeguard, sensitive, upload, fieldId }) => ({ label, status, safeguard, sensitive, upload, fieldId }))
+              // (Track 122) The question is passed only to tell a Workday required-field error pause from a fault; it is never shown.
+              pauses: run.pauses.map(({ label, status, safeguard, sensitive, upload, fieldId, question }) => ({ label, status, safeguard, sensitive, upload, fieldId, question }))
             } : null;
           },
           recordSaved: (jobId) => existsSync(applicationRecordPdfPath(dataDir, jobId)),

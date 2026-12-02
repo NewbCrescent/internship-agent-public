@@ -30,7 +30,7 @@ import {
   renderHtmlToPdf,
   submitAndConfirm
 } from "@internship-agent/browser";
-import type { ApplicationHistory, EducationRow, ResumeDocument } from "@internship-agent/domain";
+import { WORKDAY_REQUIRED_QUESTION_PREFIX, type ApplicationHistory, type EducationRow, type ResumeDocument } from "@internship-agent/domain";
 import { renderResumeDocumentHtml } from "@internship-agent/resume";
 
 const FIXTURE_RESUME: ResumeDocument = {
@@ -575,8 +575,9 @@ async function main(): Promise<void> {
   await blockedWorkday.enterApplication();
   const blocked = await walkWorkdayApplication(blockedWorkday, async () => ({ decisions: [], pauses: [], safeguardHalt: false }), { mode: "fill" });
   if (blocked.outcome !== "blocked" || !blocked.errors.some((error) => error.includes("First Name is required"))) failures.push("workday: validation errors were not reported");
-  // Each Workday error is its own pause, "<field label>: <Workday's text>", on the field's own
-  // id; the banner repeating the inline errors adds none.
+  // Each Workday error is its own pause on the field's own id; the banner repeating the inline errors adds none. (Track 122)
+  // A required-value error carries the field's own label and Workday's text in its question; the empty planner makes the
+  // recovery round apply nothing, so the step is not saved again.
   const missingIds = await blockedTab.$$eval("[data-fixture-error]", (nodes) =>
     nodes.map((node) => node.closest('[data-automation-id^="formField-"]')?.getAttribute("data-automation-id") ?? ""));
   const errorPauses = blocked.pauses.filter((pause) => pause.status === "open" && pause.fieldId.startsWith("My Information::workday-error"));
@@ -585,7 +586,9 @@ async function main(): Promise<void> {
     failures.push(`workday: expected one pause per missing field (${expectedIds.join()}), got ${blocked.pauses.map((pause) => pause.fieldId).join()}`);
   }
   const firstNamePause = blocked.pauses.find((pause) => pause.fieldId === "My Information::workday-error::formField-legalName--firstName");
-  if (firstNamePause?.label !== "First Name: The field First Name is required and must have a value.") failures.push(`workday: the First Name error pause reads "${firstNamePause?.label}"`);
+  if (firstNamePause?.label !== "First Name" || firstNamePause.question !== `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field First Name is required and must have a value.`) {
+    failures.push(`workday: the First Name error pause reads "${firstNamePause?.label}" / "${firstNamePause?.question}"`);
+  }
   const blockedEvidence = await captureWorkdayEvidence(blockedWorkday, "workday-errors", { detail: "x", errors: blocked.workdayErrors });
   if (!blockedEvidence.invalidFields.some((field) => field.ref === "formField-legalName--firstName" && field.label === "First Name")) {
     failures.push(`workday: the evidence does not list First Name's error (${JSON.stringify(blockedEvidence.invalidFields)})`);
