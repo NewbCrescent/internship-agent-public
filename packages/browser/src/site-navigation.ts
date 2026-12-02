@@ -256,9 +256,10 @@ const MAX_HOPS = 4;
 /**
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
  * iCIMS's "either does not exist or is no longer open" notice, which iCIMS draws in its same-host content frame, SmartRecruiters'
- * "This job has expired").
+ * "This job has expired", and Phenom career sites' expired-job views (Cisco's "We are not accepting new applications for this role",
+ * MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130)).
  */
-const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this job is no longer (?:open|available|accepting applications)|this job has expired|this (?:position|posting|job) (?:has been filled|is closed|has closed|is no longer available)|no longer accepting applications|(?:that|this) job does not exist or is not currently active|this job may be no longer available|the page you are looking for no longer exists|the job (?:that )?you were looking for (?:either )?does not exist or is no longer open)\b/i;
+const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this job is no longer (?:open|available|accepting applications)|this job has expired|this (?:position|posting|job) (?:has been filled|is closed|has closed|is no longer available)|no longer accepting applications|(?:that|this) job does not exist or is not currently active|this job may be no longer available|the page you are looking for no longer exists|the job (?:that )?you were looking for (?:either )?does not exist or is no longer open|(?:we are|we're) not accepting new applications for this (?:role|position|job)|the job you are trying to apply for is no longer available)\b/i;
 
 /**
  * Ashby's page for a posting or job board it no longer serves ("The page you requested was not found", seen 2026-11-26 on a board
@@ -269,7 +270,9 @@ const ASHBY_NOT_FOUND = /\bthe (?:page|job) you requested was not found\b/i;
 
 /**
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
- * iCIMS's frame notice, SmartRecruiters' "This job has expired", and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
+ * iCIMS's frame notice, SmartRecruiters' "This job has expired", Phenom career sites' expired-job views (Cisco's "We are not accepting
+ * new applications for this role", MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130),
+ * and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
  * pages: "The page you requested was not found" and "The job you requested was not found"); the matched words, or null. Pure.
  */
 export function closedPostingNotice(bodyText: string, url?: string): string | null {

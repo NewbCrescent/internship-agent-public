@@ -793,21 +793,50 @@ const PRE_SUBMIT_OUTCOMES: ReadonlySet<string> = new Set(["workday-account", "wo
 /** Timeline notes that show a submit was approved, attempted, reopened, or recorded for the job. */
 const SUBMIT_ATTEMPT_NOTES = [AUTO_SUBMIT_EVENT, APPROVAL_EVENT_PREFIX, "Automatic submission failed: ", POSSIBLE_SUBMISSION_NOTE, REOPENED_UNSUBMITTED_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX];
 
-/** Why the job's record shows a submit may have been attempted, or null when nothing does. */
+/** The timeline notes that reopen a possible submission as not submitted (with positive evidence or on the candidate's verdict). */
+const REOPEN_NOTES = [REOPENED_UNSUBMITTED_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX];
+
+/**
+ * Why the job's record shows a submit may have been attempted, or null when
+ * nothing does. An attempt a later reopen settled does not count (Track 130):
+ * a cancelled run with no confirmation and no confirmed, ambiguous,
+ * truncated, or unavailable receipt, reopened as not submitted or on the
+ * candidate's verdict at or after its approval and before the job's next run;
+ * that run's post-submit evidence; and approval, failure, possible-submission,
+ * and reopen notes at or before the newest reopen.
+ */
 export function jobSubmitAttempt(database: DatabaseSync, dataDir: string, jobId: string): string | null {
-  for (const run of listBrowserRuns(database, jobId)) {
-    if (run.submissionApprovedAt || (run.confirmationText ?? "").trim() || run.status === "submitted" || run.status === "submitting") {
+  const events = listApplicationEvents(database, jobId);
+  const runs = listBrowserRuns(database, jobId);
+  const reopens = events.filter((event) => REOPEN_NOTES.some((note) => (event.detail ?? "").startsWith(note)));
+  const latestReopenAt = reopens.length > 0 ? Math.max(...reopens.map((event) => Date.parse(event.createdAt))) : null;
+  const settledRunIds = new Set<string>();
+  for (const run of runs) {
+    if (run.status !== "cancelled" || (run.confirmationText ?? "").trim() || applicationReceiptConfirmed(database, run.id)) continue;
+    const check = readApplicationReceiptCheck(database, run.id);
+    if (check && check.result !== "absent") continue;
+    const from = Date.parse(run.submissionApprovedAt ?? run.createdAt);
+    const nextRun = runs.filter((entry) => Date.parse(entry.createdAt) > Date.parse(run.createdAt))
+      .map((entry) => Date.parse(entry.createdAt)).sort((left, right) => left - right)[0];
+    if (reopens.some((event) => Date.parse(event.createdAt) >= from && (nextRun === undefined || Date.parse(event.createdAt) <= nextRun))) {
+      settledRunIds.add(run.id);
+    }
+  }
+  for (const run of runs) {
+    if (run.status === "submitted" || run.status === "submitting" || (run.confirmationText ?? "").trim()
+      || (run.submissionApprovedAt && !settledRunIds.has(run.id))) {
       return `its run ${run.id.slice(0, 8)} had a submit approval or confirmation, so a submit may have been attempted.`;
     }
-    if (readApplicationReceiptCheck(database, run.id) || applicationReceiptConfirmed(database, run.id)) {
+    if (applicationReceiptConfirmed(database, run.id) || (readApplicationReceiptCheck(database, run.id) && !settledRunIds.has(run.id))) {
       return `its run ${run.id.slice(0, 8)} has a receipt check, so a submit may have been attempted.`;
     }
   }
-  const events = listApplicationEvents(database, jobId);
-  if (events.some((event) => event.toStatus === "SUBMITTED" || SUBMIT_ATTEMPT_NOTES.some((note) => (event.detail ?? "").startsWith(note)))) {
+  if (events.some((event) => event.toStatus === "SUBMITTED" || (SUBMIT_ATTEMPT_NOTES.some((note) => (event.detail ?? "").startsWith(note))
+    && !(latestReopenAt !== null && Date.parse(event.createdAt) <= latestReopenAt)))) {
     return "its timeline records a submit approval, attempt, or submission, so a submit may have been attempted.";
   }
-  const evidence = readJobEvidence(dataDir, jobId).find((entry) => !PRE_SUBMIT_OUTCOMES.has(entry.outcome));
+  const evidence = readJobEvidence(dataDir, jobId)
+    .find((entry) => !PRE_SUBMIT_OUTCOMES.has(entry.outcome) && !(entry.runId !== null && settledRunIds.has(entry.runId)));
   if (evidence) return `its evidence of ${evidence.capturedAt} records ${evidence.outcome} after a submit click, so a submit may have been attempted.`;
   if (listOutcomeEvents(database, jobId).length > 0) return "an employer outcome is recorded for it.";
   return null;
@@ -823,7 +852,12 @@ const JOB_LEVEL_REQUEUE: ReadonlySet<HoldReason> = new Set<HoldReason>(["automat
  * any run was saved), or why not: the job is ready for review,
  * no submit was ever attempted (no approval or submit note, no submit
  * approval, confirmation, or receipt check on any run, no post-submit
- * evidence, no employer outcome), the hold is at the given revision, the
+ * evidence, no employer outcome; an attempt a later reopen settled (a
+ * cancelled run with no confirmation or confirmed, ambiguous, truncated, or
+ * unavailable receipt, reopened as not submitted or on the candidate's
+ * verdict before the job's next run; its post-submit evidence; notes at or
+ * before the newest reopen) does not count (Track 130)), the hold is at the
+ * given revision, the
  * current observation still matches it, and the recheck was not used for it.
  */
 function verifiedJobHold(database: DatabaseSync, dataDir: string, jobId: string, fix: VerifiedHoldFix): ApplicationHold | string {

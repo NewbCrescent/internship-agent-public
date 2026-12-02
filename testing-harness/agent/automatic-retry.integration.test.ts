@@ -59,6 +59,7 @@ import {
   AutomaticRetryRefused,
   automaticRetryBlocker,
   automaticSubmissionsSince,
+  CANDIDATE_VERDICT_REOPEN_PREFIX,
   closeUnsubmittedBlocker,
   closeUnsubmittedRun,
   continueBrowserRun,
@@ -974,6 +975,61 @@ describe("verified job-level hold requeue (--job)", () => {
       decisions: [], pauses: [], submittedAnswers: null, confirmationText: null, submissionApprovedAt: null, createdAt: now, updatedAt: now, ...extra
     });
   };
+  const backdate = (database: DatabaseSync, eventId: string, at: number) =>
+    database.prepare("UPDATE application_events SET created_at = ? WHERE id = ?").run(new Date(at).toISOString(), eventId);
+
+  /**
+   * Track 130: MITRE's record shape (names fictional) before the stop: an
+   * auto-submit approval on a run whose click failed, a fresh absent receipt
+   * check, post-submit evidence, and the candidate's-verdict reopen, all
+   * before the job-level stop. Returns the current job-level hold.
+   */
+  async function settledAttempt(database: DatabaseSync, dataDir: string, jobId: string) {
+    const stop = listApplicationEvents(database, jobId).filter((event) => (event.detail ?? "").startsWith("Automatic browser run needs you: ")).at(-1)!;
+    const T = Date.parse(stop.createdAt);
+    const hour = 3_600_000;
+    const run = liveRun(database, jobId, "cancelled", {
+      createdAt: new Date(T - 3 * hour).toISOString(), updatedAt: new Date(T - hour).toISOString(), submissionApprovedAt: new Date(T - 3 * hour).toISOString()
+    });
+    recordApplicationReceipt(database, { jobId, runId: run.id }, "absent", null, run.submissionApprovedAt!, new Date(T - hour - 2_000).toISOString());
+    await savePostSubmitEvidence({
+      database, dataDir, run, page: fakePage(),
+      evidence: { outcome: "unknown", url: "https://boards.greenhouse.io/example/jobs/2", bodyText: "", invalidFields: [], alertText: "", challenge: null }
+    });
+    const approval = logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `${AUTO_SUBMIT_EVENT}.` });
+    const failure = logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: "Automatic submission failed: locator.click: Timeout 30000ms exceeded." });
+    const reopen = logApplicationEvent(database, {
+      jobId, fromStatus: "APPLYING", toStatus: "READY_FOR_REVIEW", detail: `${CANDIDATE_VERDICT_REOPEN_PREFIX}The candidate, fixture: retry`
+    });
+    backdate(database, approval.id, T - 3 * hour);
+    backdate(database, failure.id, T - 3 * hour + 60_000);
+    backdate(database, reopen.id, T - hour);
+    const hold = refreshApplicationHolds(database, dataDir).find((item) => item.key === `job:${jobId}`)!;
+    expect(hold).toMatchObject({ runId: null, owner: "manager", reason: "automation-fault" });
+    return { run, hold };
+  }
+
+  it("requeues a job-level stop logged after a candidate-verdict reopen of an earlier possible submission (Track 130)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-job-hold-");
+    const { jobId } = await jobStoppedBeforeRun(database, dataDir);
+    const { hold } = await settledAttempt(database, dataDir, jobId);
+    expect(verifiedJobHoldBlocker(database, dataDir, jobId, { revision: hold.revision, recheck: RECHECK })).toBeNull();
+
+    const before = snapshot(database);
+    const dry = commandDeps(database, { dataDir: () => dataDir, acquireLock: () => { throw new Error("a dry run must not take the lock"); } });
+    expect(await runRetryCommand(jobArgs(jobId, hold.revision, ["--dry-run"]), dry.deps)).toBe(0);
+    expect(dry.lines.at(-1)).toBe("Dry run: would retry 1; skipped 0; nothing written.");
+    expect(snapshot(database)).toEqual(before);
+
+    const { deps, lines } = commandDeps(database, { dataDir: () => dataDir });
+    expect(await runRetryCommand(jobArgs(jobId, hold.revision), deps)).toBe(0);
+    expect(lines).toContain("Retried 1; skipped 0.");
+    expect(details(database, jobId).at(-1)).toBe(`Automatic run retried after a fix: ${REASON}`);
+    expect(refreshApplicationHolds(database, dataDir).filter((item) => item.jobId === jobId)).toEqual([]);
+    database.close();
+  });
+
   const REFUSED: Refusal[] = [
     ["a run that is not cancelled exists", (database, _dataDir, jobId) => { liveRun(database, jobId, "paused-needs-input"); }, /has a browser run that is not cancelled .*use --run/],
     ["the revision is not the current one", () => 2, /the hold revision changed/],
@@ -1000,6 +1056,30 @@ describe("verified job-level hold requeue (--job)", () => {
       const run = liveRun(database, jobId, "cancelled");
       recordApplicationReceipt(database, { jobId, runId: run.id }, "confirmed", "a".repeat(32), run.createdAt, new Date().toISOString());
     }, /has a receipt check/],
+    // Track 130: an attempt a candidate-verdict reopen settled no longer counts, but anything after or beyond it still refuses.
+    ["a run started after a candidate-verdict reopen had a submit approval", async (database, dataDir, jobId) => {
+      const { hold } = await settledAttempt(database, dataDir, jobId);
+      liveRun(database, jobId, "cancelled", { submissionApprovedAt: new Date(Date.now() - 60_000).toISOString() });
+      return hold.revision;
+    }, /had a submit approval or confirmation/],
+    ["the reopened run's receipt was later confirmed", async (database, dataDir, jobId) => {
+      const { run, hold } = await settledAttempt(database, dataDir, jobId);
+      recordApplicationReceipt(database, { jobId, runId: run.id }, "confirmed", "a".repeat(32), run.submissionApprovedAt!, new Date().toISOString());
+      expect(applicationReceiptConfirmed(database, run.id)).toBe(true);
+      return hold.revision;
+    }, /had a submit approval or confirmation/],
+    ["an approval note was logged after a candidate-verdict reopen", async (database, dataDir, jobId) => {
+      const { hold } = await settledAttempt(database, dataDir, jobId);
+      logApplicationEvent(database, { jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW", detail: `${AUTO_SUBMIT_EVENT}.` });
+      return hold.revision;
+    }, /timeline records a submit approval, attempt, or submission/],
+    ["a SUBMITTED event was logged before a candidate-verdict reopen", async (database, dataDir, jobId) => {
+      const { hold } = await settledAttempt(database, dataDir, jobId);
+      const reopenAt = Date.parse(listApplicationEvents(database, jobId).find((event) => (event.detail ?? "").startsWith(CANDIDATE_VERDICT_REOPEN_PREFIX))!.createdAt);
+      const submitted = logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "SUBMITTED", detail: "Submitted." });
+      backdate(database, submitted.id, reopenAt - 60_000);
+      return hold.revision;
+    }, /timeline records a submit approval, attempt, or submission/],
     ["the hold is not manager-owned", (database, _dataDir, jobId) => {
       database.prepare("UPDATE application_holds SET owner = 'candidate' WHERE hold_key = ?").run(`job:${jobId}`);
     }, /no active manager-owned job-level automation fault/]

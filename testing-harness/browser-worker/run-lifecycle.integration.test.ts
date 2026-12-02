@@ -4142,6 +4142,25 @@ describe("runs that never reached an application form", () => {
     database.close();
   });
 
+  it("reads a Phenom career site's expired-job page as PostingClosed (Track 130)", async () => {
+    const database = disposableDatabase();
+    const jobId = qualifiedExternalJob(database);
+    const url = "https://careers.fixturenetworks.example/global/en/job/FIXNETGLOBAL0000001EXTERNALENGLOBAL/Security-Engineer-Intern";
+    // Shaped like Cisco's Phenom expired-job view (captured 2026-12-02; company fictional): no form and no Apply-like control.
+    const page = fakePage({
+      url,
+      title: "Security Engineer Intern",
+      controls: [],
+      body: "Thanks for your interest in Fixture Networks. We are not accepting new applications for this role at this time. Please check back later for updates or explore other opportunities with us.\nMaybe you would like to consider the Categories below :"
+    });
+    const stopped = start(database, jobId, url, page, true);
+    await expect(stopped).rejects.toBeInstanceOf(PostingClosed);
+    await expect(stopped).rejects.toThrow(/^The posting page at careers\.fixturenetworks\.example says "We are not accepting new applications for this role": the posting looks closed/);
+    expect(page.filled.size).toBe(0);
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    database.close();
+  });
+
   it("names a careers page that shows only sign-in choices, on automatic and candidate-started runs", async () => {
     const url = "https://careers.fixturerobotics.example/careers/apply?pid=0000000000001";
     for (const automatic of [true, false]) {

@@ -359,6 +359,15 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
     expect(closedPostingNotice(ASHBY_JOB_GONE, "https://careers.fixturerobotics.example/jobs/1002")).toBeNull();
     expect(closedPostingNotice(ASHBY_JOB_GONE)).toBeNull();
     expect(closedPostingNotice("Robotics Software Intern\nThis job has expired\nSorry, this job has expired\nSHARE THIS JOB\nI'm interested")).toBe("This job has expired");
+    // Phenom career sites' expired-job views, captured 2026-12-02 (Track 130; company names fictional).
+    expect(closedPostingNotice("Thanks for your interest in Fixture Networks. We are not accepting new applications for this role at this time. Please check back later for updates or explore other opportunities with us.\nMaybe you would like to consider the Categories below :"))
+      .toBe("We are not accepting new applications for this role");
+    expect(closedPostingNotice("Thanks for your interest in Fixture Networks. We’re not accepting new applications for this position at this time."))
+      .toBe("We're not accepting new applications for this position");
+    expect(closedPostingNotice("Internships in Fixture AI\nWe’re sorry…the job you are trying to apply for is no longer available.\nMaybe you would like to consider the Categories below :"))
+      .toBe("the job you are trying to apply for is no longer available");
+    expect(closedPostingNotice("Security Engineer Intern\nWe are accepting new applications for this role through December.\nApply")).toBeNull();
+    expect(closedPostingNotice("We are not accepting new applications by email; apply online.\nApply")).toBeNull();
   });
 
   it("names a page that offers only sign-in choices", () => {

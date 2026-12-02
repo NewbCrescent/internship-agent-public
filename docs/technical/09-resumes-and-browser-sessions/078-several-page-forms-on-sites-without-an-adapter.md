@@ -1,5 +1,6 @@
 **Several-page forms on sites without an adapter (Track 74).**
 On 2026-11-27 four applications were held only by the several-page stop: two Paylocity applications ("Next Step", "Step 1 of 5") and two Phenom career sites, MITRE's and a second Phenom career site ("Next", `step=1` in the apply page's address).
+On 2026-12-02 (Track 130) the three applications still held by that stop (Aptima's Paylocity form and Cisco's and MITRE's Phenom forms) had been stopped before the stepped walk merged and never opened again; Cisco's posting has since closed, and the stops are released with pnpm pipeline:retry --job <ref> --verified-hold.
 On an unknown or approval-only kind, a page with a Next control and no submit control that also shows its step count ("Step 1 of 5" or "Step 2/4" in its text, or `step=<n>` in its address) is walked step by step instead of stopped (`readStepProgress`, `steppedWalkEligible`, `walkSteppedForm` in `packages/browser/src/stepped-form.ts`).
 Oracle Cloud HCM Candidate Experience, iCIMS, Handshake, and Workday pages are never walked this way, and a page without a step count keeps today's several-page stop.
 Each step rejects a cookie banner first (reject or necessary-only, never accept), is planned with the same planner and inputs as a one-page form, and is filled; fields already filled on an earlier step of the walk are not planned again.
