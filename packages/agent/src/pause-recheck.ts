@@ -4,6 +4,7 @@ import { findQuestionAliases, getCurrentFact, getCurrentQuestionAnswer, getJobPo
 import { classifyFieldRole, isOwnPronounsQuestion, isSensitiveRole, type FieldResolution } from "@internship-agent/browser";
 import {
   aiReviewMatchReason,
+  applicationChoiceFactKey,
   aliasScopeAllowed,
   candidateFactKeySchema,
   classifyStandingStatement,
@@ -162,6 +163,7 @@ export function pauseReviewEligible(pause: PauseRecord, field: BrowserField): bo
   // (Track 122) The AI review never sees a Workday error pause.
   if (isWorkdayErrorPauseId(pause.fieldId)) return false;
   if (!stopEligible(pause)) return false;
+  if (applicationChoiceFactKey(field.label, field.kind, field.options)) return false;
   if (isSensitiveRole(classifyFieldRole(field))) return false;
   if (["file", "email", "tel", "unknown"].includes(field.kind)) return false;
   if (classifyStandingStatement(field.label).groups.length > 0) return false;

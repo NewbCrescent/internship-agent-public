@@ -661,6 +661,18 @@ describe("known-answer gaps from the 2026-11-25 pass (posting wordings, no candi
 });
 
 describe("known-answer gaps from the 2026-11-26 pass (Track 43)", () => {
+  it("maps the exact any-employer wording only in US context (Track 125)", async () => {
+    const stem = "Are you legally authorized to work in the United States without restrictions for any employer";
+    const label = `${stem} (such as U.S. citizen, lawful permanent resident, asylee, or refugee?)?`;
+    expect(await mapper.map(label, { countryCode: "US", postingCountryCode: "US" })).toMatchObject({
+      status: "MAPPED", key: "unrestricted_us_work_authorization", scope: { kind: "global" }
+    });
+    expect(await mapper.map(label, { countryCode: "CA", postingCountryCode: "US" })).toMatchObject({ status: "AMBIGUOUS" });
+    expect(await mapper.map(label, { countryCode: "US", postingCountryCode: "CA" })).toMatchObject({ status: "AMBIGUOUS" });
+    expect(await mapper.map(`${stem} and pass a clearance check?`)).toMatchObject({ status: "AMBIGUOUS" });
+    expect(await mapper.map(`${stem} (including a valid work permit)?`)).toMatchObject({ status: "AMBIGUOUS" });
+  });
+
   it("maps an unrestricted right to work in the United States to its derived key, never another country", async () => {
     expect(await mapper.map("Do you have the unrestricted right to work in the United States?")).toMatchObject({
       status: "MAPPED", key: "unrestricted_us_work_authorization", scope: { kind: "global" }

@@ -10,7 +10,7 @@ import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type Educat
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
-import { otherDegreeGraduationQuestion, savedFactOptionHold } from "@internship-agent/domain";
+import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
@@ -318,6 +318,43 @@ function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecisi
 
 function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   const resolution = ownPronounsOnly(field, inputs.resolutions.get(field.id));
+  const choiceKey = applicationChoiceFactKey(field.label, field.kind, field.options);
+  if (choiceKey) {
+    const scope = choiceKey === "conflict_of_interest" ? "global" : "country:US";
+    const linked = (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") &&
+      resolution.key === choiceKey && resolution.scope === scope;
+    return requiredChoicePause(field, "This application-specific choice needs your answer.", linked ? choiceKey : null, linked ? scope : null);
+  }
+  const anyEmployer = anyEmployerAuthorizationQuestion(field.label);
+  if (anyEmployer) {
+    const linked = anyEmployer === "exact" && (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") &&
+      resolution.key === "unrestricted_us_work_authorization" && resolution.scope === "global";
+    if (linked && resolution.status === "RESOLVED" && typeof resolution.value === "boolean" &&
+        (field.kind === "select" || field.kind === "radio") && !field.multiple) {
+      const option = anyEmployerAuthorizationOption(resolution.value, field.options ?? []);
+      if (option) {
+        return {
+          fieldId: field.id, action: "choose", value: option, basis: { kind: "fact", key: resolution.key, scope: resolution.scope },
+          reason: "Your saved answers establish the unrestricted work-authorization option.", pause: null
+        };
+      }
+    }
+    return requiredChoicePause(field, "This unrestricted authorization question needs a matching saved answer and exactly one matching choice.",
+      linked ? "unrestricted_us_work_authorization" : null, linked ? "global" : null);
+  }
+  if (resolution?.status === "RESOLVED" && resolution.key === "authorized_to_work" &&
+      field.options && permitQualifiedAuthorizationOptions(field.options)) {
+    const option = resolution.value === false ? savedYesNoOption(resolution.key, false, field.options) : null;
+    if (option && (field.kind === "select" || field.kind === "radio") && !field.multiple) {
+      return {
+        fieldId: field.id, action: "choose", value: option, basis: { kind: "fact", key: resolution.key, scope: resolution.scope },
+        reason: "Your saved work authorization answer matches the offered No.", pause: null
+      };
+    }
+    return requiredChoicePause(field, "The offered Yes choices require a current work permit, which your saved answers do not establish.",
+      resolution.key, resolution.scope);
+  }
+
   // (Track 111) A saved skill set (programming languages, ML frameworks) answers only a multi-select question.
   if (resolution?.status === "RESOLVED" && SKILL_SET_FACT_KEYS.has(resolution.key) && !isMultiSelectField(field)) {
     return field.required
@@ -351,6 +388,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
           pause: null
         };
       }
+      return requiredChoicePause(field, "None of the offered sources matches your application-source rule.", saved?.key ?? null, saved?.scope ?? null);
     } else if (field.currentValue && !field.options?.length) {
       // A Workday prompt that already shows a pick is read without its options: keep it.
       return keepShown(field, resolution);
@@ -1191,6 +1229,11 @@ function multiSelectDecision(field: BrowserField, resolution: FieldResolution | 
 
 function skip(field: BrowserField, reason: string): FillDecision {
   return { fieldId: field.id, action: "skip", value: null, basis: null, reason, pause: null };
+}
+
+function requiredChoicePause(field: BrowserField, question: string, key: string | null, scope: string | null): FillDecision {
+  if (!field.required) return skip(field, "An optional choice that needs your answer stays empty.");
+  return pauseDecision(field, { question, key, scope, safeguard: false, heldByRule: true });
 }
 
 function pauseDecision(field: BrowserField, pause: FillDecision["pause"]): FillDecision {

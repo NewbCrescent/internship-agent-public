@@ -10,7 +10,7 @@
  * does not exist. The fallback is seeded, so a rerun of the same application
  * gives the same answer. (Track 88) On a type-ahead whose suggestions match
  * nothing the saved answer says, the rule picks among what the job-board,
- * LinkedIn, N/A, and Other searches (HEAR_ABOUT_SEARCHES) show, never the
+ * LinkedIn, N/A, Other, and Non-Referral searches (HEAR_ABOUT_SEARCHES) show, never the
  * seeded pick; "LinkedIn Jobs" is a job board.
  */
 // "Where did you first hear about this job?" (Track 79): "first" may follow "how did you" or "where did you".
@@ -34,7 +34,15 @@ function comparable(text: string): string {
  * (Track 88) What a how-heard type-ahead's searches typed (job, board, linkedin, …) and the candidate's rule picks among
  * the suggestions they show, in this order.
  */
-export const HEAR_ABOUT_SEARCHES: readonly string[] = ["job", "board", "linkedin", "indeed", "handshake", "glassdoor", "online", "n/a", "none", "other"];
+export const HEAR_ABOUT_SEARCHES: readonly string[] = ["job", "board", "linkedin", "indeed", "handshake", "glassdoor", "online", "n/a", "none", "other", "non"];
+
+function isNonReferral(option: string): boolean {
+  return /^(?:other\s*\/\s*)?non\s*[-‐‑‒–—−]\s*referral$/i.test(comparable(option));
+}
+
+function eligibleSource(option: string): boolean {
+  return isNonReferral(option) || !NEVER.test(option);
+}
 
 function usableOptions(options: string[]): string[] {
   return options.map((option) => option.trim()).filter((option) => option && !/^select one$/i.test(option));
@@ -43,7 +51,7 @@ function usableOptions(options: string[]): string[] {
 /** The candidate's tiers (job board, LinkedIn, another board, N/A, Other), first in order within a tier; never a referral. */
 function tierPick(usable: string[]): string | null {
   for (const tier of [JOB_BOARD, LINKEDIN, GENERAL_BOARD, NOT_APPLICABLE, OTHER]) {
-    const match = usable.find((option) => tier.test(option) && !NEVER.test(option));
+    const match = usable.find((option) => eligibleSource(option) && (tier.test(option) || (tier === OTHER && isNonReferral(option))));
     if (match) return match;
   }
   return null;
@@ -61,12 +69,12 @@ export function pickHearAboutOption(options: string[], seed: string, preferred: 
   const usable = usableOptions(options);
   if (preferred) {
     const wanted = comparable(preferred);
-    const match = usable.find((option) => comparable(option) === wanted && !NEVER.test(option));
+    const match = usable.find((option) => comparable(option) === wanted && eligibleSource(option));
     if (match) return match;
   }
   const tiered = tierPick(usable);
   if (tiered) return tiered;
-  const pool = usable.filter((option) => !NEVER.test(option));
+  const pool = usable.filter(eligibleSource);
   if (pool.length === 0) return null;
   let hash = 0;
   for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;

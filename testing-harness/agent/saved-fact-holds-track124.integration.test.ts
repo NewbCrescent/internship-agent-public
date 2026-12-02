@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getBrowserRun, getJobPosting, LOCAL_CANDIDATE_ID, saveBrowserRun, saveCandidateFact, type SaveCandidateFactInput } from "@internship-agent/db";
 import type { BrowserRun, PauseRecord } from "@internship-agent/domain";
-import { recheckRunPauses, startBrowserRun } from "@internship-agent/agent";
+import { answerRunPause, recheckRunPauses, resolveCandidateQuestion, startBrowserRun } from "@internship-agent/agent";
 
 import { acquirePipelineLock } from "../../packages/agent/src/pipeline-lock";
 import { buildScoreboard } from "../../packages/agent/src/pipeline-scoreboard";
@@ -204,6 +204,144 @@ describe("the stop re-check refreshes stale saved-fact links (Track 124)", () =>
     expect(await runQuestionsRecheckCommand(["--profile", "demo"], deps)).toBe(0);
     expect(output.some((line) => line.startsWith("Stale question classifications"))).toBe(false);
     expect(output.some((line) => line.includes("reclassified"))).toBe(false);
+    ws.database.close();
+  });
+});
+
+describe("rechecking application-specific saved-answer holds (Track 125)", () => {
+  const global = { kind: "global" } as const;
+  const us = { kind: "country", code: "US" } as const;
+  const unrestricted = "Are you legally authorized to work in the United States without restrictions for any employer (such as U.S. citizen, lawful permanent resident, asylee, or refugee?)?";
+  const unrestrictedYes = "Yes, I have the authorization to work in the United States without any restrictions";
+  const unrestrictedNo = "No, I do not have the authorization to work in the United States without any restrictions";
+  const authorization = "Are you legally authorized to work in the United States?";
+  const permitOptions = [
+    "YES: If you currently hold a valid work permit (such as OPT, CPT, or an existing H-1B transfer).",
+    "NO: If you do not have any active, legal authorization to work in the country right now."
+  ];
+  const office = "This internship is based in California. Are you able to work in our office 3 days/week throughout the internship? Please select the best office location option below. (Please note that we will not provide relocation support or housing assistance, and ask that our interns reside in the office location.)".slice(0, 300);
+  const cities = ["Fixture City", "Fictional Grove", "None of these"];
+  const government = clipped("Certain federal law may require that you inform your federal agency of contacts regarding prospective employment with federal contractors including Fixture Space and all affiliated companies. Fixture Space requires all prospective employees to comply with applicable conflict of interest laws.");
+  const statuses = ["Select One", "A current", "A former", "Not a current or former"];
+  const checklist = "The following statements are intended to preliminarily identify potential conflicts of interest that may arise as a result of your government service. (Select all that apply)";
+  const activities = ["I am/was an official involved with contracts where Fixture Space is/was a bidder or offeror.",
+    "I am/was otherwise involved with Fixture Space while employed by the government.", "None of the above."];
+  const authLink = { suggestedKey: "authorized_to_work", suggestedScope: "country:US" };
+  const officeLink = { suggestedKey: "willing_to_relocate_at_own_expense", suggestedScope: "country:US" };
+  const conflictLink = { suggestedKey: "conflict_of_interest", suggestedScope: "global" };
+
+  function saveChoiceFacts(ws: Workspace) {
+    saveFact(ws.database, { key: "authorized_to_work", scope: us, value: true });
+    saveFact(ws.database, { key: "us_citizen", scope: global, value: true });
+    saveFact(ws.database, { key: "willing_to_relocate_at_own_expense", scope: us, value: true });
+    saveFact(ws.database, { key: "conflict_of_interest", scope: global, value: false });
+    saveFact(ws.database, { key: "how_heard", scope: global, value: "Job board" });
+  }
+
+  function replayPauses() {
+    return [
+      questionPause(unrestricted, "unrestricted", { ...authLink, options: ["Select One", unrestrictedYes, unrestrictedNo] }),
+      questionPause("How Did You Hear About Us?", "source", { suggestedKey: "how_heard", suggestedScope: "global",
+        options: ["Select One", "Employee/Advisor Referral", "Other/Non-Referral"] }),
+      questionPause(authorization, "permit-one", { ...authLink, fieldKind: "radio", options: permitOptions }),
+      questionPause(authorization, "permit-two", { ...authLink, fieldKind: "radio", options: permitOptions }),
+      questionPause(office, "office-one", { ...officeLink, fieldKind: "checkbox", options: cities }),
+      questionPause(office, "office-two", { ...officeLink, fieldKind: "checkbox", options: cities }),
+      questionPause(government, "government", { ...conflictLink, options: statuses }),
+      questionPause(checklist, "activities", { ...conflictLink, options: activities, multiple: true })
+    ];
+  }
+
+  const memoryRows = (ws: Workspace) => [
+    ws.database.prepare("SELECT * FROM candidate_facts ORDER BY id").all(),
+    ws.database.prepare("SELECT * FROM candidate_question_answers ORDER BY id").all(),
+    ws.database.prepare("SELECT * FROM candidate_question_aliases ORDER BY id").all()
+  ];
+
+  it("settles only verified matches and reclassifies the narrower choices without recording aliases for the holds", async () => {
+    const ws = workspace();
+    saveChoiceFacts(ws);
+    const initialPauses = replayPauses();
+    const held = await heldRun(ws, initialPauses);
+    const before = runRows(ws);
+    const beforeMemory = memoryRows(ws);
+    for (const key of ["authorized_to_work", "how_heard", "willing_to_relocate_at_own_expense", "conflict_of_interest"]) {
+      expect(blockerFor(ws, key)).toContainEqual({ label: `saved fact not used: ${key}`, kind: "saved-fact-unused", category: "needs-fix" });
+    }
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([
+      ["unrestricted", "standard_answer"], ["source", "saved_fact"]
+    ]);
+    expect(dry.refreshed.map(({ index }) => index)).toEqual([2, 3, 4, 5, 6, 7]);
+    expect(dry.left.filter(({ aiEligible }) => !aiEligible).map(({ index }) => index)).toEqual([4, 5, 6, 7]);
+    expect(runRows(ws)).toEqual(before);
+    expect(memoryRows(ws)).toEqual(beforeMemory);
+
+    expect(await recheckRunPauses(ws.database, held.id, { apply: true })).toEqual(dry);
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: unrestrictedYes, suggestedKey: "unrestricted_us_work_authorization", suggestedScope: "global" });
+    expect(pauses[1]).toMatchObject({ status: "answered", answer: "Other/Non-Referral" });
+    expect(pauses.slice(2)).toEqual(initialPauses.slice(2).map((pause) => ({ ...pause, heldByRule: true })));
+    const after = memoryRows(ws);
+    expect(after.slice(0, 2)).toEqual(beforeMemory.slice(0, 2));
+    expect(after[2]).toHaveLength((beforeMemory[2]?.length ?? 0) + 2);
+    expect(buildScoreboard({ database: ws.database, dataDir: ws.dataDir, now: new Date(), days: 7 }).blockers
+      .filter((blocker) => blocker.kind === "saved-fact-unused")).toEqual([]);
+    expect(blockerFor(ws, /internship is based in california/)).toEqual([expect.objectContaining({ kind: "question", category: "needs-candidate" })]);
+    const second = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(second.matches).toEqual([]);
+    expect(second.refreshed).toEqual([]);
+    expect(memoryRows(ws)).toEqual(after);
+    ws.database.close();
+  });
+
+  it("uses office and government answers for one run even on older holds", async () => {
+    const ws = workspace();
+    saveChoiceFacts(ws);
+    const pauses = replayPauses().slice(4);
+    const held = await heldRun(ws, pauses);
+    const before = memoryRows(ws);
+    const values = [cities[0]!, cities[1]!, statuses[1]!, activities[2]!];
+    for (const [index, pause] of pauses.entries()) {
+      const result = await answerRunPause(held.id, pause.fieldId, values[index]!, true, { database: ws.database });
+      expect(result.outcome).toMatchObject({ saved: false, reason: "fact_rule" });
+      expect(result.run.pauses[index]).toMatchObject({ status: "answered", answer: values[index] });
+    }
+    expect(memoryRows(ws)).toEqual(before);
+    ws.database.close();
+  });
+
+  it("does not preserve an incompatible link on a clipped office question", async () => {
+    const ws = workspace();
+    saveChoiceFacts(ws);
+    const held = await heldRun(ws, [
+      questionPause(office, "office", { suggestedKey: "willing_to_relocate_at_own_expense", suggestedScope: "country:CA", fieldKind: "checkbox", options: cities })
+    ]);
+    expect((await recheckRunPauses(ws.database, held.id, { apply: true })).refreshed).toEqual([]);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ suggestedScope: "country:CA", status: "open" });
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]!.heldByRule).toBeUndefined();
+    ws.database.close();
+  });
+
+  it.each([
+    { status: null, citizenship: null, authorized: true, expected: "NEEDS_INPUT" },
+    { status: "A lawful permanent resident of the United States", citizenship: null, authorized: null, expected: "RESOLVED", answer: "Yes" },
+    { status: "A U.S. citizen or national", citizenship: null, authorized: null, expected: "RESOLVED", answer: "Yes" },
+    { status: "U.S. person (protected individual)", citizenship: null, authorized: true, expected: "NEEDS_INPUT" },
+    { status: "I am not a permanent resident", citizenship: null, authorized: true, expected: "NEEDS_INPUT" },
+    { status: null, citizenship: true, authorized: false, expected: "NEEDS_INPUT" },
+    { status: null, citizenship: null, authorized: false, expected: "RESOLVED", answer: "No" },
+    { status: null, citizenship: true, authorized: null, expected: "REQUIRES_CONFIRMATION", confirm: true }
+  ])("uses strict user-sourced unrestricted-work evidence ($expected, $status)", async ({ status, citizenship, authorized, expected, answer, confirm }) => {
+    const ws = workspace();
+    if (status !== null) saveFact(ws.database, { key: "us_person_export_controls", scope: global, value: status });
+    if (citizenship !== null) saveFact(ws.database, { key: "us_citizen", scope: global, value: citizenship });
+    if (authorized !== null) saveFact(ws.database, { key: "authorized_to_work", scope: us, value: authorized });
+    if (confirm) ws.database.prepare("UPDATE candidate_facts SET reuse_policy = 'confirm' WHERE key = 'us_citizen'").run();
+    const result = await resolveCandidateQuestion(unrestricted, { countryCode: "US" }, { database: ws.database });
+    expect(result.status).toBe(expected);
+    if (answer) expect(result).toMatchObject({ displayAnswer: answer, fact: { key: "unrestricted_us_work_authorization", source: "user" } });
     ws.database.close();
   });
 });

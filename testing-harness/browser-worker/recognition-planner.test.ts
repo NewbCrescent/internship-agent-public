@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type EducationRow, type FillDecision } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision } from "@internship-agent/domain";
 
 import {
   absentDecisionFields,
@@ -60,6 +60,7 @@ import {
   recognizeForm,
   waitForStableControls,
   isHearAboutQuestion,
+  HEAR_ABOUT_SEARCHES,
   isSafeguardField,
   isUnreadQuestion,
   unreadQuestionPause,
@@ -3266,5 +3267,85 @@ describe("check-all-that-apply questions (Track 111)", () => {
       await applyDecisions(page(calls, true), form, [{ ...decision, value: "Python", values: undefined }]);
       expect(calls).toEqual(["one:ia-control-2:Python"]);
     });
+  });
+});
+
+
+describe("saved answers and application-specific choices (Track 125)", () => {
+  const field: BrowserField = { id: "question", label: "Are you legally authorized to work in the United States?", kind: "radio", required: true };
+  const authorize = { status: "RESOLVED", key: "authorized_to_work", scope: "country:US", value: true, display: "Yes", usCitizen: true } as const;
+  const unrestricted = { ...authorize, key: "unrestricted_us_work_authorization", scope: "global" };
+  const plan = (input: BrowserField, saved: FieldResolution) =>
+    planAutofill({ url: "https://example.test/apply", title: "Apply", fields: [input] }, {
+      profile: {}, resolutions: new Map([[input.id, saved]]), packageAnswers: [], variantId: null
+    }).decisions[0];
+
+  it("uses the unrestricted fact only with a matching single choice", () => {
+    const label = "Are you legally authorized to work in the United States without restrictions for any employer?";
+    const yes = "Yes, I have the authorization to work in the United States without any restrictions";
+    const options = [yes, "No, I do not have the authorization to work in the United States without any restrictions"];
+    expect(plan({ ...field, label, options }, unrestricted)).toMatchObject({ action: "choose", value: yes, basis: { key: unrestricted.key } });
+    expect(plan({ ...field, label, options }, { ...unrestricted, value: false, display: "No" })).toMatchObject({ action: "choose", value: options[1] });
+    expect(plan({ ...field, label, options }, authorize)).toMatchObject({ action: "pause", value: null });
+    expect(plan({ ...field, label, options: ["Yes", ...options], currentValue: "Yes" }, unrestricted)).toMatchObject({ action: "pause", value: null });
+    expect(plan({ ...field, label, options: [`${yes}, with no need for future sponsorship`, "No"] }, unrestricted)).toMatchObject({ action: "pause" });
+    expect(plan({ ...field, label, kind: "text", currentValue: "Yes" }, unrestricted)).toMatchObject({ action: "pause" });
+    expect(plan({ ...field, label, kind: "select", widget: "autocomplete" }, unrestricted)).toMatchObject({ action: "pause" });
+    expect(plan({ ...field, label, kind: "checkbox", options }, unrestricted)).toMatchObject({ action: "pause" });
+  });
+
+  it("leaves a permit-qualified choice open even with citizenship", () => {
+    const options = ["YES: If you currently hold a valid work permit (such as OPT, CPT, or an existing H-1B transfer).",
+      "NO: If you do not have any active, legal authorization to work in the country right now."];
+    for (const resolution of [authorize, { ...authorize, usCitizen: undefined }]) {
+      expect(plan({ ...field, options }, resolution)).toMatchObject({
+        action: "pause", pause: { key: "authorized_to_work", scope: "country:US", heldByRule: true }
+      });
+      expect(plan({ ...field, kind: "select", widget: "autocomplete", options }, resolution)).toMatchObject({ action: "pause" });
+      expect(plan({ ...field, options: ["Yes", "No"] }, resolution)).toMatchObject({ action: "choose", value: "Yes" });
+    }
+  });
+
+  it("does not keep an office or government choice or turn its saved fact into a choice", () => {
+    const office = "This internship is based in Fixture State. Are you able to work in our office 3 days/week throughout the internship? Please select the best office location option below. (Please note that we will not provide relocation support or housing assistance, and ask that our interns reside in the office location.)";
+    const government = "Certain federal law may require that you inform your federal agency of contacts regarding prospective employment with federal contractors including Fixture Space and all affiliated companies. Fixture Space requires all prospective employees to comply with applicable conflict of interest laws.";
+    const checklist = "The following statements are intended to preliminarily identify potential conflicts of interest that may arise as a result of your government service. (Select all that apply)";
+    const officeFact = { ...authorize, key: "willing_to_relocate_at_own_expense" };
+    const conflictFact = { ...authorize, key: "conflict_of_interest", scope: "global", value: false, display: "No" };
+    const cities = ["Fixture City", "Fictional Grove", "None of these"];
+    const statuses = ["A current", "A former", "Not a current or former"];
+    const activities = ["I am/was an official involved with contracts where Fixture Space is/was a bidder or offeror.",
+      "I am/was otherwise involved with Fixture Space while employed by the government.", "None of the above."];
+    for (const label of [office, office.slice(0, 300)]) {
+      expect(plan({ ...field, label, kind: "checkbox", options: cities, currentValue: cities[0] }, officeFact)).toMatchObject({
+        action: "pause", pause: { key: officeFact.key, scope: officeFact.scope, heldByRule: true }
+      });
+      expect(plan({ ...field, label, kind: "checkbox", options: cities, required: false }, officeFact)).toMatchObject({ action: "skip" });
+    }
+    for (const [label, options] of [[government, statuses], [`${government.slice(0, 299)}…`, statuses], [checklist, activities]] as const) {
+      expect(plan({ ...field, label, kind: "select", options, currentValue: options[0] }, conflictFact)).toMatchObject({
+        action: "pause", pause: { key: conflictFact.key, scope: conflictFact.scope, heldByRule: true }
+      });
+    }
+    expect(plan({ ...field, label: "Are you willing to relocate at your own expense?", options: ["Yes", "No"] }, officeFact))
+      .toMatchObject({ action: "choose", value: "Yes" });
+    expect(plan({ ...field, label: "Do you have a conflict of interest?", options: ["Yes", "No"] }, conflictFact))
+      .toMatchObject({ action: "choose", value: "No" });
+  });
+
+  it("allows explicit non-referral choices in normal and searched lists, keeping source priorities", () => {
+    const other = "Other / Non–Referral";
+    const referrals = ["Employee/Advisor Referral", "Other/Non-Referral from a recruiter"];
+    expect(pickHearAboutOption([...referrals, other], "fixture")).toBe(other);
+    expect(pickHearAboutOption([...referrals, other], "fixture", other)).toBe(other);
+    const nonReferral = "Non-Referral";
+    const searched = HEAR_ABOUT_SEARCHES.flatMap((term) =>
+      [...referrals, nonReferral].filter((option) => option.toLowerCase().includes(term))
+    );
+    expect(pickListedHearAboutOption(searched)).toBe(nonReferral);
+    expect(pickListedHearAboutOption([...referrals, other, "Job Board"])).toBe("Job Board");
+    expect(pickHearAboutOption(referrals, "fixture", referrals[0])).toBeNull();
+    expect(plan({ ...field, label: "How did you hear about us?", options: referrals, currentValue: referrals[0] },
+      { ...authorize, key: "how_heard", scope: "global", value: referrals[0]!, display: referrals[0]! })).toMatchObject({ action: "pause" });
   });
 });

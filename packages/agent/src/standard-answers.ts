@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { getCurrentFact, getCurrentFacts } from "@internship-agent/db";
 import {
+  anyEmployerAuthorizationQuestion,
   candidateFactSchema,
   exportControlCategory,
   factDefinitions,
@@ -128,6 +129,12 @@ function exportCategoryOf(fact: CandidateFact | null): ExportControlCategory | n
   return fact && typeof fact.value === "string" ? exportControlCategory(fact.value) : null;
 }
 
+function affirmedUnrestrictedStatus(fact: CandidateFact | null): boolean {
+  if (fact?.source !== "user" || typeof fact.value !== "string") return false;
+  const status = fact.value.normalize("NFKC").toLocaleLowerCase("en-US").replace(/\s+/g, " ").trim();
+  return /^(?:i am )?(?:a )?(?:u\.s\. (?:citizen(?: or national)?|national|lawful permanent resident)|lawful permanent resident of the united states)\.?$/.test(status);
+}
+
 function resolveRule(
   database: DatabaseSync,
   candidateId: string,
@@ -187,11 +194,14 @@ function resolveRule(
     // Citizens, nationals, and permanent residents may work in the United States without restriction; a saved No to U.S. work authorization is a No.
     const citizen = get("us_citizen");
     const status = get("us_person_export_controls");
-    const category = exportCategoryOf(status);
-    const unrestricted = citizen?.value === true ? citizen
-      : status && (category === "citizen_or_national" || category === "permanent_resident") ? status : null;
+    const strict = anyEmployerAuthorizationQuestion(lookup.question) === "exact";
+    const category = strict ? null : exportCategoryOf(status);
+    const citizenshipBasis = citizen?.value === true && (!strict || citizen.source === "user");
+    const statusBasis = strict ? affirmedUnrestrictedStatus(status)
+      : category === "citizen_or_national" || category === "permanent_resident";
+    const unrestricted = citizenshipBasis ? citizen : statusBasis ? status : null;
     const authorized = get("authorized_to_work", { kind: "country", code: "US" });
-    if (authorized?.value === false) {
+    if (authorized?.value === false && (!strict || authorized.source === "user")) {
       return unrestricted
         ? needs(lookup, "Your saved answers disagree about working in the United States; answer it directly.")
         : make(false, authorized, "Built from your saved U.S. work authorization answer.");

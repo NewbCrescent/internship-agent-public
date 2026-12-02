@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { anyEmployerAuthorizationQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion } from "./standard-question-mapper";
@@ -150,6 +150,22 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         status: "BLOCKED",
         policy: "attestation",
         reason: "Application-specific attestations must be reviewed and answered directly each time."
+      };
+    }
+
+    const anyEmployer = anyEmployerAuthorizationQuestion(trimmed);
+    if (anyEmployer) {
+      const countries = [context.countryCode, context.postingCountryCode].filter((code) => code !== undefined);
+      if (anyEmployer !== "exact" || countries.some((code) => code.trim().toUpperCase() !== "US")) {
+        return { status: "AMBIGUOUS", reason: "The unrestricted work authorization wording or country scope requires a direct answer." };
+      }
+      return {
+        status: "MAPPED",
+        key: "unrestricted_us_work_authorization",
+        scope: { kind: "global" },
+        confidence: 0.99,
+        method: "deterministic",
+        explanation: "Unrestricted U.S. work authorization for any employer."
       };
     }
 

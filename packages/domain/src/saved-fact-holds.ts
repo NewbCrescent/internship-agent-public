@@ -1,3 +1,4 @@
+import type { BrowserField } from "./browser";
 import { graduationOptionsMiss } from "./fact-options";
 import { usPersonQuestionUnsettled } from "./standard-answers";
 import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
@@ -23,6 +24,42 @@ function optionKey(option: string): string {
 
 // A Yes option that also states where the candidate lives, on-site days, help with the move, or a condition.
 const QUALIFIED_YES = /\b(?:expenses?|costs?|assist\w*|support\w*|reimburs\w*|packages?|stipends?|housing|commut\w*|located|live|living|nearby|near|resid\w*|remote|hybrid|office|temporar\w*|but|however|unless|until|except|if)\b/;
+
+/** The choice asks for an application-specific decision that its related saved fact cannot settle. */
+export function applicationChoiceFactKey(
+  label: string,
+  kind: BrowserField["kind"] | null | undefined,
+  options: readonly string[] = []
+): "willing_to_relocate_at_own_expense" | "conflict_of_interest" | null {
+  if (kind !== "select" && kind !== "radio" && kind !== "checkbox") return null;
+  const question = optionKey(label);
+  const choices = options.map(optionKey).filter((option) => !/^select one\.?$/.test(option));
+
+  if (/\bselect the (?:best|preferred) office location\b/.test(question) &&
+      /\b(?:relocation support|housing assistance)\b/.test(question) &&
+      choices.length >= 2 && choices.every((option) => !/^(?:yes|no)\b/.test(option))) {
+    return "willing_to_relocate_at_own_expense";
+  }
+  if (/^certain federal law may require that you inform your federal agency\b/.test(question) &&
+      /\bprospective employment with federal contractors\b/.test(question) &&
+      choices.length === 3 && ["a current", "a former", "not a current or former"].every((option) => choices.includes(option))) {
+    return "conflict_of_interest";
+  }
+  if (/\bpotential conflicts of interest that may arise as a result of your government service\b/.test(question) &&
+      choices.some((option) => /^none of the above\.?$/.test(option)) &&
+      choices.some((option) => /\bofficial involved with contracts\b.+\bbidder or offeror\b/.test(option)) &&
+      choices.some((option) => /\bwhile employed by the government\b/.test(option))) {
+    return "conflict_of_interest";
+  }
+  return null;
+}
+
+export function permitQualifiedAuthorizationOptions(options: readonly string[]): boolean {
+  const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));
+  return yes.length > 0 && yes.every((option) =>
+    /\b(?:currently|presently) hold(?:ing)? an? valid work permit\b/.test(option)
+  );
+}
 
 export function savedFactOptionHold(input: {
   key: string;

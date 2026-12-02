@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agreeOption, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationRangeOption, graduationTermMonths, graduationTermOption, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedYesNoOption, startBucketOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
+import { agreeOption, anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationRangeOption, graduationTermMonths, graduationTermOption, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedYesNoOption, startBucketOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
 
 /** Deterministic option rules for saved facts (2026-11-24); fictional option lists and places. */
 const BUCKETS = ["Immediately", "2 weeks", "2–4 weeks", "4–6 weeks", "6+ weeks"];
@@ -476,5 +476,28 @@ describe("held-question option shapes (Track 79, fictional dates and scores)", (
     expect(promotableFactValue("how_heard", "How did you hear?", "LinkedIn")).toMatchObject({ reason: expect.any(String) });
     const refused = promotableFactValue("sat_score", "SAT Score", "1700");
     expect("reason" in refused && refused.reason.includes("1700")).toBe(false);
+  });
+});
+
+
+describe("any-employer unrestricted authorization (Track 125)", () => {
+  const label = "Are you legally authorized to work in the United States without restrictions for any employer";
+  const yes = "Yes, I have the authorization to work in the United States without any restrictions";
+  const no = "No, I do not have the authorization to work in the United States without any restrictions";
+
+  it("identifies the complete captured question and refuses added conditions", () => {
+    expect(anyEmployerAuthorizationQuestion(`${label} (such as U.S. citizen, lawful permanent resident, asylee, or refugee?)? *`)).toBe("exact");
+    expect(anyEmployerAuthorizationQuestion(`${label}? (required)`)).toBe("exact");
+    expect(anyEmployerAuthorizationQuestion(`${label} without sponsorship?`)).toBe("ambiguous");
+    expect(anyEmployerAuthorizationQuestion("Are you legally authorized to work in the United States?")).toBeNull();
+  });
+
+  it("requires exactly one offered choice that expresses the saved proposition", () => {
+    expect(anyEmployerAuthorizationOption(true, ["Select One", yes, no])).toBe(yes);
+    expect(anyEmployerAuthorizationOption(false, [yes, no])).toBe(no);
+    expect(anyEmployerAuthorizationOption(true, ["Yes", "No"])).toBe("Yes");
+    expect(anyEmployerAuthorizationOption(true, ["Yes", yes, no])).toBeNull();
+    expect(anyEmployerAuthorizationOption(true, [`${yes} and will not require sponsorship`, no])).toBeNull();
+    expect(anyEmployerAuthorizationOption(true, ["Yes, I currently hold a valid work permit", no])).toBeNull();
   });
 });

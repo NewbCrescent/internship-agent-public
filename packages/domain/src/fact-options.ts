@@ -147,6 +147,29 @@ export function agreeOption(options: readonly string[]): string | null {
   return matches.length === 1 ? matches[0]! : null;
 }
 
+const UNRESTRICTED_AUTHORIZATION_QUESTION = /^are you legally authori[sz]ed to work in the united states without restrictions for any employer(?:\s*\(such as u\.s\. citizen, lawful permanent resident, asylee, or refugee\??\))?\??$/;
+const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout restrictions for any employer\b/;
+
+/** The exact any-employer authorization wording, and near misses that cannot use ordinary authorization. */
+export function anyEmployerAuthorizationQuestion(question: string): "exact" | "ambiguous" | null {
+  const text = optionKey(question).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
+  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text)) return "exact";
+  return UNRESTRICTED_AUTHORIZATION_STEM.test(text) ? "ambiguous" : null;
+}
+
+/** A unique bare Yes/No or affirmative/negative restatement of the same unrestricted proposition. */
+export function anyEmployerAuthorizationOption(value: boolean, options: readonly string[]): string | null {
+  const restatement = value
+    ? /^yes, i have the authori[sz]ation to work in the united states without any restrictions\.?$/
+    : /^no, i do not have the authori[sz]ation to work in the united states without any restrictions\.?$/;
+  const bare = value ? "yes" : "no";
+  const matches = options.filter((option) => {
+    const text = optionKey(option);
+    return text === bare || restatement.test(text);
+  });
+  return matches.length === 1 ? matches[0]! : null;
+}
+
 // Option words that say more than a Yes/No work authorization: sponsorship, visas, citizenship or residence, permanence or restrictions, an employer, a time limit.
 const BEYOND_AUTHORIZATION = /\b(?:sponsor\w*|visas?|citizen\w*|nationals?|permanent\w*|green card|residen\w*|unrestricted|restrict\w*|indefinite\w*|employers?|export\w*|clearances?|h-?1b|opt|cpt|f-?1|j-?1|temporar\w*|fixed|renew\w*|extensions?|pending)\b/;
 // Option words that say more than a Yes/No willingness to relocate: who pays, housing, commuting, already living nearby, remote or office terms, a temporary move.
