@@ -7,6 +7,7 @@ The agent read no field and stopped "No application form was found … It may si
 Next step: a SmartRecruiters one-click adapter that reads those components (their inputs are not in the light DOM the capture shows), with a fixture from a capture of the components' inner markup; smartrecruiters stays in ATS_KINDS_NEEDING_APPROVAL.
 Related: smartrecruiters-application-pages-show-datadome-to-the-agents-browser.md.
 Track 102 (2026-11-28): such a page with no field now stops with "SmartRecruiters' one-click application at jobs.smartrecruiters.com draws its fields as SmartRecruiters page components the agent does not read yet, and SmartRecruiters applications are never sent automatically; apply in your own browser at <posting>." (`smartRecruitersOneClickReason`, after the DataDome, closed-posting, and sign-in checks) instead of "No application form was found … It may sit behind an Apply button"; the adapter is still missing, and LLNL's two postings stay with the candidate (both had candidate-approved submits on 2026-11-20 and 2026-11-21, so they are not requeued automatically).
+Track 121 (2026-12-01): LLNL <run id>'s 2026-11-27 stop predates that message, so `pnpm pipeline:settle --job <run id> --from-capture` restates it from its stop capture; the adapter is still missing.
 
 ## Refuted causes
 

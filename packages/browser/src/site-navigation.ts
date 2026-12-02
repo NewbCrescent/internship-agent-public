@@ -260,13 +260,17 @@ const MAX_HOPS = 4;
  */
 const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this job is no longer (?:open|available|accepting applications)|this job has expired|this (?:position|posting|job) (?:has been filled|is closed|has closed|is no longer available)|no longer accepting applications|(?:that|this) job does not exist or is not currently active|this job may be no longer available|the page you are looking for no longer exists|the job (?:that )?you were looking for (?:either )?does not exist or is no longer open)\b/i;
 
-/** Ashby's page for a posting or job board it no longer serves (seen 2026-11-26 on a board that moved to another ATS); read only on jobs.ashbyhq.com, where no other page says it. */
-const ASHBY_NOT_FOUND = /\bthe page you requested was not found\b/i;
+/**
+ * Ashby's page for a posting or job board it no longer serves ("The page you requested was not found", seen 2026-11-26 on a board
+ * that moved to another ATS), and its page for a closed job on a board it still serves ("Job not found / The job you requested was
+ * not found.", captured 2026-11-30, Track 121); read only on jobs.ashbyhq.com, where no other page says it.
+ */
+const ASHBY_NOT_FOUND = /\bthe (?:page|job) you requested was not found\b/i;
 
 /**
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
  * iCIMS's frame notice, SmartRecruiters' "This job has expired", and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
- * page); the matched words, or null. Pure.
+ * pages: "The page you requested was not found" and "The job you requested was not found"); the matched words, or null. Pure.
  */
 export function closedPostingNotice(bodyText: string, url?: string): string | null {
   const text = bodyText.replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ");

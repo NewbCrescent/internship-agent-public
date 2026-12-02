@@ -747,7 +747,7 @@ function noFormReachedReason(url: string): string {
 }
 
 /** A no-form page that says the posting is closed: named as such instead of an Apply button the agent may have missed. */
-function closedPostingReason(url: string, notice: string): string {
+export function closedPostingReason(url: string, notice: string): string {
   return `The posting page at ${hostOf(url)} says "${notice}": the posting looks closed, so no application form was found and nothing was filled. Check the posting on the site.`;
 }
 

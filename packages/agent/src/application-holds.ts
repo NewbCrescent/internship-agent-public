@@ -77,6 +77,11 @@ const INTERNAL_FAILURE = /^Application hold: (analysis|preparation) failed\.$/;
  * requeue (automatic-retry.ts) logs it without a status change, and it must outrank the stop it requeued.
  */
 const RETRIED_AFTER_FIX = /^Automatic run retried after a fix: /;
+/**
+ * DUPLICATE_CLOSE_PREFIX (stale-stop-settlement.ts; not imported, to avoid a cycle, like RETRIED_AFTER_FIX). Track 121: closing a
+ * posting as a duplicate of another record logs it without a status change, and it must outrank the stop it settles.
+ */
+const CLOSED_AS_DUPLICATE = /^Closed as a duplicate of job /;
 const PIPELINE_ERROR = /^(Analysis|Preparation) failed for ([a-f0-9-]{36}):/i;
 
 export function recordApplicationHoldFailures(database: DatabaseSync, errors: ReadonlyArray<string>): void {
@@ -156,6 +161,7 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
     const source = timeline.slice().reverse().find((event) =>
       event.fromStatus !== event.toStatus || event.detail?.startsWith("Automatic browser run ")
         || TARGET_SKIP.test(event.detail ?? "") || INTERNAL_FAILURE.test(event.detail ?? "") || RETRIED_AFTER_FIX.test(event.detail ?? "")
+        || CLOSED_AS_DUPLICATE.test(event.detail ?? "")
     );
     const prior = byJob.get(jobId) ?? [];
     if (TERMINAL.has(posting.status)) {

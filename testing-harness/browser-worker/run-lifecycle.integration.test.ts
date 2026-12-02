@@ -3979,6 +3979,32 @@ describe("runs that never reached an application form", () => {
     }
   });
 
+  it("reads Ashby's job-not-found page (captured 2026-11-30) as PostingClosed only on Ashby's own host", async () => {
+    // The text of Track 121's Snowflake stop captures: Ashby's page for a closed job on a board it still serves (board and id fictional).
+    const ASHBY_JOB_GONE = "Job not found\nThe job you requested was not found.\nView all open positions\nPowered by\nPrivacy PolicySecurityVulnerability Disclosure";
+    const cases: Array<[string, boolean]> = [
+      ["https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c2/application", true],
+      [`${POSTING_URL}/apply`, false]
+    ];
+    for (const [url, closed] of cases) {
+      const database = disposableDatabase();
+      const jobId = qualifiedExternalJob(database);
+      const page = fakePage({ url, title: "Jobs", controls: [], body: ASHBY_JOB_GONE });
+      const stopped = start(database, jobId, url, page, true);
+      if (closed) {
+        await expect(stopped).rejects.toBeInstanceOf(PostingClosed);
+        await expect(stopped).rejects.toThrow(/says "The job you requested was not found": the posting looks closed/);
+      } else {
+        await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+        await expect(stopped).rejects.not.toBeInstanceOf(PostingClosed);
+        await expect(stopped).rejects.toThrow(/^No application form was found at /);
+      }
+      expect(page.filled.size).toBe(0);
+      expect(getBrowserRuns(jobId, database)).toEqual([]);
+      database.close();
+    }
+  });
+
   it("reads SmartRecruiters' expired posting page as PostingClosed", async () => {
     const database = disposableDatabase();
     const jobId = qualifiedExternalJob(database);

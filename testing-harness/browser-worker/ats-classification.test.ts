@@ -350,6 +350,11 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
     expect(closedPostingNotice(ASHBY_GONE, "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c1/application")).toBe("The page you requested was not found");
     expect(closedPostingNotice(ASHBY_GONE, "https://careers.fixturerobotics.example/jobs/1001")).toBeNull();
     expect(closedPostingNotice(ASHBY_GONE)).toBeNull();
+    // Ashby's page for a closed job on a board it still serves (the stop capture's text, captured 2026-11-30, Track 121; board and id fictional).
+    const ASHBY_JOB_GONE = "Job not found\nThe job you requested was not found.\nView all open positions\nPowered by\nPrivacy PolicySecurityVulnerability Disclosure";
+    expect(closedPostingNotice(ASHBY_JOB_GONE, "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c2/application")).toBe("The job you requested was not found");
+    expect(closedPostingNotice(ASHBY_JOB_GONE, "https://careers.fixturerobotics.example/jobs/1002")).toBeNull();
+    expect(closedPostingNotice(ASHBY_JOB_GONE)).toBeNull();
     expect(closedPostingNotice("Robotics Software Intern\nThis job has expired\nSorry, this job has expired\nSHARE THIS JOB\nI'm interested")).toBe("This job has expired");
   });
 

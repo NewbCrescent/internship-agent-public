@@ -794,7 +794,7 @@ const PRE_SUBMIT_OUTCOMES: ReadonlySet<string> = new Set(["workday-account", "wo
 const SUBMIT_ATTEMPT_NOTES = [AUTO_SUBMIT_EVENT, APPROVAL_EVENT_PREFIX, "Automatic submission failed: ", POSSIBLE_SUBMISSION_NOTE, REOPENED_UNSUBMITTED_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX];
 
 /** Why the job's record shows a submit may have been attempted, or null when nothing does. */
-function jobSubmitAttempt(database: DatabaseSync, dataDir: string, jobId: string): string | null {
+export function jobSubmitAttempt(database: DatabaseSync, dataDir: string, jobId: string): string | null {
   for (const run of listBrowserRuns(database, jobId)) {
     if (run.submissionApprovedAt || (run.confirmationText ?? "").trim() || run.status === "submitted" || run.status === "submitting") {
       return `its run ${run.id.slice(0, 8)} had a submit approval or confirmation, so a submit may have been attempted.`;
