@@ -254,6 +254,24 @@ describe("marketing opt-ins", () => {
   });
 });
 
+describe("Track 128 modelled acknowledgement and bundled promo notice (fixture: modelled)", () => {
+  const ACK = "Acknowledgement \u2014 I have reviewed and agree with the terms and coniditions of the Privacy Notice above.";
+  const ACK_FIXED = "Acknowledgement \u2014 I have reviewed and agree with the terms and conditions of the Privacy Notice above.";
+  const KEY = "Fixture Keystone Candidate Privacy Statement. With your consent, we will use your contact information to send you promotional emails about job opportunities; you may withdraw at any time via Manage Email Subscriptions. After reading, please Accept. I accept";
+
+  it("accepts the TRC-shaped acknowledgement (verbatim and typo variant) under the data-consent setting", () => {
+    for (const statement of [ACK, ACK_FIXED]) {
+      expect(standingStatementDecision(statement, DATA_ONLY)).toMatchObject({ verdict: "accept", setting: "accept_data_consent" });
+      expect(classifyStandingStatement(statement).groups).toContain("privacy-policy");
+      expect(standingStatementDecision(statement, NONE).verdict).toBe("needs-setting");
+    }
+  });
+
+  it("never accepts a notice bundling a promo-email sentence, even with both settings", () => {
+    expect(standingStatementDecision(KEY, BOTH)).toEqual({ verdict: "marketing" });
+  });
+});
+
 describe("the candidate's text-message rule (textMessageTopic)", () => {
   const CONSENT = "Check Yes or No to indicate your agreement to receive text message updates from Fixture Robotics Inc. regarding your job application. Frequency may vary. Message and data rates may apply. Reply STOP to opt out of future messaging.";
   const YES = "Yes - I consent to receiving text messages";

@@ -145,12 +145,16 @@ function inspectIcimsIn(mark: string): Inspection {
       }
     }
     if (parts.length === 0) {
-      // Else the nearest preceding paragraph with no other control between it and the box.
+      // Else the nearest preceding paragraph, division, or span with no other control between it and the box.
+      // Track 128: legal text in div/span containers, not only paragraphs. A container holding the box itself is
+      // never its preceding block (that text is the whole-block path's, already refused above), so Track 117/119
+      // paths keep their statements and a block over 600 characters is never excerpted here.
       let paragraph: string | null = null;
-      for (const element of Array.from(scope.querySelectorAll("p, input, select, textarea"))) {
+      for (const element of Array.from(scope.querySelectorAll("p, div, span, input, select, textarea"))) {
         if (element === box) break;
-        if (element.tagName === "P") paragraph = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
-        else paragraph = null;
+        if (element.tagName === "P" || element.tagName === "DIV" || element.tagName === "SPAN") {
+          if (!element.contains(box)) paragraph = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
+        } else paragraph = null;
       }
       if (paragraph) parts.push(paragraph);
     }

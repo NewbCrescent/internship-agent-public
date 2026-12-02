@@ -542,6 +542,55 @@ describe("iCIMS's account step on an automatic run", () => {
     database.close();
   });
 
+  // Track 128 (modelled Dec-02 TRC shape; names fictional): the statement the div/span fallback reads from the
+  // acknowledgement container, ticked under the data-consent setting alone with the whole text logged.
+  const TRC_ACK = "Acknowledgement \u2014 I have reviewed and agree with the terms and coniditions of the Privacy Notice above. I accept";
+  const TRC_BOX: IcimsBoxContext = { label: "I accept", wholeBlock: false };
+
+  it("ticks a TRC-shaped acknowledgement read from a preceding div/span under the data-consent setting alone, logging the whole text", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", TRC_ACK, TRC_BOX);
+    await expect(automaticIcims(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted data consent: '${TRC_ACK}' (iCIMS email step at ${HOST})`);
+    database.close();
+  });
+
+  it("holds the same acknowledgement as consent-setting without the data-consent setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", TRC_ACK, TRC_BOX);
+    const stopped = automaticIcims(database, jobId, page, file, ATTEST);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing data-consent setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  // Track 128 (modelled Dec-02 Keysight shape; names fictional): a notice bundling a promo-email sentence stays
+  // held as unknown consent with both settings on, nothing created.
+  const KEY_LONG = "With your consent, we will use your contact information to send you promotional emails about job opportunities; you may withdraw at any time via Manage Email Subscriptions. After reading, please Accept. I accept";
+
+  it("keeps a notice bundling a promo-email sentence held as unknown consent with both settings on", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", KEY_LONG, { label: "I accept", wholeBlock: false });
+    await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
   it("keeps today's stop without the iCIMS opt-in, never taking the account step", async () => {
     const database = disposableDatabase();
     const jobId = approvedJobId(database);

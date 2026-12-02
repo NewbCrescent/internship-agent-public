@@ -23,6 +23,7 @@
     description; blank draws the same container with empty legal text and a box labelled "I accept").
     Track 119: described draws Lifeway's captured email step (2026-12-01, read-only): an empty #gdpr_legal_text and a box labelled only "I accept" whose sole description is iCIMS's screen-reader sentence ("You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue."); described-policy is the same box with careers-gdms.icims.com's captured description ("...read and accept the Privacy/GDPR Policy..."); blank now has no description at all (the missing-description case). Hosts and names fictional.
     Track 117: notice, processing, and policy draw the email step's #gdpr_container as three iCIMS career sites did (markup captured 2026-12-01, read-only; names and links fictional): linked privacy notices above a box labelled "I accept", a personal-data notice above "I agree", and a privacy policy's title and term above "I accept"; citizen (modelled) is policy with a sentence asserting U.S. citizenship added to the term.
+    Track 128, fixture: modelled from Dec-02 screenshots (unresolved until a live requeue confirms; names fictional): trc-acknowledgement draws the legal text in div/span containers (no paragraphs, over 600 characters in the container) with an acknowledgement div as the nearest preceding container; long-notice draws a multi-thousand-character privacy statement whose last paragraph bundles a promo-email sentence.
     Track 114, fixture: modelled from the 2026-11-30 Lutron capture (an invisible hCaptcha challenge popped over the email step after Next):
     invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
     frame posts {fixtureChallenge: "solved"} (the candidate's trusted click), the token box gets a value, the frame is hidden, and the page moves
@@ -115,6 +116,35 @@
         }
         if (mode === "blank") {
           return '<div id="gdpr_container"><div id="gdpr_legal_text"><p class="gdprLegalTitle"></p><p></p></div>' +
+            '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> I accept</label></div></div>';
+        }
+        // Track 128 (modelled from Dec-02 screenshots; every name here fictional): trc-acknowledgement draws the legal
+        // text in div/span containers (no paragraphs) with more than 600 characters in the container, so the
+        // whole-block path refuses it and the box's row has no readable previous sibling (the email row holds a
+        // control); the acknowledgement div is the nearest preceding container. long-notice draws a
+        // multi-thousand-character privacy statement ending "After reading, please Accept." whose last paragraph
+        // bundles a promo-email sentence, so the statement stays held as marketing with both settings on.
+        if (mode === "trc-acknowledgement") {
+          return '<div id="gdpr_container" style="display: block;">' +
+            '<input type="hidden" id="consentCaptureTitle" value="General Data Protection Regulation (GDPR)"/>' +
+            '<div id="gdpr_legal_text" tabindex="-1">' +
+            '<div class="gdpr_wrapper"><div class="gdprLegalTerm">' +
+            '<div class="gdprLegalTitle">Fixture Careers Prospective Employee Privacy Notice</div>' +
+            '<div>Fixture Careers collects and processes your personal data to consider you for employment, including your contact details, work history, and education. We keep your information for as long as needed for recruiting and as required by law. We share it with service providers who help run hiring and with authorities when the law requires it. You have rights to access, correct, and delete your information, and to ask how it is used. You consent to the collection and processing of your personal data, and you accept this Notice. We protect your information with administrative safeguards and keep records of your consent for as long as the law requires us to keep them.</div>' +
+            '<div class="gdprAcknowledgement">Acknowledgement \u2014 I have reviewed and agree with the terms and coniditions of the Privacy Notice above.</div>' +
+            '</div></div>' +
+            '</div>' +
+            '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> I accept</label></div></div>';
+        }
+        if (mode === "long-notice") {
+          return '<div id="gdpr_container" style="display: block;">' +
+            '<input type="hidden" id="consentCaptureTitle" value="General Data Protection Regulation (GDPR)"/>' +
+            '<div id="gdpr_legal_text" tabindex="-1">' +
+            '<div class="gdpr_wrapper"><div class="gdprLegalTerm">' +
+            '<p class="gdprLegalTitle">Fixture Keystone Candidate Privacy Statement</p>' +
+            '<p>This statement explains how Fixture Keystone handles your personal data when you apply for a position. We collect your contact details, work history, education, and answers you give during hiring. We use them to review your application, arrange interviews, and decide whether to offer you a position. We keep your information for as long as needed for recruiting and as required by law. We share it with service providers who help run hiring, with background-check providers where the law allows it, and with authorities when the law requires it. We protect your information with administrative, technical, and physical safeguards. You have rights to access, correct, delete, and limit the use of your information, and to ask how it is used and who receives it. If you apply again later, we may keep your earlier application on file so we can consider you for other positions. We keep records of your consent and of notices we show you for as long as the law requires us to keep them. Our hiring team reviews every application, and we tell you when a position is filled. If you have questions about this statement, contact the hiring team through the careers site. This statement may change when our practices change, and we will show you the current version before you apply. Please read the whole statement before you continue to the next step of your application. When a position closes, we may keep your application for later openings and tell you when we do so. We never sell your personal data, and we limit access to hiring staff and the providers named above. If you want a copy of your information, write to the address on the careers site and we will answer within the time the law allows. We store your application in the country where you applied unless the law requires another location.</p>' +
+            '<p>With your consent, we will use your contact information to send you promotional emails about job opportunities; you may withdraw at any time via Manage Email Subscriptions. After reading, please Accept.</p>' +
+            '</div></div></div>' +
             '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> I accept</label></div></div>';
         }
         return '<div class="iCIMS_TableRow"><p>I consent to Fixture Robotics collecting, processing and storing my personal data for recruitment purposes as described in its privacy policy.</p></div>' +

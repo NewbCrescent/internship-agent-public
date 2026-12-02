@@ -340,6 +340,26 @@ async function main(): Promise<void> {
     check((await inputValue(citizen.tab, "#email")) === "", "citizen notice: the email was typed");
     await citizen.tab.close();
 
+    // Track 128 (modelled Dec-02 TRC shape; names fictional): the acknowledgement sits in div/span containers with
+    // no readable row sibling, so only the div/span fallback reads it; it ticks under the data-consent setting alone.
+    const trcAckHost = "careers-fixture21.icims.com";
+    const trcAck = await icims("trc acknowledgement", trcAckHost, "trc-acknowledgement", true, false, false);
+    check(trcAck.result === "created", `trc acknowledgement: expected "created", got ${trcAck.result ?? trcAck.error?.message}`);
+    const trcAckEvent = events().find((detail) => detail.endsWith(`(iCIMS email step at ${trcAckHost})`)) ?? "";
+    check(trcAckEvent.startsWith("Accepted data consent: 'Acknowledgement"), `trc acknowledgement: the event is ${trcAckEvent}`);
+    check(trcAckEvent.includes("terms and coniditions of the Privacy Notice above. I accept'"), `trc acknowledgement: the event is ${trcAckEvent}`);
+    check((await fixtureState(trcAck.tab)).gdprChecked, "trc acknowledgement: the box was not ticked");
+    await trcAck.tab.close();
+
+    // Track 128 (modelled Dec-02 Keysight shape; names fictional): a multi-thousand-character statement whose last
+    // paragraph bundles a promo-email sentence stays held as marketing with both settings on, nothing typed.
+    const longNoticeHost = "careers-fixture22.icims.com";
+    const longNotice = await icims("long notice", longNoticeHost, "long-notice", true, false, true);
+    heldWith("long notice", longNotice, "which is not a data-processing consent the agent may accept");
+    check(getIcimsAccount(file, longNoticeHost)?.hold?.kind === "consent-unknown", `long notice: the hold is ${getIcimsAccount(file, longNoticeHost)?.hold?.kind}`);
+    check((await inputValue(longNotice.tab, "#email")) === "", "long notice: the email was typed");
+    await longNotice.tab.close();
+
     // Track 119 (Lifeway's email step, markup captured 2026-12-01; names fictional): a bare "I accept" with empty legal text,
     // described only by iCIMS's consent-to-processing sentence, in the content frame.
     const SR = "You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.";
