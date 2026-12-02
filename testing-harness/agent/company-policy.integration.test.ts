@@ -46,7 +46,8 @@ import {
   type PipelineSettings
 } from "@internship-agent/agent";
 
-import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { observeApplicationHolds, refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { buildScoreboard, YEAR_HOLD_RULED_OUT } from "../../packages/agent/src/pipeline-scoreboard";
 import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 
 /**
@@ -601,6 +602,11 @@ describe("one graduation profile per company", () => {
     expect(listBrowserRuns(database, jobId)).toEqual([]);
     expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
     expect(eventsStarting(database, jobId, "Automatic browser run needs you: ")).toHaveLength(1);
+    // Track 131: the one-graduation-profile stop is a company limit like the cap: it holds nothing and is ruled out on the board.
+    expect(observeApplicationHolds(database, dataDir).observations.filter((observation) => observation.jobId === jobId)).toEqual([]);
+    const scoreboard = buildScoreboard({ database, dataDir, now: new Date(), days: 7 });
+    expect(scoreboard.blockers.some((blocker) => blocker.companies.includes("Northstar Systems"))).toBe(false);
+    expect(scoreboard.funnel.ruledOutByReason).toContainEqual({ reason: YEAR_HOLD_RULED_OUT, count: 1 });
 
     const again = await pass(database, dataDir, on, neverOpen);
     expect(again.stopped).toEqual([]);
@@ -658,6 +664,8 @@ describe("one graduation profile per company", () => {
     expect(base.uploads.size).toBe(0);
     expect(listBrowserRuns(database, jobId)).toEqual([]);
     expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+    // Track 131: the one-graduation-profile stop holds nothing.
+    expect(observeApplicationHolds(database, dataDir).observations.filter((observation) => observation.jobId === jobId)).toEqual([]);
     database.close();
   });
 

@@ -106,3 +106,14 @@ export function profileLabel(database: DatabaseSync, candidateId: string, profil
 export function yearHoldMessage(database: DatabaseSync, candidateId: string, company: string): string {
   return `${company} already received your ${profileLabel(database, candidateId, "default")}. This application would send your ${profileLabel(database, candidateId, "transcript")} (the form asks for a transcript, or it applies through Handshake), so the run is held for you: ${company} should see one graduation year. Apply yourself if you still want this one.`;
 }
+
+/**
+ * Track 131: the stop the pipeline logs for yearHoldMessage ("Automatic browser run needs you: " and the message). It is a
+ * company limit like the company cap, not a fault: the hold observation keeps no hold for it, and the scoreboard counts it as ruled out.
+ */
+export const YEAR_HOLD_STOP = /^Automatic browser run needs you: .+ already received your .+ profile\. This application would send your .+ profile \(the form asks for a transcript, or it applies through Handshake\), so the run is held for you: .+ should see one graduation year\./;
+
+/** Whether an event detail is the one-graduation-profile-per-company stop (YEAR_HOLD_STOP). */
+export function isYearHoldStop(detail: string | null | undefined): boolean {
+  return YEAR_HOLD_STOP.test(detail ?? "");
+}

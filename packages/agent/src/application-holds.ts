@@ -9,6 +9,7 @@ import {
 } from "@internship-agent/db";
 import { atsKindNeedsApproval, isPossibleSubmissionNote, isWorkdayRequiredFieldPause, type BrowserRun } from "@internship-agent/domain";
 
+import { isYearHoldStop } from "./company-policy";
 import { readJobEvidence } from "./submit-evidence";
 import { challengeNotSent, neverClickedNote } from "./unsubmitted-evidence";
 
@@ -227,7 +228,9 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
           identity: holdIdentity([reason, evidenceRef, pauses]), evidenceRef, sourceEventId: source?.id ?? null });
       } else resolved.add(applicationHoldKey(jobId, latest.id));
     } else if (!latest && posting.status === "READY_FOR_REVIEW") {
-      const reason = ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
+      // Track 131: the one-graduation-profile-per-company stop is a company limit like the cap, not a fault, so it holds nothing.
+      const reason = isYearHoldStop(source?.detail) ? null
+        : ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
       const verification = getCurrentPackage(database, jobId)?.verification;
       if (reason && verification && !verification.blocked) {
         const evidenceRef = evidenceReference(evidence.find((item) => item.runId === null)) ?? prior.find((hold) => !hold.runId)?.evidenceRef ?? null;

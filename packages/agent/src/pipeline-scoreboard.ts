@@ -17,6 +17,7 @@ import {
 import {
   awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, NEVER_CLICKED_LABEL, observeApplicationHolds
 } from "./application-holds";
+import { isYearHoldStop } from "./company-policy";
 import { discoveryTraceDirectory } from "./discovery-trace";
 import { redactNoticeText } from "./pass-notice";
 import { claimAgeHours, claimIsStale, readScoreboardClaims, scoreboardDirectory } from "./scoreboard-claims";
@@ -169,7 +170,8 @@ export function normalizeStopReason(detail: string, companyName?: string): { key
   return { key: normalizeAnswerText(label), label };
 }
 
-const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|detection|protection)|verify you are human|are you a robot|cloudflare|safeguard/i;
+// Track 131: Workday's "Security Check" page shown instead of the application is a site safeguard (never solved or bypassed).
+const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|detection|protection)|verify you are human|are you a robot|cloudflare|security check|safeguard/i;
 
 export function stopReasonCategory(label: string): BlockerCategory {
   return SAFEGUARD.test(label) ? "site-safeguard" : "needs-fix";
@@ -464,6 +466,8 @@ type Stage = "stored" | "qualified" | "ruledOut" | "started" | "reachedSubmit" |
 const STAGES: Stage[] = ["stored", "qualified", "ruledOut", "started", "reachedSubmit", "confirmed", "failedOrHeld"];
 
 const TARGET_SKIP = "Not pursued for your target: ";
+/** Track 131: the funnel's ruled-out reason for the one-graduation-profile-per-company stop (isYearHoldStop). */
+export const YEAR_HOLD_RULED_OUT = "one graduation profile per company";
 const RUN_START = /^(?:Browser|Workday) run started automatically|^Automatic browser run (?:waiting|needs you|failed|stopped):/;
 const REACHED_SUBMIT = /^Submission approved |^Post-submit evidence saved|^Automatic submission failed|^Automatic submission held as a possible submission/;
 /** The 2026-11-21 closed-dialog relabel (RELABEL_CONFIRMATION in automatic-retry.ts) is not a confirmation. */
@@ -554,10 +558,10 @@ export function buildScoreboard(input: { database: DatabaseSync; dataDir: string
       if (stages.get("ruledOut")!.has(job.id)) ruledOutReasons.set(job.id, reason);
     } else if (job.status === "QUALIFIED" || job.status === "READY_FOR_REVIEW") {
       const latest = timeline.filter((event) => event.fromStatus !== event.toStatus
-        || event.detail?.startsWith(TARGET_SKIP) || event.detail?.startsWith(COMPANY_CAP_PREFIX)).at(-1);
+        || event.detail?.startsWith(TARGET_SKIP) || event.detail?.startsWith(COMPANY_CAP_PREFIX) || isYearHoldStop(event.detail)).at(-1);
       if (!latest?.detail) continue;
       const reason = latest.detail.startsWith(TARGET_SKIP) ? targetSkipReason(latest.detail, withholds)
-        : latest.detail.startsWith(COMPANY_CAP_PREFIX) ? "company cap" : null;
+        : latest.detail.startsWith(COMPANY_CAP_PREFIX) ? "company cap" : isYearHoldStop(latest.detail) ? YEAR_HOLD_RULED_OUT : null;
       if (!reason) continue;
       mark("ruledOut", job.id, latest.createdAt);
       if (stages.get("ruledOut")!.has(job.id)) ruledOutReasons.set(job.id, reason);
@@ -638,7 +642,7 @@ export function buildScoreboard(input: { database: DatabaseSync; dataDir: string
   for (const [jobId, time] of started) if (holdReasonsByJob.has(jobId)) stages.get("failedOrHeld")!.set(jobId, time);
   const failedOrHeldByHold = countBy([...stages.get("failedOrHeld")!.keys()].flatMap((jobId) => [...holdReasonsByJob.get(jobId)!]));
   const requeuedOrInProgress = [...started.keys()].filter((jobId) =>
-    !confirmedEver.has(jobId) && !holdReasonsByJob.has(jobId) && !markedUnconfirmed.has(jobId)).length;
+    !confirmedEver.has(jobId) && !holdReasonsByJob.has(jobId) && !markedUnconfirmed.has(jobId) && !ruledOutReasons.has(jobId)).length;
 
   const seen = readSeen(dataDir, dateSet);
   const countOn = (stage: Stage, date: string) => [...stages.get(stage)!.values()].filter((time) => utcDate(time) === date).length;

@@ -27,6 +27,7 @@ import { runScoreboardCommand } from "../../packages/agent/scripts/pipeline-scor
 import { CHALLENGE_NOT_SENT_LABEL, NEVER_CLICKED_LABEL } from "../../packages/agent/src/application-holds";
 import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { ANSWERED_CONTINUE_FAILURE } from "../../packages/agent/src/continued-auto-submit";
+import { yearHoldMessage } from "../../packages/agent/src/company-policy";
 import {
   AWAITING_RECEIPT_LABEL,
   blockerId,
@@ -38,6 +39,7 @@ import {
   SNAPSHOT_RETENTION_COUNT,
   snapshotFileName,
   stopReasonCategory,
+  YEAR_HOLD_RULED_OUT,
   type Scoreboard
 } from "../../packages/agent/src/pipeline-scoreboard";
 
@@ -132,6 +134,20 @@ function fact(database: DatabaseSync, key: string, scope: { kind: "global" } | {
 function pausedJob(database: DatabaseSync, companyName: string, pauses: PauseRecord[], extra: Partial<BrowserRun> = {}): string {
   const jobId = posting(database, companyName, "APPLYING");
   run(database, jobId, "paused-needs-input", pauses, extra);
+  return jobId;
+}
+
+/** (Track 131) A ready job with a verified, unblocked package and one job-level stop event, as the pipeline leaves a stop before any run. */
+function stoppedReadyJob(database: DatabaseSync, companyName: string, detail: string, at = "2026-11-25T11:00:00.000Z"): string {
+  const jobId = posting(database, companyName, "READY_FOR_REVIEW");
+  const packageId = randomUUID();
+  const created = "2026-11-25T09:00:00.000Z";
+  database.prepare("INSERT INTO application_packages (id, job_id, created_at, package_json, verification_json, blocked) VALUES (?, ?, ?, ?, ?, 0)").run(
+    packageId, jobId, created,
+    JSON.stringify({ id: packageId, jobId, createdAt: created, summary: "Fixture package.", answers: [], bullets: [], claims: [] }),
+    JSON.stringify({ packageId, jobId, verifiedAt: created, checks: [], blocked: false })
+  );
+  event(database, jobId, "READY_FOR_REVIEW", "READY_FOR_REVIEW", detail, at);
   return jobId;
 }
 
@@ -463,6 +479,35 @@ describe("blocker board", () => {
     expect(byCompany("Empty Co")).toEqual([{ label: "greenhouse: paused with no open question", category: "needs-fix" }]);
     expect(byCompany("Continue Co")).toEqual([{ label: "greenhouse: the answered run could not be continued: No application form was reached at <site>", category: "needs-fix" }]);
     expect(result.blockers.some((blocker) => blocker.label.includes("started automatically"))).toBe(false);
+  });
+
+  it("files Workday's security check as a site safeguard and the one-graduation-profile stop as ruled out, not as fixes (Track 131)", async () => {
+    const SECURITY = "Automatic browser run needs you: Fixture University's Workday showed a security check instead of the application at https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Fixture-City/Intern_R-2; the agent never solves or bypasses CAPTCHAs or bot checks. Open the posting in your own browser to apply.";
+    seed((database) => {
+      candidate(database);
+      stoppedReadyJob(database, "Fixture University", SECURITY);
+      stoppedReadyJob(database, "Fixture Fund", "Automatic browser run needs you: " + yearHoldMessage(database, LOCAL_CANDIDATE_ID, "Fixture Fund"));
+      stoppedReadyJob(database, "Fixture Capital", "Automatic browser run needs you: Fixture Capital already received your 2028 profile. This application would send your 2029 profile (the form asks for a transcript, or it applies through Handshake), so the run is held for you: Fixture Capital should see one graduation year. Apply yourself if you still want this one.");
+      stoppedReadyJob(database, "Fixture Entry", "Automatic browser run needs you: No Workday application opened at https://fixture.wd5.myworkdayjobs.com/en-US/External/job/X_R-3: Workday showed neither the application nor its closed-posting page.");
+    });
+    const result = await board();
+    const byCompany = (company: string) => result.blockers.filter((blocker) => blocker.companies.includes(company));
+    expect(byCompany("Fixture University").map(({ kind, category, label }) => ({ kind, category, label }))).toEqual([
+      { kind: "stop", category: "site-safeguard", label: "<company>'s Workday showed a security check instead of the application at <site>" }
+    ]);
+    expect(byCompany("Fixture University")[0]!.holdReasons).toEqual(["automation-fault"]);
+    expect(byCompany("Fixture Entry").map(({ category }) => category)).toEqual(["needs-fix"]);
+    expect(byCompany("Fixture Fund")).toEqual([]);
+    expect(byCompany("Fixture Capital")).toEqual([]);
+    expect(result.heldApplications).toBe(2);
+    expect(result.byCategory["site-safeguard"]).toBe(1);
+    expect(result.byCategory["needs-fix"]).toBe(1);
+    expect(result.funnel.ruledOutByReason).toContainEqual({ reason: YEAR_HOLD_RULED_OUT, count: 2 });
+    expect(result.funnel.requeuedOrInProgress).toBe(0);
+    expect(stopReasonCategory(normalizeStopReason(SECURITY, "Fixture University").label)).toBe("site-safeguard");
+    const text = (await command(["--no-save"])).text;
+    expect(text).toContain("[site safeguard] <company>'s Workday showed a security check instead of the application at <site>");
+    expect(text).toContain("one graduation profile per company 2");
   });
 });
 

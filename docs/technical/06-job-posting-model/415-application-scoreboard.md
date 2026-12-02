@@ -9,6 +9,7 @@ Stored counts jobs created in the window.
 Qualified counts a qualified and eligible match evaluated in the window, or a move to preparation.
 QUALIFIED status changes are not logged as events, so a re-evaluation can move a job's qualified time into the window.
 Ruled out counts a job whose current state is ruled out: not qualified (by its feedback skip reason, its not-qualified event, or the subjects of its failed findings, never their reason text), not pursued for the target, or held by a company cap.
+Since Track 131 a ready job whose newest such event is the one-graduation-profile-per-company stop (`isYearHoldStop` in packages/agent `company-policy.ts`) is ruled out as "one graduation profile per company", like the company cap, and is not counted as requeued or still running.
 Started counts the first browser run or run-start event, at submit counts a submission approval or a run that reached the submit step, and failed or held counts a started job that has a current hold.
 Only confirmed submissions count: a submitted run with a recognized confirmation, or a checked employer receipt.
 A plain status flip to SUBMITTED and the 2026-11-21 closed-dialog relabel ("Modal dialog closed after submit without errors") are not counted; they are reported as "marked submitted without confirmation".
@@ -22,6 +23,7 @@ Workday history pauses show as "<section> history entry: <field>" (for example "
 A sensitive pause shows as "a sensitive or self-identification question", never with its label.
 The kinds are a question, a missing fact, a saved fact or saved answer that was not used, a document, a field to fix in the browser, a safeguard challenge, an automation fault, a stop, a hold at the submit step, and a submit that may have gone through.
 Each blocker is marked "needs the candidate" (a question or a missing fact), "needs a fix" (an automation fault or a mapping gap), or "site safeguard" (a CAPTCHA or bot check, manual only).
+Since Track 131 a stop that names a security check (Workday's "Security Check" page shown instead of the application, which shows only a Support ID) is a "site safeguard": the agent never solves or bypasses it, and the CAPTCHAs tab lists it with nothing to solve.
 Since Track 124 a pause whose saved fact the deterministic rules leave to the candidate (`heldByRule`, set by the planner and by the stop re-check's refresh) is that question's "needs the candidate" blocker, not "saved fact not used".
 Since Track 85 a policy submit held as a possible submission is its own "waiting for a receipt" blocker (`AWAITING_RECEIPT_LABEL`), since every pass checks its receipt and it needs neither the candidate nor a fix, and the "Last pass" line counts such submits as "waiting for a receipt".
 Since Track 100 a failed submit a CAPTCHA blocked after the click is the "site safeguard" blocker `CHALLENGE_NOT_SENT_LABEL`, and one that was never clicked the "needs a fix" blocker `NEVER_CLICKED_LABEL`, not a submit that may have gone through.
