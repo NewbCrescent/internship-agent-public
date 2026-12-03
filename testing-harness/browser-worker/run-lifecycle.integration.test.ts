@@ -3531,6 +3531,40 @@ describe("retrying a browser run", () => {
           database.close();
         });
 
+        it("closes the job when a Workday continue finds the posting closed, and never retries it (Track 132)", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const site = fakeSite("create", { accounts: new Map([[email, saved]]) });
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, site);
+          const second = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => ({ ...fakeWorkday({ account: { site, signedIn: true } }), enterApplication: async () => "closed" as const })
+          });
+          expect(second.stopped).toEqual([]);
+          expect(second.continued).toEqual([]);
+          expect(second.started.filter((entry) => entry.jobId === jobId)).toEqual([]);
+          const skipped = second.skipped.filter((entry) => entry.jobId === jobId);
+          expect(skipped).toHaveLength(1);
+          expect(skipped[0]!.reasons[0]!.startsWith("Posting closed: ")).toBe(true);
+          expect(skipped[0]!.reasons[0]).toContain("says this posting no longer exists");
+          expect(continueFailures(database, jobId)).toHaveLength(0);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("cancelled");
+          expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+          expect(getDiscoverySkip(database, jobId)?.reason).toBe("Posting closed");
+          expect(refreshApplicationHolds(database, dataDir).filter((hold) => hold.jobId === jobId)).toEqual([]);
+
+          let opened = 0;
+          const third = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null,
+            openPage: async () => { opened += 1; return fakeWorkday({ account: { site, signedIn: true } }); }
+          });
+          expect(opened).toBe(0);
+          expect(third.continued).toEqual([]);
+          expect(third.started.filter((entry) => entry.jobId === jobId)).toEqual([]);
+          database.close();
+        });
+
         it("waits through Workday's planned maintenance on an answered run's continue and continues it on the next pass (Track 97)", async () => {
           const database = disposableDatabase();
           const dataDir = disposableDataDir();

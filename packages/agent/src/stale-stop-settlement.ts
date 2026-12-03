@@ -14,16 +14,18 @@ import {
   logApplicationEvent,
   resolveProfileDataDirectory,
   saveDiscoverySkip,
+  setJobStatus,
   withApplicationHoldTransaction
 } from "@internship-agent/db";
 import { closedPostingNotice, smartRecruitersOneClickReason } from "@internship-agent/browser";
 import { normalizeCompanyName, QUICK_SKIP_REASONS, workspaceProfileSchema, type JobPosting, type WorkspaceProfile } from "@internship-agent/domain";
 
-import { observeApplicationHolds } from "./application-holds";
+import { mayHaveSubmitted, observeApplicationHolds } from "./application-holds";
 import { jobSubmitAttempt } from "./automatic-retry";
-import { applicationUrlFor, closedPostingReason } from "./browser-orchestrator";
+import { applicationUrlFor, cancelBrowserRun, closedPostingReason } from "./browser-orchestrator";
+import { ANSWERED_CONTINUE_FAILURE } from "./continued-auto-submit";
 import { acquirePipelineLock } from "./pipeline-lock";
-import { readStopEvidence } from "./submit-evidence";
+import { readStopEvidence, readSubmitEvidence } from "./submit-evidence";
 
 /**
  * Track 121: settles a job-level stop logged before a fix, from evidence
@@ -35,6 +37,9 @@ import { readStopEvidence } from "./submit-evidence";
  * code gives it (Track 102). `--duplicate-of` closes a posting listed at a
  * second address as a duplicate of the record that applies to the same
  * application. Neither sends anything nor uses a candidate fact.
+ * Since Track 132, `--from-capture` also closes an answered run whose continue
+ * stopped with no form on a page its own capture shows closed
+ * (runCaptureSettlement / settleRunFromCapture).
  */
 
 // The same literals as pipeline-orchestrator.ts's private constants (AUTOMATIC_STOP, AUTOMATIC_CLOSED), so the hold
@@ -147,6 +152,91 @@ export function settleFromCapture(database: DatabaseSync, dataDir: string, jobId
         detail: (AUTOMATIC_STOP + settlement.text + " Restated from its stop capture of " + settlement.capturedAt + ": " + why).slice(0, 1_000)
       });
     }
+    return settlement;
+  });
+}
+
+/** What an answered run's failed continue settles to: its run cancelled and the job closed as "Posting closed" (Track 132). */
+export type RunCaptureSettlement = { kind: "close"; runId: string; notice: string; text: string; capturedAt: string };
+
+/**
+ * Track 132: how an answered run whose continue failed with a no-form stop
+ * before the fix settles from that run's own stop capture, or why it does
+ * not: the job is applying with exactly one run that is not cancelled, that
+ * run is paused, the job has no skip, nothing shows a submission (the run's
+ * approval or post-submit evidence, a SUBMITTED event, an employer outcome, a
+ * receipt, a confirmation, a submitted or submitting run), the run's stored
+ * hold is an active manager-owned automation fault the current observation
+ * still matches, its newest "the answered run could not be continued" event
+ * at or after the run's last change is a no-form stop, and the run's no-form
+ * capture saved with that event shows a page the current readers name as a
+ * closed posting. Read-only.
+ */
+export function runCaptureSettlement(database: DatabaseSync, dataDir: string, jobId: string): RunCaptureSettlement | string {
+  const posting = getJobPosting(database, jobId);
+  if (!posting) return "the posting is unknown.";
+  if (posting.status !== "APPLYING") return `its application is ${statusWords(posting.status)}, not applying.`;
+  const runs = listBrowserRuns(database, jobId);
+  const live = runs.filter((run) => run.status !== "cancelled");
+  if (live.length !== 1) return live.length === 0 ? "it has no run that is not cancelled." : "it has more than one run that is not cancelled.";
+  const run = live[0]!;
+  if (run.status !== "paused-needs-input") return `its run ${run.id.slice(0, 8)} is ${run.status}; this settles only a paused run whose answered continue failed.`;
+  const skip = getDiscoverySkip(database, jobId);
+  if (skip) return `it is already skipped as "${skip.reason}".`;
+  const events = listApplicationEvents(database, jobId);
+  if (run.submissionApprovedAt !== null || mayHaveSubmitted(run, readSubmitEvidence(dataDir, run))
+    || events.some((event) => event.toStatus === "SUBMITTED") || listOutcomeEvents(database, jobId).length > 0
+    || runs.some((entry) => applicationReceiptConfirmed(database, entry.id) || (entry.confirmationText ?? "").trim() !== ""
+      || entry.status === "submitted" || entry.status === "submitting")) {
+    return "it may have been submitted; check the application on the site.";
+  }
+  const hold = getApplicationHold(database, jobId, run.id);
+  if (!hold || !hold.active || hold.owner !== "manager" || hold.reason !== "automation-fault") {
+    return "there is no active manager-owned automation fault on its run.";
+  }
+  const observed = observeApplicationHolds(database, dataDir).observations.find((item) => item.jobId === jobId && item.runId === run.id);
+  if (!observed || observed.owner !== hold.owner || observed.reason !== hold.reason || observed.identity !== hold.identity) {
+    return "the hold evidence or reason changed; refresh and review the trace.";
+  }
+  const failure = events
+    .filter((event) => (event.detail ?? "").startsWith(ANSWERED_CONTINUE_FAILURE) && event.createdAt >= run.updatedAt)
+    .sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+    .at(-1);
+  if (!failure || !NO_FORM_STOP.test(failure.detail!.slice(ANSWERED_CONTINUE_FAILURE.length))) {
+    return "its answered continue did not fail with a no-form stop, or the run changed since.";
+  }
+  const failedAt = Date.parse(failure.createdAt);
+  const capture = readStopEvidence(dataDir, jobId)
+    .filter((entry) => {
+      if (entry.runId !== run.id || entry.kind !== "no-form") return false;
+      const at = Date.parse(entry.capturedAt);
+      return at >= failedAt - CAPTURE_WINDOW_MS && at <= failedAt + CAPTURE_AFTER_MS;
+    })
+    .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))[0];
+  if (!capture) return "no stop capture was saved with its failed continue, so nothing shows what the page was; it stays held.";
+  const notice = closedPostingNotice(capture.text, capture.url);
+  if (!notice) return "its stop capture does not show a closed posting; it stays held.";
+  return { kind: "close", runId: run.id, notice, text: closedPostingReason(capture.url, notice), capturedAt: capture.capturedAt };
+}
+
+/**
+ * Settles the answered run's failed continue from its capture
+ * (runCaptureSettlement, checked again in the same transaction): the run is
+ * cancelled, the job moves from APPLYING to READY_FOR_REVIEW with the
+ * pipeline's closed-posting note, and it is skipped as "Posting closed"; its
+ * hold resolves at the next hold refresh. Sends nothing.
+ */
+export function settleRunFromCapture(database: DatabaseSync, dataDir: string, jobId: string, reason: string): RunCaptureSettlement {
+  const why = reason.replace(/\s+/g, " ").trim();
+  if (!why) throw new StopSettlementRefused("a reason is required.");
+  return withApplicationHoldTransaction(database, () => {
+    const settlement = runCaptureSettlement(database, dataDir, jobId);
+    if (typeof settlement === "string") throw new StopSettlementRefused(settlement);
+    cancelBrowserRun(settlement.runId, database);
+    setJobStatus(database, jobId, "APPLYING", "READY_FOR_REVIEW",
+      (AUTOMATIC_CLOSED + settlement.text + ' It is skipped as "Posting closed" and not retried. Settled from its stop capture of '
+        + settlement.capturedAt + ": " + why).slice(0, 1_000));
+    saveDiscoverySkip(database, { jobId, reason: QUICK_SKIP_REASONS.closed, preferenceNote: null });
     return settlement;
   });
 }
@@ -313,6 +403,25 @@ function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Settl
     io.log(`closed ${label} as a duplicate of ${keptLabel}; skipped as "Duplicate posting", and its hold resolves at the next hold refresh.`);
     return 0;
   }
+  if (posting.status === "APPLYING" && listBrowserRuns(database, posting.id).some((run) => run.status !== "cancelled")) {
+    let closed: RunCaptureSettlement | string;
+    if (args.dryRun) closed = runCaptureSettlement(database, dataDir, posting.id);
+    else {
+      try {
+        closed = settleRunFromCapture(database, dataDir, posting.id, args.reason);
+      } catch (error) {
+        closed = messageOf(error);
+      }
+    }
+    if (typeof closed === "string") {
+      io.log(`refused ${label} (${closed})`);
+      return 1;
+    }
+    io.log(args.dryRun
+      ? `would close ${label}: its run ${closed.runId.slice(0, 8)}'s stop capture of ${closed.capturedAt} says "${closed.notice}", so the run would be cancelled and the job skipped as "Posting closed".`
+      : `closed ${label}: its run ${closed.runId.slice(0, 8)}'s stop capture of ${closed.capturedAt} says "${closed.notice}"; the run is cancelled, the job is skipped as "Posting closed", and its hold resolves at the next hold refresh.`);
+    return 0;
+  }
   let settlement: CaptureSettlement | string;
   if (args.dryRun) settlement = captureSettlement(database, dataDir, posting.id);
   else {
@@ -345,7 +454,9 @@ function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Settl
  * `--from-capture` closes a closed posting (skipped as "Posting closed") or
  * restates SmartRecruiters' one-click stop from the stop's own capture
  * (settleFromCapture); `--duplicate-of <ref>` closes a posting listed twice
- * as a duplicate of the other record (closeDuplicate). Prints one line,
+ * as a duplicate of the other record (closeDuplicate). Since Track 132,
+ * `--from-capture` also closes an answered run whose continue stopped with no
+ * form on a page its own capture shows closed (settleRunFromCapture). Prints one line,
  * `closed`, `restated`, or `refused (<why>)`; `--dry-run` checks, writes
  * nothing, and takes no lock. No browser, no network, no model. Returns 0,
  * 1 (refused or lock), or 2 (usage).

@@ -2020,6 +2020,10 @@ export async function continueBrowserRun(
     const stillOpen = filled.pauses.filter((entry) => entry.status === "open").length;
     // Nothing filled and nothing left to ask: the reopened page is not the run's form, so the run stays paused.
     if (stillOpen === 0 && applied === 0 && !filled.decisions.some((decision) => decision.action === "keep")) {
+      // Track 132: a reopened page that says the posting is closed is a PostingClosed, as on a start, so the pass
+      // closes the job ("Posting closed") instead of holding a failed continue; nothing is saved for the run.
+      const notice = await closedNoticeOn(page);
+      if (notice) throw new PostingClosed(closedPostingReason(page.url(), notice));
       const error = new Error(noFormReachedReason(page.url()));
       const stop = failureStop(error);
       if (stop) await saveStopEvidenceQuietly({ database, dataDir, run: { id: runId, jobId: run.jobId }, page, stops: [stop] });

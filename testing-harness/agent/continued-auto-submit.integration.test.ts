@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createDatabase,
   getBrowserRun,
+  getDiscoverySkip,
   getFitInputVersion,
   getJobPosting,
   listApplicationEvents,
@@ -27,7 +28,7 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, companyCapReason, type BrowserRun } from "@internship-agent/domain";
+import { AUTO_SUBMIT_EVENT, companyCapReason, QUICK_SKIP_REASONS, type BrowserRun } from "@internship-agent/domain";
 import type { BrowserPage, RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
@@ -41,6 +42,7 @@ import {
   continuedAutoSubmitBlocker,
   continuedAutoSubmitRuns,
   evaluateAndPersistMatch,
+  PostingClosed,
   prepareApplication,
   recheckPausedRuns,
   savePostSubmitEvidence,
@@ -50,6 +52,7 @@ import {
   type PipelineSettings
 } from "@internship-agent/agent";
 
+import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
 import { runAnswerCommand, type RunCommandDeps } from "../../packages/agent/src/run-answer";
 
 /**
@@ -122,6 +125,11 @@ const UNANSWERED: RawControl[] = [
   { tag: "input", type: "text", id: "q2", label: "Favorite color?", required: true },
   { tag: "button", label: "Submit application" }
 ];
+
+/** Ashby's page for a closed job (CodeRabbit's stop capture of 2026-11-28 and Track 121's Snowflake captures; board and id fictional). */
+const ASHBY_JOB_GONE_URL = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c2/application";
+const ASHBY_JOB_GONE_TEXT = "Job not found\nThe job you requested was not found.\nView all open positions\nPowered by\nPrivacy PolicySecurityVulnerability Disclosure";
+const closedAshbyPage = (): BrowserPage => ({ ...fakePage({ controls: [] }), url: () => ASHBY_JOB_GONE_URL, bodyText: async () => ASHBY_JOB_GONE_TEXT });
 
 function saveFact(
   database: DatabaseSync,
@@ -543,6 +551,63 @@ describe("answered held runs (Track 78)", () => {
     expect(opened).toBe(0);
     expect(third.continued).toEqual([]);
     expect(failures()).toHaveLength(1);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("a continue that finds Ashby's Job not found page throws PostingClosed and leaves the run as it was (Track 132)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { run } = await answeredWithoutContinue(database, dataDir, flag);
+
+    const continuing = continueBrowserRun(run.id, { database, dataDir, openPage: async () => closedAshbyPage(), voiceDrafter: null, pauseReviewer: null });
+    await expect(continuing).rejects.toBeInstanceOf(PostingClosed);
+    await expect(continuing).rejects.toThrow(/^The posting page at jobs\.ashbyhq\.com says "The job you requested was not found": the posting looks closed/);
+    const after = getBrowserRun(database, run.id)!;
+    expect(after.status).toBe("paused-needs-input");
+    expect(after.updatedAt).toBe(run.updatedAt);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("closes the job when the answered run's continue finds the posting closed, and never retries it (Track 132)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+
+    const second = await pass(database, dataDir, async () => closedAshbyPage());
+    const mine = <T extends { jobId: string }>(entries: T[] | undefined) => (entries ?? []).filter((entry) => entry.jobId === jobId);
+    expect(mine(second.continued)).toEqual([]);
+    expect(mine(second.stopped)).toEqual([]);
+    expect(mine(second.started)).toEqual([]);
+    const skipped = mine(second.skipped);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reasons[0]!.startsWith('Posting closed: The posting page at jobs.ashbyhq.com says "The job you requested was not found"')).toBe(true);
+    expect(listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE))).toHaveLength(0);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+    const newest = listApplicationEvents(database, jobId)
+      .slice().sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)).at(-1)!;
+    expect(newest.detail!.startsWith('Automatic browser run found the posting closed: The posting page at jobs.ashbyhq.com says "The job you requested was not found"')).toBe(true);
+    expect(newest.detail!.endsWith('It is skipped as "Posting closed" and not retried.')).toBe(true);
+    expect(refreshApplicationHolds(database, dataDir).filter((hold) => hold.jobId === jobId)).toEqual([]);
+
+    let opened = 0;
+    const third = await pass(database, dataDir, async () => {
+      opened += 1;
+      return closedAshbyPage();
+    });
+    expect(opened).toBe(0);
+    expect(mine(third.continued)).toEqual([]);
+    expect(mine(third.started)).toEqual([]);
+    const runs = listBrowserRuns(database, jobId);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe("cancelled");
     expect(flag.clicked).toBe(false);
     database.close();
   });

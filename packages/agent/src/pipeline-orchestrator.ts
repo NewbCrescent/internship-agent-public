@@ -28,7 +28,7 @@ import { prepareApplication } from "./application-orchestrator";
 import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
-import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, continueBrowserRun, IcimsAccountHeld, PostingClosed, SiteUnavailable, startBrowserRun, submitBrowserRun,
+import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, cancelBrowserRun, continueBrowserRun, IcimsAccountHeld, PostingClosed, SiteUnavailable, startBrowserRun, submitBrowserRun,
   WorkdayAccountHeld, WorkdaySignInRequired, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
 import { resolveWorkdayAccounts, workdayAccountGateOpenedAt, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
 import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type IcimsAccountSettings } from "./icims-account-service";
@@ -614,6 +614,22 @@ export async function advancePipeline(options: {
       report.continued!.push({ jobId: run.jobId, runStatus: continued.status });
     } catch (error) {
       const reason = messageOf(error).replace(/\s+/g, " ").trim();
+      // Track 132: the site says the posting closed while the run waited for its answers (Ashby's "Job not found",
+      // Workday's closed-posting page): closed as a start closes it, the run cancelled and the job skipped as
+      // "Posting closed", never retried. The run had no submit approval and no possible submission (answeredContinueBlocker).
+      if (error instanceof PostingClosed) {
+        const detail = (AUTOMATIC_CLOSED + reason + ' It is skipped as "Posting closed" and not retried.').slice(0, 600);
+        cancelBrowserRun(run.id, database);
+        if (getJobPosting(database, run.jobId)?.status === "APPLYING"
+          && listBrowserRuns(database, run.jobId).every((entry) => entry.status === "cancelled")) {
+          setJobStatus(database, run.jobId, "APPLYING", "READY_FOR_REVIEW", detail);
+        } else {
+          logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail });
+        }
+        saveDiscoverySkip(database, { jobId: run.jobId, reason: QUICK_SKIP_REASONS.closed, preferenceNote: null });
+        report.skipped.push({ jobId: run.jobId, reasons: [`${QUICK_SKIP_REASONS.closed}: ${reason}`] });
+        continue;
+      }
       // Track 93: an account hold or a sign-in wall is a wait, not a failed continue: the hold lives in the accounts file or the
       // site's session, the next pass's gate above waits without a browser, and the run is continued once the hold allows.
       // Track 97: Workday's planned maintenance is a wait, not a failed continue; the next pass continues the run again.

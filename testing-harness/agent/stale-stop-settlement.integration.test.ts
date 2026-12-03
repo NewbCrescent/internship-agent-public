@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createDatabase,
   getApplicationHold,
+  getBrowserRun,
   getDiscoverySkip,
   getJobPosting,
   listApplicationEvents,
@@ -29,6 +30,8 @@ import { AUTO_SUBMIT_EVENT, QUICK_SKIP_REASONS, type BrowserRun } from "@interns
 import { smartRecruitersOneClickReason, type BrowserPage, type RawControl } from "@internship-agent/browser";
 import {
   advancePipeline,
+  ANSWERED_CONTINUE_FAILURE,
+  answerRunPause,
   evaluateAndPersistMatch,
   readStopEvidence,
   saveStopEvidenceQuietly,
@@ -44,9 +47,12 @@ import {
   closeDuplicate,
   DUPLICATE_CLOSE_PREFIX,
   DUPLICATE_SKIP_PREFIX,
+  runCaptureSettlement,
   runSettleCommand,
   settleFromCapture,
+  settleRunFromCapture,
   StopSettlementRefused,
+  type RunCaptureSettlement,
   type SettleCommandDeps
 } from "../../packages/agent/src/stale-stop-settlement";
 
@@ -367,6 +373,141 @@ describe("pnpm pipeline:settle --from-capture", () => {
     expect(captureSettlement(database, dataDir, jobId)).toMatch(reason);
     const before = snapshot(database);
     expect(() => settleFromCapture(database, dataDir, jobId, REASON)).toThrow(StopSettlementRefused);
+    const dry = noLock(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId, ["--dry-run"]), dry.deps)).toBe(1);
+    expect(dry.lines[0]).toMatch(/^refused job /);
+    expect(dry.lines[0]).toMatch(reason);
+    const { deps, lines, lock } = commandDeps(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId), deps)).toBe(1);
+    expect(lock).toEqual({ taken: 1, released: 1, held: false });
+    expect(lines[0]).toMatch(/^refused job /);
+    expect(lines[0]).toMatch(reason);
+    expect(snapshot(database)).toEqual(before);
+    database.close();
+  });
+});
+
+/** A form with a question no saved fact answers, so the automatic run pauses for the candidate. */
+const UNANSWERED: RawControl[] = [
+  { tag: "input", type: "text", id: "q1", label: "What is your available start date?", required: true },
+  { tag: "input", type: "text", id: "q2", label: "Favorite color?", required: true },
+  { tag: "button", label: "Submit application" }
+];
+
+/**
+ * CodeRabbit's state before Track 132 (run <run id>): a pipeline-started run paused on one question, answered without
+ * a continue, whose continue on the next pass found no form; the failure is held as a run-level automation fault.
+ */
+async function answeredRunWhoseContinueFailed(database: DatabaseSync, dataDir: string) {
+  const jobId = seededJob(database);
+  const first = await pass(database, dataDir, async () => fakePage({ controls: UNANSWERED }));
+  expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+  const started = listBrowserRuns(database, jobId)[0]!;
+  const open = started.pauses.filter((pause) => pause.status === "open");
+  expect(open.map((pause) => pause.label)).toEqual(["Favorite color?"]);
+  await answerRunPause(started.id, open[0]!.fieldId, "Blue", false, { database });
+
+  const second = await pass(database, dataDir, async () => fakePage({ controls: [] }));
+  const stopped = second.stopped.filter((entry) => entry.jobId === jobId);
+  expect(stopped).toHaveLength(1);
+  expect(stopped[0]!.reason.startsWith("The answered run could not be continued: No application form was reached at ")).toBe(true);
+  const run = getBrowserRun(database, started.id)!;
+  expect(run.status).toBe("paused-needs-input");
+  expect(readStopEvidence(dataDir, jobId).some((entry) => entry.runId === run.id && entry.kind === "no-form")).toBe(true);
+  const failure = listApplicationEvents(database, jobId).filter((event) => (event.detail ?? "").startsWith(ANSWERED_CONTINUE_FAILURE)).at(-1)!;
+  expect(failure).toBeDefined();
+
+  refreshApplicationHolds(database, dataDir);
+  expect(getApplicationHold(database, jobId, run.id)).toMatchObject({ runId: run.id, owner: "manager", reason: "automation-fault", active: 1 });
+  return { jobId, run, failure };
+}
+
+/** Replaces the job's stop captures with one run-level no-form capture of the given page, saved at `at`. */
+async function swapRunCapture(database: DatabaseSync, dataDir: string, jobId: string, runId: string, at: number, page: { url: string; body: string }) {
+  for (const entry of readStopEvidence(dataDir, jobId)) rmSync(entry.dir, { recursive: true, force: true });
+  await saveStopEvidenceQuietly({
+    database, dataDir, run: { id: runId, jobId }, page: fakePage(page),
+    stops: [{ kind: "no-form", reason: "No application form was reached.", fieldLabel: null, region: { kind: "page" } }],
+    now: () => new Date(at)
+  });
+  refreshApplicationHolds(database, dataDir);
+}
+
+describe("pnpm pipeline:settle --from-capture on an answered run whose continue failed (Track 132)", () => {
+  it("closes the run when its own capture shows Ashby's Job not found page: dry run first, the hold resolves, and the next pass starts nothing", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-settle-data-");
+    const { jobId, run, failure } = await answeredRunWhoseContinueFailed(database, dataDir);
+    // CodeRabbit's capture was saved 1.23 s before its failure event.
+    await swapRunCapture(database, dataDir, jobId, run.id, Date.parse(failure.createdAt) - 1_230, ASHBY_JOB_GONE);
+    const check: RunCaptureSettlement | string = runCaptureSettlement(database, dataDir, jobId);
+    expect(check).toMatchObject({ kind: "close", runId: run.id, notice: "The job you requested was not found" });
+
+    const before = snapshot(database);
+    const dry = noLock(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId, ["--dry-run"]), dry.deps)).toBe(0);
+    expect(dry.lines[0]).toMatch(new RegExp(`^would close job ${jobId.slice(0, 8)} Northstar Systems — .+ \\(applying\\): its run ${run.id.slice(0, 8)}'s stop capture of .+ says "The job you requested was not found", so the run would be cancelled and the job skipped as "Posting closed"\\.$`));
+    expect(dry.lines.at(-1)).toBe("Dry run: nothing written.");
+    expect(snapshot(database)).toEqual(before);
+
+    const { deps, lines, lock } = commandDeps(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId), deps)).toBe(0);
+    expect(lock).toEqual({ taken: 1, released: 1, held: false });
+    expect(lines[0]!.startsWith("closed job ")).toBe(true);
+    expect(lines[0]).toContain('the run is cancelled, the job is skipped as "Posting closed", and its hold resolves at the next hold refresh.');
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+    const last = details(database, jobId).at(-1)!;
+    expect(last.startsWith('Automatic browser run found the posting closed: The posting page at jobs.ashbyhq.com says "The job you requested was not found"')).toBe(true);
+    expect(last).toContain("Settled from its stop capture of ");
+    expect(last.endsWith(`: ${REASON}`)).toBe(true);
+
+    expect(refreshApplicationHolds(database, dataDir).filter((item) => item.jobId === jobId)).toEqual([]);
+    expect(refreshApplicationHolds(database, dataDir).filter((item) => item.jobId === jobId)).toEqual([]);
+
+    const next = await pass(database, dataDir, neverOpen);
+    expect(next.started.filter((item) => item.jobId === jobId)).toEqual([]);
+    expect(listBrowserRuns(database, jobId)).toHaveLength(1);
+
+    const again = commandDeps(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId), again.deps)).toBe(1);
+    expect(again.lines[0]).toMatch(/^refused job .+ \(it is already skipped as "Posting closed"\.\)$/);
+    database.close();
+  });
+
+  type Refusal = [string, (database: DatabaseSync, dataDir: string, jobId: string, run: BrowserRun, failedAt: number) => Promise<void> | void, RegExp];
+  const REFUSED: Refusal[] = [
+    ["the run's capture shows no closed posting", () => {}, /its stop capture does not show a closed posting/],
+    ["no capture was saved", (_database, dataDir, jobId) => {
+      for (const entry of readStopEvidence(dataDir, jobId)) rmSync(entry.dir, { recursive: true, force: true });
+    }, /no stop capture was saved with its failed continue/],
+    ["the only capture is outside the window", async (database, dataDir, jobId, run, failedAt) => {
+      await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 11 * 60_000, ASHBY_JOB_GONE);
+    }, /no stop capture was saved with its failed continue/],
+    ["the run changed after the failure", async (database, dataDir, jobId, run, failedAt) => {
+      await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 1_230, ASHBY_JOB_GONE);
+      database.prepare("UPDATE browser_runs SET updated_at = ? WHERE id = ?").run(new Date(failedAt + 1_000).toISOString(), run.id);
+      refreshApplicationHolds(database, dataDir);
+    }, /did not fail with a no-form stop, or the run changed since/],
+    ["its submission was approved", async (database, dataDir, jobId, run, failedAt) => {
+      await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 1_230, ASHBY_JOB_GONE);
+      database.prepare("UPDATE browser_runs SET submission_approved_at = ? WHERE id = ?").run(new Date(failedAt + 1_000).toISOString(), run.id);
+    }, /it may have been submitted/],
+    ["the job is already skipped", async (database, dataDir, jobId, run, failedAt) => {
+      await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 1_230, ASHBY_JOB_GONE);
+      saveDiscoverySkip(database, { jobId, reason: "Not interested", preferenceNote: null });
+    }, /it is already skipped as "Not interested"/]
+  ];
+
+  it.each(REFUSED)("refuses when %s and writes nothing", async (_name, setup, reason) => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-settle-data-");
+    const { jobId, run, failure } = await answeredRunWhoseContinueFailed(database, dataDir);
+    await setup(database, dataDir, jobId, run, Date.parse(failure.createdAt));
+    expect(runCaptureSettlement(database, dataDir, jobId)).toMatch(reason);
+    const before = snapshot(database);
+    expect(() => settleRunFromCapture(database, dataDir, jobId, REASON)).toThrow(StopSettlementRefused);
     const dry = noLock(database, dataDir);
     expect(await runSettleCommand(settleArgs(jobId, ["--dry-run"]), dry.deps)).toBe(1);
     expect(dry.lines[0]).toMatch(/^refused job /);
