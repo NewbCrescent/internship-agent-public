@@ -864,14 +864,75 @@ async function chooseWorkdayRadio(page: Page, box: Locator, option: string): Pro
 
 const DATE_SECTIONS = ["Month", "Day", "Year"] as const;
 
+/** (Track 143) How long a Workday split date is read back for the digits just typed or emptied: the widget draws each digit
+ * tens of milliseconds after its key and commits its date only when focus leaves the box (Member Solutions <run id> and
+ * Samsung <run id>, 2026-12-03: the box was left while its year still read 0002 / 0202, and Workday saved no date). */
+const DATE_SETTLE_MS = 3_000;
+const DATE_SETTLE_POLL_MS = 50;
+
+type DatePart = (typeof DATE_SECTIONS)[number];
+/** What a Workday split date box shows: each section's digits (its `dateSection…-display`, else its input; null when the
+ * section is absent) and the date in its "current value is M/D/YYYY" text, when it has one. */
+type WorkdayDateShown = { sections: Record<DatePart, string | null>; current: { month: number; day: number; year: number } | null };
+
+/** (Track 143) Reads what a Workday split date box shows; null when the box cannot be read. Never logs or throws a value. */
+async function readWorkdayDate(page: Page, box: Locator): Promise<WorkdayDateShown | null> {
+  await ensureNameShim(page);
+  return box.evaluate((element): WorkdayDateShown => {
+    const sectionOf = (part: "Month" | "Day" | "Year"): string | null => {
+      const input = element.querySelector(`[data-automation-id="dateSection${part}-input"]`);
+      if (!input) return null;
+      const display = element.querySelector(`[data-automation-id="dateSection${part}-display"]`);
+      const text = display ? display.textContent : (input as HTMLInputElement).value;
+      return (text ?? "").replace(/\D/g, "");
+    };
+    // The "current value is" text is read from its own text node: the box's whole textContent runs it into the digits drawn after it.
+    let current: WorkdayDateShown["current"] = null;
+    const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node && !current; node = walker.nextNode()) {
+      const match = /current value is\s+(\d{1,2})\/(\d{1,2})\/(\d{4})\b/i.exec(node.textContent ?? "");
+      if (match) current = { month: Number(match[1]), day: Number(match[2]), year: Number(match[3]) };
+    }
+    return { sections: { Month: sectionOf("Month"), Day: sectionOf("Day"), Year: sectionOf("Year") }, current };
+  }, undefined, { timeout: 5_000 }).catch(() => null);
+}
+
+function sectionShows(shown: WorkdayDateShown, part: DatePart, value: string): boolean {
+  const digits = shown.sections[part];
+  return digits !== null && digits !== "" && Number(digits) === Number(value);
+}
+
+function dateShows(shown: WorkdayDateShown, present: DatePart[], parts: Record<DatePart, string>): boolean {
+  if (!present.every((part) => sectionShows(shown, part, parts[part]))) return false;
+  if (present.length < DATE_SECTIONS.length || shown.current === null) return true;
+  return shown.current.month === Number(parts.Month) && shown.current.day === Number(parts.Day) && shown.current.year === Number(parts.Year);
+}
+
+/** (Track 143) Reads a Workday split date box back until `done` holds, for up to DATE_SETTLE_MS; false when it never does or
+ * the box cannot be read (an unreadable box is never waited on). */
+async function waitForWorkdayDate(page: Page, box: Locator, done: (shown: WorkdayDateShown) => boolean): Promise<boolean> {
+  const deadline = Date.now() + DATE_SETTLE_MS;
+  for (;;) {
+    const shown = await readWorkdayDate(page, box);
+    if (shown === null) return false;
+    if (done(shown)) return true;
+    if (Date.now() >= deadline) return false;
+    await page.waitForTimeout(DATE_SETTLE_POLL_MS);
+  }
+}
+
 /**
  * (Track 135) Types a Workday split date (Month, Day, Year sections). A box that already shows digits (a recovery round
  * after Workday refused the step: Samsung <run id>'s revisited CC-305 Date, 2026-12-03, refused twice while showing the
  * typed date) is emptied section by section and left first, so Workday's widget registers an empty date before the date
  * is typed again; the box is left after typing too.
+ * (Track 143) Workday's widget draws each typed digit tens of milliseconds after its key and commits its date only when
+ * focus leaves the box (<run id> and <run id> left it while the year still read 0002 / 0202), so each section is read back
+ * until it shows what was typed (or emptied), and the box is left only once it shows the whole date and any "current value
+ * is" text agrees; a read-back that times out does not throw, so Workday's own Save and Continue decides.
  */
-async function typeWorkdayDate(page: Page, box: Locator, parts: Record<(typeof DATE_SECTIONS)[number], string>): Promise<void> {
-  const present: { part: (typeof DATE_SECTIONS)[number]; input: Locator }[] = [];
+async function typeWorkdayDate(page: Page, box: Locator, parts: Record<DatePart, string>): Promise<void> {
+  const present: { part: DatePart; input: Locator }[] = [];
   for (const part of DATE_SECTIONS) {
     const input = box.locator(`[data-automation-id="dateSection${part}-input"]`).first();
     if (await input.count()) present.push({ part, input });
@@ -881,17 +942,22 @@ async function typeWorkdayDate(page: Page, box: Locator, parts: Record<(typeof D
   const values: string[] = [];
   for (const { input } of present) values.push(await input.inputValue({ timeout: 5_000 }).catch(() => ""));
   if (values.some((value) => value !== "")) {
-    for (const [index, { input }] of present.entries()) {
+    for (const [index, { part, input }] of present.entries()) {
       await input.focus();
       if (values[index] !== "") {
         await page.keyboard.press("ControlOrMeta+A");
         await page.keyboard.press("Backspace");
+        await waitForWorkdayDate(page, box, (shown) => shown.sections[part] === "");
       }
     }
     await last.input.blur().catch(() => undefined);
     await page.waitForTimeout(KEPT_WAIT_MS);
   }
-  for (const { part, input } of present) await typeIntoDateSection(page, input, parts[part]);
+  for (const { part, input } of present) {
+    await typeIntoDateSection(page, input, parts[part]);
+    await waitForWorkdayDate(page, box, (shown) => sectionShows(shown, part, parts[part]));
+  }
+  await waitForWorkdayDate(page, box, (shown) => dateShows(shown, present.map((entry) => entry.part), parts));
   await last.input.blur().catch(() => undefined);
   await page.waitForTimeout(KEPT_WAIT_MS);
 }

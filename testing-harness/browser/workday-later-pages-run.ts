@@ -42,6 +42,16 @@
  *       and the walk submits;
  *   (j) a Review step drawn before its footer (the button reads "Next" for a
  *       moment) is submitted once the footer says Submit, with no click before.
+ * And (Track 143), on the fixture's `&captured=1` variant (fixture: captured
+ * 2026-12-03: the Date container from Member Solutions <run id>'s redacted
+ * field-region capture; its 40 ms per-key drawing lag and its commit when
+ * focus leaves the box are modelled from <run id>'s and Samsung <run id>'s
+ * trace screencasts):
+ *   (k) a first-visit fill walk reads the box back until it shows the whole
+ *       date before leaving it, so Workday's model holds the date and Self
+ *       Identify saves on the first Save and Continue; the walk reaches Review;
+ *   (l) a submit walk on a box already showing the date (with no value in
+ *       Workday's model) empties it, retypes it, saves once, and submits.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -86,7 +96,7 @@ const PROFILE = { legalFirstName: "Jordan", legalLastName: "Rivera", email: "jor
 type FixtureState = { step: number; saves: number; values: Record<string, string>; checked: string[] };
 type ErrorsState = {
   step: number; saves: number; stepSaves: Record<string, number>; sgeClicks: number; model: Record<string, string | string[] | undefined>;
-  submits?: number; earlyClicks?: number;
+  submits?: number; earlyClicks?: number; dateCommits?: string[];
 };
 const COMP_ID = "formField-desiredCompensation";
 const SGE_ID = "formField-specialGovernmentEmployee";
@@ -328,6 +338,43 @@ async function main(): Promise<void> {
       check(afterJ.stepSaves["Self Identify"] === 1, `(j) Self Identify saved after ${afterJ.stepSaves["Self Identify"]} click(s)`);
       await tab.close();
     }
+    {
+      // (k) (Track 143) The captured split date box draws each digit late and commits only when left: a fill walk waits for it.
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1&start=self&captured=1`);
+      const walkK = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "fill" }).catch((error: unknown) => error);
+      const afterK = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      if (walkK instanceof Error) {
+        check(false, `(k) the walk threw: ${walkK.message}`);
+      } else {
+        const walk = walkK as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(walk.outcome === "review", `(k) outcome: ${walk.outcome} (${walk.errors.join(" | ")} ${openIds(walk).join(" | ")})`);
+        check(openIds(walk).length === 0, `(k) open pauses: ${openIds(walk).join(" | ")}`);
+      }
+      check(afterK.stepSaves["Self Identify"] === 1, `(k) Self Identify saved after ${afterK.stepSaves["Self Identify"]} click(s)`);
+      check(afterK.model.date === "12/01/2026", `(k) the Date in the model: ${String(afterK.model.date)}`);
+      const commitsK = afterK.dateCommits ?? [];
+      check(commitsK.length > 0 && commitsK[commitsK.length - 1] === "12/01/2026", `(k) the date commits: ${JSON.stringify(commitsK)}`);
+      await tab.close();
+    }
+    {
+      // (l) (Track 143) A box already showing the date, with none in Workday's model: emptied, retyped, saved once, submitted.
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1&start=self&captured=1&prefilled=1`);
+      const walkL = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "submit" }).catch((error: unknown) => error);
+      const afterL = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      if (walkL instanceof Error) {
+        check(false, `(l) the walk threw: ${walkL.message}`);
+      } else {
+        const walk = walkL as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(walk.outcome === "submitted", `(l) outcome: ${walk.outcome} (${walk.errors.join(" | ")} ${openIds(walk).join(" | ")})`);
+        check(openIds(walk).length === 0, `(l) open pauses: ${openIds(walk).join(" | ")}`);
+      }
+      check(afterL.stepSaves["Self Identify"] === 1, `(l) Self Identify saved after ${afterL.stepSaves["Self Identify"]} click(s)`);
+      check(afterL.model.date === "12/01/2026", `(l) the Date in the model: ${String(afterL.model.date)}`);
+      check(afterL.submits === 1, `(l) Submit clicks: ${afterL.submits}`);
+      await tab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -337,7 +384,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":10}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":12}`);
 }
 
 main().catch((error) => {

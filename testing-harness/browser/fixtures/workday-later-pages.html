@@ -43,6 +43,20 @@
       Date is required and must have a value.".
     - &slowreview=1 (Danaher): Review is first drawn with an empty loading placeholder and the footer button reading
       "Next" for 1500 ms (the progress bar already shows Review), then with its page and "Submit".
+
+    Track 143: ?errors=1&captured=1 (optionally &prefilled=1; never combined with &revisit=1). fixture: captured 2026-12-03:
+    the Date container markup is Member Solutions <run id>'s redacted workday-errors field-region capture of
+    formField-dateSignedOn (class attributes dropped; ids, the duplicate helpText id and the "ia-hidden" attribute kept as
+    captured). The 40 ms per-key drawing lag and the commit when focus leaves the box are modelled from that run's and
+    Samsung <run id>'s trace screencast frames and autosave request timing; Workday's own auto-advance between sections
+    is not modelled.
+    - Each digit key (or Backspace) on a section's spinbutton is drawn 40 ms after the one before it, into the section's
+      dateSection…-display, its input value and the "current value is M/D/YYYY" help text; a full section starts over.
+    - When focus leaves the date box, the date the box has drawn so far is committed to Workday's model (a whole valid
+      date, else none); keys still queued keep being drawn after the commit. The Save reads the Date from the model, and
+      a missing Date shows "The field Date is required and must have a value." in the container's inputAlert.
+    - &prefilled=1 starts the box showing 12/01/2026 with no value in Workday's model.
+    window.fixture adds dateCommits (each commit's date, or "(none)").
   -->
   <main id="app"></main>
   <script>
@@ -53,10 +67,20 @@
       const query = new URLSearchParams(location.search);
       const REVISIT = query.has("revisit");
       const SLOW_REVIEW = query.has("slowreview");
+      const CAPTURED = query.has("captured");
+      const PREFILLED = query.has("prefilled");
       const state = {
         step: query.get("start") === "self" ? 1 : 0,
-        saves: 0, stepSaves: {}, sgeClicks: 0, model: {}, submits: 0, earlyClicks: 0, lostOnce: false
+        saves: 0, stepSaves: {}, sgeClicks: 0, model: {}, submits: 0, earlyClicks: 0, lostOnce: false, dateCommits: []
       };
+      // (Track 143, captured mode) The split date widget's drawn digits per section, and its queue of keys still to draw.
+      const widget = PREFILLED ? { Month: "12", Day: "01", Year: "2026" } : { Month: "", Day: "", Year: "" };
+      const WIDTH = { Month: 2, Day: 2, Year: 4 };
+      const PLACEHOLDER = { Month: "MM", Day: "DD", Year: "YYYY" };
+      const KEY_LAG_MS = 40;
+      const keyQueue = [];
+      let processing = false;
+      const DATE_ID = "selfIdentifiedDisabilityData--dateSignedOn";
       // (Track 135) The date widget's last committed date (revisit mode) and whether Review is still loading (slowreview mode).
       let lastDate = null;
       let reviewLoading = false;
@@ -72,6 +96,21 @@
         ? `<li data-automation-id="progressBarActiveStep">current step ${index + 1} of ${steps.length}${name}</li>`
         : `<li data-automation-id="progressBarInactiveStep">step ${index + 1} of ${steps.length}${name}</li>`).join("");
       const dateSection = (part) => `<div data-automation-id="dateSection${part}"><input type="text" data-automation-id="dateSection${part}-input" aria-label="${part}"></div>`;
+      // (Track 143) The captured formField-dateSignedOn container (class attributes dropped); paintDate draws its digits.
+      const capturedDate = () => `
+          <div data-automation-id="formField-dateSignedOn"><fieldset><legend><label id="label156"><span>Date<abbr aria-hidden="true">*</abbr></span></label></legend><div><div><div aria-hidden="true" id="helpText-${DATE_ID}"></div><div id="${DATE_ID}" aria-labelledby="hiddenDateValueId-${DATE_ID} ERROR" role="group" data-automation-id="dateInputWrapper"><div tabindex="-1"><div id="${DATE_ID}-dateSectionMonth" tabindex="-1"><div aria-hidden="true" id="${DATE_ID}-dateSectionMonth-display" data-automation-id="dateSectionMonth-display"></div><input role="spinbutton" aria-describedby="helpText-${DATE_ID}" aria-label="Month" aria-required="true" id="${DATE_ID}-dateSectionMonth-input" data-automation-id="dateSectionMonth-input"></div><div>/</div><div id="${DATE_ID}-dateSectionDay" tabindex="0"><div aria-hidden="true" id="${DATE_ID}-dateSectionDay-display" data-automation-id="dateSectionDay-display"></div><input role="spinbutton" aria-label="Day" aria-required="true" id="${DATE_ID}-dateSectionDay-input" data-automation-id="dateSectionDay-input" tabindex="-1"></div><div>/</div><div id="${DATE_ID}-dateSectionYear" tabindex="0"><div aria-hidden="true" id="${DATE_ID}-dateSectionYear-display" data-automation-id="dateSectionYear-display"></div><input role="spinbutton" aria-label="Year" aria-required="true" id="${DATE_ID}-dateSectionYear-input" data-automation-id="dateSectionYear-input" tabindex="-1"></div></div><div aria-label="Calendar" aria-describedby="" data-automation-id="dateIcon" role="button" tabindex="0"><span><svg role="presentation"></svg></span></div></div><div hidden="" id="helpText-${DATE_ID}" ia-hidden="">use right and left arrows to navigate spin buttons</div></div><div data-fixture-alert></div></div></fieldset></div>`;
+      const paintDate = () => {
+        const box = document.querySelector('[data-automation-id="formField-dateSignedOn"]');
+        if (!CAPTURED || !box) return;
+        for (const part of ["Month", "Day", "Year"]) {
+          const buffer = widget[part];
+          box.querySelector(`[data-automation-id="dateSection${part}-display"]`).textContent = buffer ? buffer.padStart(WIDTH[part], "0") : PLACEHOLDER[part];
+          box.querySelector(`[data-automation-id="dateSection${part}-input"]`).value = buffer ? String(Number(buffer)) : "";
+        }
+        const whole = widget.Month && widget.Day && widget.Year;
+        box.querySelector(`[id="helpText-${DATE_ID}"]`).textContent = whole
+          ? `current value is ${Number(widget.Month)}/${Number(widget.Day)}/${Number(widget.Year)}` : "current value is ";
+      };
       const pages = [
         () => `
           <div data-automation-id="formField-desiredCompensation">
@@ -86,11 +125,11 @@
           <div data-automation-id="formField-name">
             <label>Name</label><abbr title="required">*</abbr>
             <input type="text" id="cc305-name">
-          </div>
+          </div>${CAPTURED ? capturedDate() : `
           <div data-automation-id="formField-dateSignedOn">
             <label>Date</label><abbr title="required">*</abbr>
             ${dateSection("Month")}${dateSection("Day")}${dateSection("Year")}
-          </div>
+          </div>`}
           <fieldset data-automation-id="formField-disabilityStatus">
             <legend>Please check one of the boxes below:</legend><abbr title="required">*</abbr>
             ${BOXES.map((text, index) => `<div><input type="checkbox" id="disability-${index}"><label for="disability-${index}">${text}</label></div>`).join("")}
@@ -107,7 +146,43 @@
             <div id="fields">${pages[state.step]()}</div>
             <div data-automation-id="pageFooter"><button type="button" data-automation-id="pageFooterNextButton">${footerText()}</button></div>
           </div>`;
+        paintDate();
       };
+      // (Track 143, captured mode) Digit keys and Backspace on a date section are queued and drawn KEY_LAG_MS apart.
+      const sectionPart = (target) => {
+        if (!(target instanceof HTMLInputElement) || target.getAttribute("role") !== "spinbutton") return null;
+        if (!target.closest('[data-automation-id="dateInputWrapper"]')) return null;
+        return /^dateSection(Month|Day|Year)-input$/.exec(target.dataset.automationId ?? "")?.[1] ?? null;
+      };
+      const processKeys = () => {
+        const next = keyQueue.shift();
+        if (!next) { processing = false; return; }
+        if (next.key === "Backspace") widget[next.part] = "";
+        else widget[next.part] = widget[next.part].length >= WIDTH[next.part] ? next.key : widget[next.part] + next.key;
+        paintDate();
+        if (keyQueue.length) setTimeout(processKeys, KEY_LAG_MS);
+        else processing = false;
+      };
+      document.addEventListener("keydown", (event) => {
+        if (!CAPTURED) return;
+        const part = sectionPart(event.target);
+        if (!part || !(/^\d$/.test(event.key) || event.key === "Backspace")) return;
+        event.preventDefault();
+        keyQueue.push({ part, key: event.key });
+        if (!processing) { processing = true; setTimeout(processKeys, KEY_LAG_MS); }
+      }, true);
+      // (Track 143, captured mode) Leaving the date box commits the date it has drawn so far to Workday's model.
+      document.addEventListener("focusout", (event) => {
+        if (!CAPTURED) return;
+        const wrapper = document.querySelector('[data-automation-id="dateInputWrapper"]');
+        if (!wrapper || !(event.target instanceof Node) || !wrapper.contains(event.target)) return;
+        if (event.relatedTarget instanceof Node && wrapper.contains(event.relatedTarget)) return;
+        const month = Number(widget.Month);
+        const day = Number(widget.Day);
+        const complete = widget.Month !== "" && widget.Day !== "" && widget.Year.length === 4 && month >= 1 && month <= 12 && day >= 1 && day <= 31;
+        state.model.date = complete ? `${widget.Month.padStart(2, "0")}/${widget.Day.padStart(2, "0")}/${widget.Year}` : "";
+        state.dateCommits.push(complete ? state.model.date : "(none)");
+      });
       // (Track 135, revisit mode) The Date commits only when focus leaves its container, and only a changed date registers.
       document.addEventListener("focusout", (event) => {
         if (!REVISIT) return;
@@ -172,7 +247,10 @@
           if (!state.model.specialGovernmentEmployee) missing.push({ id: "formField-specialGovernmentEmployee", label: SGE, text: required(SGE) });
         } else {
           state.model.name = document.getElementById("cc305-name").value;
-          if (REVISIT) {
+          if (CAPTURED) {
+            // (Track 143) The Save reads the Date from the model, which only leaving the box commits.
+            state.model.date = state.model.date ?? "";
+          } else if (REVISIT) {
             // (Track 135) Workday's model drops the Date on the first Save of the revisited step; the boxes keep showing it.
             if (state.model.date && !state.lostOnce) { state.model.date = ""; state.lostOnce = true; }
             state.model.date = state.model.date ?? "";
@@ -184,11 +262,17 @@
           state.model.disability = [...document.querySelectorAll('[data-automation-id="formField-disabilityStatus"] input[type=checkbox]')]
             .filter((box) => box.checked).map((box) => document.querySelector(`label[for="${box.id}"]`).textContent);
           if (!state.model.name.trim()) missing.push({ id: "formField-name", label: "Name", text: required("Name") });
-          if (!state.model.date) missing.push({ id: "formField-dateSignedOn", label: "Date", text: REVISIT ? required("Date") : "Value required in field" });
+          if (!state.model.date) missing.push({ id: "formField-dateSignedOn", label: "Date", text: (REVISIT || CAPTURED) ? required("Date") : "Value required in field" });
           if (state.model.disability.length === 0) missing.push({ id: "formField-disabilityStatus", label: "Please check one of the boxes below:", text: required("Please check one of the boxes below:") });
         }
         if (missing.length) {
           for (const entry of missing) {
+            // (Track 143, captured mode) The Date's inline error is drawn where the captured inputAlert sits.
+            const slot = CAPTURED && entry.id === "formField-dateSignedOn" ? document.querySelector("[data-fixture-alert]") : null;
+            if (slot) {
+              slot.innerHTML = `<p data-automation-id="inputAlert" data-fixture-error><span>Error:</span>${entry.text}</p>`;
+              continue;
+            }
             document.querySelector(`[data-automation-id="${entry.id}"]`).insertAdjacentHTML("beforeend",
               `<div data-automation-id="errorMessage" role="alert" data-fixture-error><p>Error: ${entry.text}</p></div>`);
           }

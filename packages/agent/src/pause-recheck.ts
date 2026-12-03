@@ -313,9 +313,14 @@ export function selfIdentificationEventDetail(label: string, settlement: Sensiti
   return `Answer to "${clip(label, 150)}" settled by ${source}; it no longer waits for you.`.slice(0, 1000);
 }
 
-/** The run-specific settlement marker carries no signature date or saved answer. */
+/** (Track 143) The signature-date entry the settlement marker names. A run settled under an earlier entry (Track 136's
+ * marker names none) can be settled once more under this one, and still only once per entry. */
+export const SIGNATURE_DATE_ENTRY_REVISION = 2;
+
+/** The run-specific settlement marker carries no signature date or saved answer; (Track 143) it names the date entry
+ * (SIGNATURE_DATE_ENTRY_REVISION), so the once-per-run limit counts only settlements under the current entry. */
 export function signatureDateEventDetail(runId: string): string {
-  return `Workday CC-305 signature date (formField-dateSignedOn) settled by your standing attestation setting on run ${runId}. A later continue can enter the current date again.`;
+  return `Workday CC-305 signature date (formField-dateSignedOn) settled by your standing attestation setting on run ${runId} (date entry ${SIGNATURE_DATE_ENTRY_REVISION}). A later continue can enter the current date again.`;
 }
 
 /** The timeline line for a field a recorded wording answered; never the answer. */

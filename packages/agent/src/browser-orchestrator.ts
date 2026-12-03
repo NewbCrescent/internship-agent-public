@@ -1634,7 +1634,7 @@ export async function recheckRunPauses(
     if (stored.status !== "open") continue;
     // (Track 136) Workday refused the CC-305 signature date the walk typed. Under the attestation setting the walk dates that
     // box itself (standingFieldDecision). Settle with no answer so a later continue can enter the current date.
-    // A second refusal on the same run stays open for investigation.
+    // A second refusal on the same run under the same date entry (SIGNATURE_DATE_ENTRY_REVISION) stays open for investigation (Track 143).
     if (isWorkdaySignatureDateErrorPause(stored) && workday && standing.signAttestations && !stored.safeguard && !stored.upload
       && !stored.sensitive && (stored.fieldKind === "date" || stored.fieldKind === "text")) {
       const own = workdayRequiredFieldLabel(stored);

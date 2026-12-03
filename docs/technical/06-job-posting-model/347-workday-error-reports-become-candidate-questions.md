@@ -8,6 +8,7 @@ A Workday error pause whose text says the field needs a value ("The field X is r
 Such pauses, new or already stored as "<field label>: <Workday's text>" (a clipped one included) or as an unattributed `workday-error-<n>` pause naming its field, are the candidate's questions (`workdayRequiredFieldLabel`, packages/domain `src/question-answer-memory.ts`): the hold is a candidate question, the board files them under "needs the candidate" by the field's own label (or "saved answer not used" when a saved answer has that label), and the answer inbox, `pnpm run:questions`, the pass notice, and the daily digest show the field's own label.
 The CC-305 signature date (`formField-dateSignedOn`) is the exception: the walk dates it itself, so its error pause stays a fault (Track 135).
 Since Track 136, under `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1`, `pnpm questions:recheck --apply` records the settlement of an open signature-date error pause and its run-specific timeline marker together, once per run and with no answer saved.
+Since Track 143 the settlement marker names the date entry, so a run settled before the entry changed can be settled once more under the new one.
 A later eligible continue can enter the current date through the existing attestation planner.
 A second refusal on the same run, or a refusal with the setting off, remains an open fault.
 The automatic-submission sweep still blocks a run with a prior automatic approval.

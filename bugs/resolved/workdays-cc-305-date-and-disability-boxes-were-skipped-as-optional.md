@@ -14,10 +14,13 @@ Regressions: the CC-305 cases in `testing-harness/browser-worker/self-identifica
 Not fixed here:
 - Why the required markers were not detected is not captured (no DOM); the fixture models them outside the label.
 - Whether the real `.env` sets `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1` is unverified; without it the Date waits for the candidate.
+- (2026-12-03, Track 143) The attestation setting is on in the real `.env`: Littelfuse run <run id> logged "Accepted attestation" and "Dated the signature".
 
 fixture: modelled (from the 2026-11-30 workday-errors visible text; no DOM was captured; the required marker outside the label is an assumption)
 
 Resolved once a live run on littelfuse.wd1 saves the Self Identify step.
+
+Resolved 2026-12-03 (Track 143 bookkeeping): Littelfuse run <run id> (littelfuse.wd1, R-D Engineering Intern) walked past Self Identify to Review with no pauses and was recorded awaiting approval at 2026-12-02T10:10:18.003Z; its decisions include the Self Identify Date fill and disability choice, and its timeline logged "Dated the signature: 'Date' as 2026-12-02" and two attestation acceptances at 10:10:17Z.
 
 ## Refuted causes
 - The Date field was not read (a date widget the walker misses). Evidence: run <run id>'s decisions hold `Self Identify::formField-dateSignedOn` (skip, optional) and its error pause records fieldKind date.

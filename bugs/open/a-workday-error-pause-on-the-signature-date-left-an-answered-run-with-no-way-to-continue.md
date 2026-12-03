@@ -27,7 +27,10 @@ Resolved once a pass continues Samsung <run id> to Review after `pnpm questions:
 
 Live follow-up (2026-12-03): <run id> recorded its settlement at 12:34:22.982Z, and the scheduled pass continued with the existing Workday account. Workday refused to save Self Identify and flagged `formField-dateSignedOn` as required again (workday-errors capture at 12:36:57.457Z). The once-per-run guard left the renewed Date pause open, and the run did not reach Review. The screenshot and action trace were saved. The page closed without a separate stop-region capture or a DOM snapshot of the date container.
 
+Track 143: the renewed refusal's cause is the walk's date entry, which left the box before Workday drew the year (bugs/open/a-retyped-workday-signature-date-was-refused-on-a-revisited-cc-305-step.md). The settlement marker now names the date entry (`SIGNATURE_DATE_ENTRY_REVISION` 2), so `pnpm questions:recheck --apply` can settle <run id>'s renewed pause once more, and still only once per entry. Regression: the Track 143 case in `pnpm test:agent:continued`.
+
 ## Refuted causes
 - A job timeline marker keyed by the display label and timestamp identifies one run's settlement. Evidence: the continued-auto-submit suite's run isolation and renewed refusal regressions reproduce a blocked older run and a repeated settlement after label drift on round-one code.
 - Separate writes preserve the pause and marker together. Evidence: the continued-auto-submit suite's rollback regression reproduces an answered pause without a marker when the timeline insert is rejected on round-one code.
 - Eligibility guarantees the next pass will continue after sign-in. Evidence: the continued-auto-submit suite's sign-in guidance regression reproduces that claim with auto-apply unset on round-one code.
+- A renewed signature-date refusal on a settled run needs the candidate. Evidence: the <run id> and <run id> traces show the walk's own early leave caused it (see bugs/open/a-retyped-workday-signature-date-was-refused-on-a-revisited-cc-305-step.md).

@@ -9,7 +9,7 @@ Causes:
 3. An answer to UMB's unattributed `workday-error-1` pause filled nothing: the next walk read answers only for `workday-error::<fieldId>` pauses.
 
 Fix (Track 122): a Workday error whose text says the field needs a value is made with the field's own label and Workday's text in its question; such pauses, new or stored in the old shapes (a clipped label included, and an unattributed pause naming its field), are the candidate's questions (`workdayRequiredFieldLabel`, packages/domain); the hold, board, inbox, `pnpm run:questions`, pass notice, and digest use the field's own label; the stop re-check may settle them from saved answers by that label (never the AI review); and an answered unattributed pause answers its field by label on the next walk.
-The walker's recovery round and text read-back, which stop such reports from arising, are in the two linked bug files below and in `workdays-cc-305-date-and-disability-boxes-were-skipped-as-optional.md`.
+The walker's recovery round and text read-back, which stop such reports from arising, are in the two linked bug files below and in `bugs/resolved/workdays-cc-305-date-and-disability-boxes-were-skipped-as-optional.md`.
 Regressions: `testing-harness/domain/question-answer-memory.test.ts` (the five real labels), the Track 122 cases in `testing-harness/agent/pipeline-scoreboard.integration.test.ts`, `answer-inbox.integration.test.ts`, `question-aliases.integration.test.ts`, `daily-digest.integration.test.ts`, and the unattributed-pause case in `testing-harness/browser-worker/run-lifecycle.integration.test.ts`.
 
 Not fixed here:

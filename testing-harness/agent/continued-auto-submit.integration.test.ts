@@ -726,7 +726,7 @@ describe("answered held runs (Track 78)", () => {
     const DATE_ERROR_ID = "Self Identify::workday-error::formField-dateSignedOn";
     const SETTLEMENT_REASON = "settled by your standing attestation setting";
     const settledLine = (runId: string) =>
-      `Workday CC-305 signature date (formField-dateSignedOn) ${SETTLEMENT_REASON} on run ${runId}. A later continue can enter the current date again.`;
+      `Workday CC-305 signature date (formField-dateSignedOn) ${SETTLEMENT_REASON} on run ${runId} (date entry 2). A later continue can enter the current date again.`;
 
     /** Shaped like a Workday error pause on the CC-305 signature date (synthetic; no saved answer involved). */
     function dateErrorPause(overrides: Partial<PauseRecord> = {}): PauseRecord {
@@ -782,6 +782,33 @@ describe("answered held runs (Track 78)", () => {
       expect(lines[0]).not.toMatch(/\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}/);
       expect(answeredContinueBlocker(database, dataDir, settled)).toBeNull();
       expect(answeredHeldRuns(database, dataDir).map((entry) => entry.id)).toEqual([run.id]);
+      database.close();
+    });
+
+    it("settles a run settled under Track 136's date entry once more, and only once (Track 143)", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+      // Track 136's marker, which names no date entry (Samsung <run id>'s run carries it).
+      const status = getJobPosting(database, jobId)!.status;
+      const track136Line = `Workday CC-305 signature date (formField-dateSignedOn) ${SETTLEMENT_REASON} on run ${run.id}. A later continue can enter the current date again.`;
+      logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: track136Line });
+
+      const applied = await recheckRunPauses(database, run.id, { apply: true });
+      expect(applied.signed).toEqual([{ index, fieldId: DATE_ERROR_ID, label: "Date" }]);
+      expect(getBrowserRun(database, run.id)!.pauses[index]).toMatchObject({ status: "answered", answer: null });
+      expect(settledLines(database, jobId)).toHaveLength(2);
+      expect(settledLines(database, jobId)).toEqual(expect.arrayContaining([track136Line, settledLine(run.id)]));
+
+      // A renewed refusal under the same date entry stays open.
+      const settled = getBrowserRun(database, run.id)!;
+      updateBrowserRun(database, run.id, { pauses: settled.pauses.map((pause, at) => at === index ? dateErrorPause() : pause) });
+      expect((await recheckRunPauses(database, run.id, { apply: true })).signed).toEqual([]);
+      expect(getBrowserRun(database, run.id)!.pauses[index]?.status).toBe("open");
+      expect(settledLines(database, jobId)).toHaveLength(2);
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
       database.close();
     });
 
