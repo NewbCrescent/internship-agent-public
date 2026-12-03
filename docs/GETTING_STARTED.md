@@ -2,19 +2,52 @@
 # The easy way to use Internship Agent
 
 These steps take you from nothing to applications going out on their own.
-Run every command from the project folder.
+Copy each command into a terminal and press Enter.
 Words in `<angle brackets>` are placeholders: put your own value there.
 
-## 1. Install the tools
+## 1. Get the code
 
-Install Node.js 24 and pnpm 10.
-Then install the project's packages:
+You need git (https://git-scm.com).
+
+```bash
+git clone https://github.com/NewbCrescent/internship-agent-public.git
+cd internship-agent-public
+```
+
+Run every command after this one from this folder.
+
+## 2. Install Node.js 24
+
+On macOS or Linux, install nvm, load it, then install Node.js 24:
+
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.41.0/install.sh | bash
+\. "$HOME/.nvm/nvm.sh"
+nvm install 24
+nvm use 24
+```
+
+On Windows, use the Node.js 24 installer from https://nodejs.org instead.
+
+## 3. Turn on pnpm
+
+Turn it on, then check both tools (Node should print `v24`, pnpm `10.33.0`):
+
+```bash
+corepack enable
+corepack prepare pnpm@10.33.0 --activate
+node --version
+pnpm --version
+```
+
+## 4. Install the project and its browser
 
 ```bash
 pnpm install
+pnpm exec playwright install chromium
 ```
 
-## 2. Make your settings file
+## 5. Make your settings file
 
 Copy the example settings file.
 Every setting is explained in it.
@@ -23,10 +56,16 @@ Every setting is explained in it.
 cp .env.example .env
 ```
 
-## 3. Set the AI model (Muse Spark 1.3 contributor)
+## 6. Set the AI model (Muse Spark 1.3 contributor)
 
 Muse Spark 1.3 contributor is the default model.
-Open `.env` and make sure these three lines read like this:
+Open `.env` in a text editor:
+
+```bash
+nano .env
+```
+
+Make sure these three lines read like this:
 
 ```bash
 MODEL_API_BASE_URL=https://api.meta.ai/v1
@@ -36,39 +75,6 @@ MODEL_API_MODEL=muse-spark-1.3-contributor
 
 Get the key from your Meta AI API account and paste it after `MODEL_API_KEY=`.
 Good to know: on the contributor tier, Meta may use your requests to improve its products, and the agent sends the model your profile, resume entries, and posting details.
-
-## 4. Start the dashboard
-
-```bash
-pnpm dev
-```
-
-Open `http://localhost:3000`.
-The dashboard uses your real profile unless you switch to the demo.
-
-## 5. Fill in your profile and resume
-
-On the Profile page, enter your details.
-On the Resume page, enter your resume entries.
-Then add your own resume PDF:
-
-```bash
-pnpm profile:resume --profile real --channel default --file <path/to/resume.pdf>
-```
-
-## 6. Save your answers to common questions
-
-Write your answers in a JSON file (the format is described at the top of `packages/agent/scripts/profile-facts.ts`), then save them:
-
-```bash
-pnpm profile:facts --profile real --set-file <facts.json> --dry-run
-pnpm profile:facts --profile real --set-file <facts.json>
-```
-
-The first command only checks the file; the second saves it.
-Sensitive answers (citizenship, clearance, criminal history, and similar) and self-identification answers (gender, race or ethnicity, veteran status, disability, and similar) are used only if you save them yourself.
-The agent never guesses them.
-To list what you saved, run `pnpm profile:facts --profile real`.
 
 ## 7. Auto-submit, consent, and signing are already on for you
 
@@ -98,31 +104,82 @@ To apply for a different term, change the term line, for example `INTERNSHIP_AGE
 To turn any setting off, make it empty (for example `INTERNSHIP_AGENT_AUTO_SUBMIT=`) or set it to `0`.
 Without a target term, auto-submit stays off.
 
-For Workday sites, also add your profile email so the agent can create and use Workday accounts:
+For Workday sites, also add your profile email to `.env` so the agent can create and use Workday accounts:
 
 ```bash
 INTERNSHIP_AGENT_WORKDAY_ACCOUNT_EMAIL=<your profile email>
 ```
 
-## 8. Run the agent
+Save the file and close the editor (in nano: Ctrl+O, Enter, Ctrl+X).
 
-Run one pass by hand to see it work:
+## 8. Start the dashboard
+
+```bash
+pnpm dev
+```
+
+Then open this address in your web browser:
+
+```text
+http://localhost:3000
+```
+
+The dashboard uses your real profile unless you switch to the demo.
+Leave this terminal open; open a new terminal in the same folder for the next commands.
+To stop the dashboard, press Ctrl+C in its terminal.
+
+## 9. Fill in your profile and resume
+
+On the Profile page, enter your details.
+On the Resume page, enter your resume entries.
+Then add your own resume PDF, and list it to check:
+
+```bash
+pnpm profile:resume --profile real --channel default --file <path/to/resume.pdf>
+pnpm profile:resume --profile real
+```
+
+## 10. Save your answers to common questions
+
+Write your answers in a JSON file (the format is described at the top of `packages/agent/scripts/profile-facts.ts`).
+Check the file, save it, then list what you saved:
+
+```bash
+pnpm profile:facts --profile real --set-file <path/to/facts.json> --dry-run
+pnpm profile:facts --profile real --set-file <path/to/facts.json>
+pnpm profile:facts --profile real
+```
+
+Sensitive answers (citizenship, clearance, criminal history, and similar) and self-identification answers (gender, race or ethnicity, veteran status, disability, and similar) are used only if you save them yourself.
+The agent never guesses them.
+
+## 11. Run the agent
+
+Run one pass by hand to see it work, then check what it did:
 
 ```bash
 pnpm pipeline:run
+pnpm pipeline:status
 ```
 
-Then let it run on its own, on a timer, whenever new postings appear:
+On Linux with no screen, put `xvfb-run -a` in front: `xvfb-run -a pnpm pipeline:run`.
+
+Then let it run on its own, on a timer, whenever new postings appear, and check the timer:
 
 ```bash
 pnpm pipeline:schedule install
+pnpm pipeline:schedule status
 ```
 
-Check what the last pass did with `pnpm pipeline:status`.
+Or, instead of the timer, keep it watching in this terminal (Ctrl+C stops it):
 
-## 9. Keep the dashboard running (optional)
+```bash
+pnpm pipeline:watch
+```
 
-This keeps a dashboard running in the background on Linux, at `http://127.0.0.1:3110`:
+## 12. Keep the dashboard running (optional, Linux)
+
+This keeps a dashboard running in the background at `http://127.0.0.1:3110`:
 
 ```bash
 pnpm dashboard:schedule install
@@ -130,9 +187,25 @@ pnpm dashboard:schedule install
 
 ## Your daily routine
 
-- **Solve CAPTCHAs** in the dashboard's CAPTCHAs tab (`/captchas`). The application then continues.
-- **Answer questions** in the Answer inbox (`/answers`). One submit sends all your answers, and held applications continue.
-- **Check progress** with `pnpm pipeline:scoreboard`. It shows where applications get stuck and the biggest blocker.
+- **Solve CAPTCHAs** in the dashboard's CAPTCHAs tab (`http://localhost:3000/captchas`). The application then continues.
+- **Answer questions** in the Answer inbox (`http://localhost:3000/answers`). One submit sends all your answers, and held applications continue.
+- **Check progress** with the scoreboard: it shows where applications get stuck and the biggest blocker.
+- **Recheck held questions** after you save new answers: the first recheck only counts matches; `--apply` marks them answered.
+
+```bash
+pnpm pipeline:scoreboard
+pnpm questions:recheck
+pnpm questions:recheck --apply
+```
+
+## How to stop everything
+
+```bash
+pnpm pipeline:schedule remove
+pnpm dashboard:schedule remove
+```
+
+Press Ctrl+C in any terminal running `pnpm dev` or `pnpm pipeline:watch`.
 
 ## What it will never do
 
