@@ -629,12 +629,18 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       return keepShown(field, resolution);
     }
     if (!field.required) return skip(field, "Optional choice with no known answer stays untouched.");
+    // (Track 140) Why a resolved saved fact deliberately picks none of a checkbox group's options, if a rule says so.
+    const held = resolution?.status === "RESOLVED" && field.options
+      ? savedFactOptionHold({ key: resolution.key, value: resolution.value, question: field.label, options: field.options, window: inputs.availability })
+      : null;
+    const heldKey = resolution?.status === "RESOLVED" && held ? resolution.key : null;
+    const heldScope = resolution?.status === "RESOLVED" && held ? resolution.scope : null;
     return pauseDecision(field, {
       question: `How should "${field.label}" be answered?`,
-      key: resolution?.status === "NEEDS_INPUT" ? resolution.key : null,
-      scope: resolution?.status === "NEEDS_INPUT" ? resolution.scope : null,
+      key: resolution?.status === "NEEDS_INPUT" ? resolution.key : heldKey,
+      scope: resolution?.status === "NEEDS_INPUT" ? resolution.scope : heldScope,
       safeguard: false,
-      ...(resolution?.status === "NEEDS_INPUT" && resolution.key ? { heldByRule: true as const } : {})
+      ...((resolution?.status === "NEEDS_INPUT" && resolution.key) || held ? { heldByRule: true as const } : {})
     });
   }
   if (field.kind === "checkbox") {
@@ -860,7 +866,8 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     question: field.label,
     closest: /\b(?:closest|nearest)\b/.test(normalizedLabel(field.label)),
     regionCode: profileRegionCode(inputs.profile.addressRegion),
-    window: inputs.availability
+    window: inputs.availability,
+    citizen: resolution.usCitizen === true
   }) : null;
   if (picked) return { fieldId: field.id, action: "choose", value: picked.option, basis, reason: picked.reason, pause: null };
   // (Track 87) An "at least one previous internship" Yes/No takes Yes or No from the saved count, never the count itself:

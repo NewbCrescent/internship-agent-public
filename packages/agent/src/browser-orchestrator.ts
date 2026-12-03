@@ -183,7 +183,7 @@ import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type Voic
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
 import { employerGreenhouseJobId, findGreenhouseEmbed, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
 import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
-import { postingLocationNames, postingQuestionContext, savedSelfIdentification, usCitizenSettles, usRelocationSettles } from "./saved-answers";
+import { postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usRelocationSettles } from "./saved-answers";
 import {
   failureStop,
   fillStops,
@@ -841,7 +841,7 @@ async function resolveFields(
         scope: scopeKey(resolution.fact.scope),
         display: resolution.displayAnswer,
         value: resolution.fact.value as boolean | string,
-        ...(usCitizenSettles(database, LOCAL_CANDIDATE_ID, resolution.fact) ? { usCitizen: true as const } : {}),
+        ...((usCitizenSettles(database, LOCAL_CANDIDATE_ID, resolution.fact) || sponsorshipCitizenSettles(database, LOCAL_CANDIDATE_ID, resolution.fact)) ? { usCitizen: true as const } : {}),
         ...(usRelocationSettles(database, LOCAL_CANDIDATE_ID, resolution.fact, context) ? { usRelocation: true as const } : {})
       });
     } else if (resolution.status === "NEEDS_INPUT" && resolution.mapping) {

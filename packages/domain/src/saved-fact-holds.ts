@@ -1,5 +1,5 @@
 import type { BrowserField } from "./browser";
-import { graduationOptionsMiss } from "./fact-options";
+import { graduationOptionsMiss, isGraduationMonthQuestion } from "./fact-options";
 import { usPersonQuestionUnsettled } from "./standard-answers";
 import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
 
@@ -24,6 +24,14 @@ function optionKey(option: string): string {
 
 // A Yes option that also states where the candidate lives, on-site days, help with the move, or a condition.
 const QUALIFIED_YES = /\b(?:expenses?|costs?|assist\w*|support\w*|reimburs\w*|packages?|stipends?|housing|commut\w*|located|live|living|nearby|near|resid\w*|remote|hybrid|office|temporar\w*|but|however|unless|until|except|if)\b/;
+
+// (Track 140) The same denial and visa-list gates as `sponsorshipDenialOption` (packages/domain/src/fact-options.ts):
+// a hold names only the absence of any such option, never which one was unpickable.
+const HOLD_VISA_CLASS = /\b(?:opt|cpt|h-?1b|h1b|tn|j-?1|f-?1|e-?3|l-?1|o-?1)\b/;
+const HOLD_NO_SPONSORSHIP = /\b(?:will not|won't|do not|don't|does not|doesn't|never|without)\b.{0,30}\b(?:sponsor\w*|visas?\b)/;
+const HOLD_NO_VISA = new Set(["none", "none needed", "none required", "no sponsorship", "no sponsorship needed", "no sponsorship required", "not applicable", "n/a", "na"]);
+const HOLD_BARE_MONTH = /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)$/;
+const HOLD_MONTH_WORDS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /** The choice asks for an application-specific decision that its related saved fact cannot settle. */
 export function applicationChoiceFactKey(
@@ -84,6 +92,25 @@ export function savedFactOptionHold(input: {
     const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));
     if (yes.length > 0 && yes.every((option) => QUALIFIED_YES.test(option))) {
       return "Each Yes option also states something your saved answers do not settle (where you live now, on-site days, or help with the move).";
+    }
+  }
+  if (key === "requires_sponsorship" && value === false) {
+    const keys = options.map(optionKey);
+    const visaCount = keys.filter((entry) => HOLD_VISA_CLASS.test(entry)).length;
+    const denied = keys.some((entry) => HOLD_NO_SPONSORSHIP.test(entry))
+      || (visaCount >= 2 && keys.some((entry) => HOLD_NO_VISA.has(entry.replace(/[.!]$/, ""))));
+    if (!denied) return "None of the offered options denies sponsorship.";
+  }
+  if (key === "graduation_date" && typeof value === "string" && isGraduationMonthQuestion(question)) {
+    const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(value);
+    const month = match ? Number(match[2]) : 0;
+    if (month >= 1 && month <= 12) {
+      const readable = options.map(optionKey).map((entry) => entry.replace(/[.?!]$/, ""))
+        .filter((entry) => HOLD_BARE_MONTH.test(entry));
+      if (readable.length >= 2) {
+        const holds = readable.filter((entry) => HOLD_MONTH_WORDS.findIndex((name) => name.startsWith(entry)) === month - 1);
+        if (holds.length === 0) return "None of the offered options holds your saved graduation month.";
+      }
     }
   }
   return null;

@@ -36,6 +36,7 @@ export const FACT_OPTION_KEYS: ReadonlySet<string> = new Set([
   "willing_to_relocate_at_own_expense",
   "available_start_date",
   "willing_background_check",
+  "requires_sponsorship",
   "graduation_date",
   "sat_score",
   "act_score",
@@ -56,6 +57,8 @@ export type FactOptionContext = {
   degreeLevel?: "bachelor" | null;
   question?: string;
   closest?: boolean;
+  /** (Track 140) the resolution carries a saved U.S. citizenship Yes, so a combined sponsorship denial it settles may be picked. */
+  citizen?: boolean;
   /** (Track 83) The profile's two-letter state code, so a "<County>, <ST>" list matches only the profile's state. */
   regionCode?: string;
   /** (Track 124) the saved availability window, for dated session lists */
@@ -297,6 +300,66 @@ function citizenSettles(key: string): boolean {
 export function citizenAuthorizationOption(options: readonly string[]): string | null {
   const hits = options.filter((option) => citizenSettles(optionKey(option)));
   return hits.length === 1 ? hits[0]! : null;
+}
+
+/**
+ * (Track 140) The one sponsorship denial a saved `requires_sponsorship=false` picks: an option denying sponsorship
+ * (`NO_SPONSORSHIP`: "will not / do not / without … sponsorship/visa"), or the one "None"-class option of a visa-class
+ * list (at least two `VISA_CLASS` options, as `sentenceYesNoOption` requires). Unique-only, else null. Plain Yes/No lists
+ * never qualify (no denial wording, no visa-class None), so today's `booleanOption`/`savedYesNoOption` "No" path is
+ * preserved. An option that also affirms U.S. citizenship or authorization ("I am authorized … no sponsorship
+ * required", "US citizen — no sponsorship") counts only when `citizen` is true and `citizenSettles` holds it in full;
+ * otherwise it stays a pause. A pure denial with a qualified or changing claim ("but", "until") or a need stated for
+ * later never counts. For a saved `true` the caller returns null (the sentence fallback is unchanged).
+ */
+export function sponsorshipDenialOption(options: readonly string[], citizen: boolean): string | null {
+  const keys = options.map(optionKey);
+  const visaCount = keys.filter((key) => VISA_CLASS.test(key)).length;
+  const hits: string[] = [];
+  for (let index = 0; index < options.length; index++) {
+    const key = keys[index]!;
+    const visaNone = NO_VISA.has(key.replace(/[.!]$/, "")) && visaCount >= 2;
+    const denial = NO_SPONSORSHIP.test(key);
+    if (!visaNone && !denial) continue;
+    if (denial) {
+      if (CITIZEN_AFFIRMS.some((pattern) => pattern.test(key))) {
+        if (citizen !== true) continue;
+        if (!citizenSettles(key)) continue;
+      } else {
+        if (CITIZEN_CHANGING_CLAIM.test(key) || CITIZEN_FUTURE_NEED.test(key)) continue;
+      }
+    }
+    hits.push(options[index]!);
+  }
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/** A bare month token ("May", "Sept", "dec."): exactly one month name or abbreviation and nothing else. */
+const BARE_MONTH = /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)$/;
+
+/**
+ * (Track 140) The one bare-month option ("May") holding a YYYY-MM-DD graduation date: each option reads as exactly one
+ * month name or abbreviation with nothing else (no year or range); at least two options must read so, and exactly one
+ * may hold the saved month. Null otherwise (fewer than two readable months, none or several holding it).
+ */
+export function graduationMonthOption(options: readonly string[], date: string): string | null {
+  const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(date);
+  if (!match) return null;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  const readable = options.filter((option) => BARE_MONTH.test(optionKey(option).replace(/[.?!]$/, "")));
+  if (readable.length < 2) return null;
+  const hits = readable.filter((option) => monthIndex(optionKey(option).replace(/[.?!]$/, "")) === month - 1);
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/**
+ * (Track 140) A graduation date asked for as a month only ("What month will you graduate?", mirroring
+ * `graduationYearDecision`): the label names a month and no year, date, or day.
+ */
+export function isGraduationMonthQuestion(label: string): boolean {
+  const text = optionKey(label);
+  return /\bmonth\b/.test(text) && !/\b(?:year|date|day)\b/.test(text);
 }
 
 const RELOCATION_ON_SITE = /\b(?:in[- ]office|on[- ]?site|in[- ]person|office|hybrid)\b|\b(?:\d+|one|two|three|four|five)\s+days?\s+(?:a|per|each|every)\s+week\b/;
@@ -645,6 +708,11 @@ export function factOption(key: string, value: boolean | string, options: readon
     const option = booleanOption(value, options);
     return option ? { option, reason: "A remembered fact matches one of the offered options." } : null;
   }
+  if (key === "requires_sponsorship" && value === false) {
+    const option = sponsorshipDenialOption(options, context.citizen === true);
+    return option ? { option, reason: `Your saved sponsorship answer picks "${option}".` } : null;
+  }
+  if (key === "requires_sponsorship") return null;
   if (key === "graduation_date" && typeof value === "string") {
     const compared = context.question ? graduationComparison(context.question, value) : null;
     if (compared !== null) {
@@ -653,6 +721,8 @@ export function factOption(key: string, value: boolean | string, options: readon
     }
     const option = graduationTermOption(options, value) ?? graduationRangeOption(options, value, context.degreeLevel ?? null);
     if (option) return { option, reason: `Your graduation date falls in "${option}".` };
+    const month = context.question && isGraduationMonthQuestion(context.question) ? graduationMonthOption(options, value) : null;
+    if (month) return { option: month, reason: `Your graduation month is "${month}".` };
     const near = context.closest ? closestGraduationOption(options, value) : null;
     return near ? { option: near, reason: `"${near}" is the closest offered date to your graduation date.` } : null;
   }

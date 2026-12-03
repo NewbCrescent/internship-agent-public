@@ -3349,3 +3349,59 @@ describe("saved answers and application-specific choices (Track 125)", () => {
       { ...authorize, key: "how_heard", scope: "global", value: referrals[0]!, display: referrals[0]! })).toMatchObject({ action: "pause" });
   });
 });
+
+describe("(Track 140) combined sponsorship denials and month-only graduation lists (modelled Podium/Aquatic/Cantor shapes)", () => {
+  type Inputs = Parameters<typeof planAutofill>[1];
+  const plan = (controls: RawControl[], extra: Partial<Inputs> = {}) =>
+    planAutofill(recognizeForm("https://boards.greenhouse.io/fixtureco/jobs/86e75b50", "Apply", controls), {
+      profile: {}, resolutions: new Map(), packageAnswers: [], variantId: null, ...extra
+    });
+  const only = (result: ReturnType<typeof planAutofill>) => result.decisions[0]!;
+  const select = (id: string, label: string, options: string[]) => control({ tag: "select", id, label, required: true, options });
+  const group = (id: string, label: string, options: string[]) => control({ tag: "input", type: "checkbox", widget: "checkbox-group", id, label, required: true, options });
+  const sponsor = (value: boolean, extra: Partial<Extract<FieldResolution, { status: "RESOLVED" }>> = {}) =>
+    ({ status: "RESOLVED", key: "requires_sponsorship", scope: "country:US", display: value ? "Yes" : "No", value, ...extra }) as const;
+  const graduated = (value: string, extra: Partial<Extract<FieldResolution, { status: "RESOLVED" }>> = {}) =>
+    ({ status: "RESOLVED", key: "graduation_date", scope: "global", display: value, value, ...extra }) as const;
+
+  const PODIUM = [
+    "I am authorized to work in the United States and do not require sponsorship",
+    "I will require sponsorship to work in the United States"
+  ];
+  const AQUATIC = [
+    "I am a US citizen and do not require sponsorship",
+    "I require sponsorship now or in the future"
+  ];
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  it("chooses a combined denial only with the citizenship flag", () => {
+    expect(only(plan([select("s", "Will you require sponsorship?", PODIUM)], { resolutions: new Map([["s", sponsor(false, { usCitizen: true })]]) })))
+      .toMatchObject({ action: "choose", value: PODIUM[0], basis: { kind: "fact", key: "requires_sponsorship" } });
+    expect(only(plan([select("a", "Will you require sponsorship?", AQUATIC)], { resolutions: new Map([["a", sponsor(false, { usCitizen: true })]]) })))
+      .toMatchObject({ action: "choose", value: AQUATIC[0], basis: { kind: "fact", key: "requires_sponsorship" } });
+    for (const options of [PODIUM, AQUATIC]) {
+      const paused = plan([select("s", "Will you require sponsorship?", options)], { resolutions: new Map([["s", sponsor(false)]]) });
+      expect(only(paused).action).toBe("pause");
+      expect(only(paused).pause?.heldByRule).toBeUndefined();
+      expect(paused.pauses[0]?.suggestedKey).toBe("requires_sponsorship");
+    }
+  });
+
+  it("holds a checkbox group whose options never deny sponsorship", () => {
+    const field = group("s", "Will you require sponsorship?", ["Yes, I will require sponsorship.", "Yes, I require sponsorship now."]);
+    const { decisions, pauses } = plan([field], { resolutions: new Map([["s", sponsor(false)]]) });
+    expect(decisions[0]!.action).toBe("pause");
+    expect(decisions[0]!.pause).toMatchObject({ key: "requires_sponsorship", heldByRule: true });
+    expect(pauses[0]).toMatchObject({ suggestedKey: "requires_sponsorship", heldByRule: true });
+  });
+
+  it("chooses a month-only option and holds the miss by rule", () => {
+    expect(only(plan([select("m", "What month will you graduate?", MONTHS)], { resolutions: new Map([["m", graduated("2032-05-15")]]) })))
+      .toMatchObject({ action: "choose", value: "May", basis: { kind: "fact", key: "graduation_date" } });
+    const without = MONTHS.filter((month) => month !== "May");
+    const missed = plan([select("m", "What month will you graduate?", without)], { resolutions: new Map([["m", graduated("2032-05-15")]]) });
+    expect(only(missed).action).toBe("pause");
+    expect(only(missed).pause).toMatchObject({ key: "graduation_date", heldByRule: true });
+    expect(missed.pauses[0]).toMatchObject({ suggestedKey: "graduation_date", heldByRule: true });
+  });
+});

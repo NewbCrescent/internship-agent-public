@@ -108,6 +108,18 @@ export function usCitizenSettles(database: DatabaseSync, candidateId: string, fa
   return citizen !== null && citizen.value === true && citizen.source === "user" && citizen.reusePolicy === "auto";
 }
 
+/**
+ * (Track 140) Whether the candidate's saved U.S. citizenship settles a combined sponsorship denial (Podium, Aquatic):
+ * the fact is a No to employment sponsorship, and the current global `us_citizen` fact is a Yes the candidate saved
+ * for automatic reuse. Only then may the planner pick the one option that affirms citizenship while denying
+ * sponsorship. A narrow mirror of `usCitizenSettles`.
+ */
+export function sponsorshipCitizenSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact): boolean {
+  if (fact.key !== "requires_sponsorship" || fact.value !== false) return false;
+  const citizen = getCurrentFact(database, candidateId, "us_citizen", { kind: "global" });
+  return citizen !== null && citizen.value === true && citizen.source === "user" && citizen.reusePolicy === "auto";
+}
+
 /** (Track 89) Whether a saved on-site Yes may pick a "Yes, I will relocate …" option: the posting's one stated country is the U.S. and the candidate saved a U.S.-wide relocation Yes for automatic reuse. */
 export function usRelocationSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact, context: QuestionContext): boolean {
   if (fact.key !== "work_arrangement" || fact.value !== true) return false;

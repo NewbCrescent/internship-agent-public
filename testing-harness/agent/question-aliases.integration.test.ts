@@ -916,3 +916,55 @@ describe("pnpm profile:answers and pnpm questions:recheck", () => {
     ws.database.close();
   });
 });
+
+describe("(Track 140) the stop re-check settles combined sponsorship and month-only graduation stops", () => {
+  // Fictional wordings and option shapes modelled on the Podium/Aquatic/Cantor pauses; every name and date is fictional.
+  const SPONSOR = "Will you now or in the future require sponsorship to work in the United States?";
+  const PODIUM = [
+    "I am authorized to work in the United States and do not require sponsorship",
+    "I will require sponsorship to work in the United States"
+  ];
+  const ALL_REQUIRE = ["Yes, I will require sponsorship.", "Yes, I require sponsorship now."];
+  const MONTH_LABEL = "What month will you graduate?";
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  function track140Workspace(): Workspace {
+    const ws = workspace();
+    ws.database.prepare("UPDATE job_locations SET city = 'Fixture City', country_code = 'US' WHERE job_id = ?").run(ws.jobId);
+    saveFact(ws.database, { key: "us_citizen", scope: { kind: "global" }, value: true });
+    saveFact(ws.database, { key: "requires_sponsorship", scope: { kind: "country", code: "US" }, value: false });
+    saveFact(ws.database, { key: "graduation_date", scope: { kind: "global" }, value: "2032-05-15" });
+    return ws;
+  }
+
+  it("answers both stops from the saved facts", async () => {
+    const ws = track140Workspace();
+    const run = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, run, [
+      questionPause(SPONSOR, "sponsor", { suggestedKey: "requires_sponsorship", suggestedScope: "country:US", options: PODIUM }),
+      questionPause(MONTH_LABEL, "gradmonth", { suggestedKey: "graduation_date", suggestedScope: "global", options: MONTHS })
+    ]);
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches.map((match) => [match.fieldId, match.kind])).toEqual([["sponsor", "saved_fact"], ["gradmonth", "saved_fact"]]);
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: PODIUM[0] });
+    expect(pauses[1]).toMatchObject({ status: "answered", answer: "May" });
+    ws.database.close();
+  });
+
+  it("holds both stops by rule when no offered option fits the saved fact", async () => {
+    const ws = track140Workspace();
+    const run = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, run, [
+      questionPause(SPONSOR, "sponsor", { suggestedKey: "requires_sponsorship", suggestedScope: "country:US", options: ALL_REQUIRE }),
+      questionPause(MONTH_LABEL, "gradmonth", { suggestedKey: "graduation_date", suggestedScope: "global", options: MONTHS.filter((month) => month !== "May") })
+    ]);
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches).toEqual([]);
+    expect(result.refreshed.map(({ index }) => index)).toEqual([0, 1]);
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "open", suggestedKey: "requires_sponsorship", heldByRule: true });
+    expect(pauses[1]).toMatchObject({ status: "open", suggestedKey: "graduation_date", heldByRule: true });
+    ws.database.close();
+  });
+});

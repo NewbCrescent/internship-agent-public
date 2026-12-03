@@ -123,3 +123,30 @@ describe("(Track 124) why a resolved saved fact picks none of the options", () =
     expect(savedFactOptionHold({ key: "available_start_date", value: "2031-05-15", question: "Preferred start date", options: SESSIONS, window: WINDOW })).toBeNull();
   });
 });
+
+describe("(Track 140) sponsorship-denial and month-only graduation holds (modelled shapes)", () => {
+  it("holds when no offered option denies sponsorship", () => {
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: ["Yes, I will require sponsorship.", "Yes, I require sponsorship now."] }))
+      .toBe("None of the offered options denies sponsorship.");
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: ["Yes", "No"] }))
+      .toBe("None of the offered options denies sponsorship.");
+  });
+
+  it("leaves a present-but-unpicked denial visible as a reuse gap", () => {
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: ["Yes, I will require sponsorship.", "No, I will not require sponsorship."] })).toBeNull();
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Which visa will you need sponsorship for?", options: ["OPT", "H1B", "None", "Other"] })).toBeNull();
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: true, question: "Will you require sponsorship?", options: ["Yes", "Yes, I require it."] })).toBeNull();
+  });
+
+  it("holds when no bare-month option holds the saved graduation month", () => {
+    const months = ["January", "February", "March", "April", "June", "July"];
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2031-05-15", question: "What month will you graduate?", options: months }))
+      .toBe("None of the offered options holds your saved graduation month.");
+  });
+
+  it("leaves a month tie or a non-month label visible as a reuse gap", () => {
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2031-05-15", question: "What month will you graduate?", options: ["May", "May."] })).toBeNull();
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2031-05-15", question: "Expected graduation date", options: ["January", "February"] })).toBeNull();
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2031-05-15", question: "What month will you graduate?", options: ["May", "2031"] })).toBeNull();
+  });
+});

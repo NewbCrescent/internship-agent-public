@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agreeOption, anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationRangeOption, graduationTermMonths, graduationTermOption, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedYesNoOption, startBucketOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
+import { agreeOption, anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationMonthOption, graduationRangeOption, graduationTermMonths, graduationTermOption, isGraduationMonthQuestion, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedFactOptionHold, savedYesNoOption, sponsorshipDenialOption, startBucketOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
 
 /** Deterministic option rules for saved facts (2026-11-24); fictional option lists and places. */
 const BUCKETS = ["Immediately", "2 weeks", "2–4 weeks", "4–6 weeks", "6+ weeks"];
@@ -499,5 +499,100 @@ describe("any-employer unrestricted authorization (Track 125)", () => {
     expect(anyEmployerAuthorizationOption(true, ["Yes", yes, no])).toBeNull();
     expect(anyEmployerAuthorizationOption(true, [`${yes} and will not require sponsorship`, no])).toBeNull();
     expect(anyEmployerAuthorizationOption(true, ["Yes, I currently hold a valid work permit", no])).toBeNull();
+  });
+});
+
+describe("(Track 140) sponsorship denials with citizenship corroboration (modelled Podium/Aquatic shapes)", () => {
+  const PURE = ["Yes, I will require sponsorship.", "No, I will not require sponsorship for an employment-based visa status."];
+  const COMBINED = [
+    "I am authorized to work in the United States and will not require sponsorship",
+    "I will require sponsorship to work in the United States"
+  ];
+  const CITIZEN_DENIAL = ["I am a US citizen and do not require sponsorship", "I require sponsorship"];
+
+  it("picks a pure denial with or without the citizenship flag", () => {
+    expect(sponsorshipDenialOption(PURE, false)).toBe(PURE[1]);
+    expect(sponsorshipDenialOption(PURE, true)).toBe(PURE[1]);
+  });
+
+  it("picks a citizen-affirming denial only with the citizenship flag", () => {
+    expect(sponsorshipDenialOption(COMBINED, true)).toBe(COMBINED[0]);
+    expect(sponsorshipDenialOption(COMBINED, false)).toBeNull();
+    expect(sponsorshipDenialOption(CITIZEN_DENIAL, true)).toBe(CITIZEN_DENIAL[0]);
+    expect(sponsorshipDenialOption(CITIZEN_DENIAL, false)).toBeNull();
+  });
+
+  it("pauses on a changing claim even with the citizenship flag", () => {
+    expect(sponsorshipDenialOption(["Select One", "Yes, I do not require sponsorship now but will in the future", "No"], true)).toBeNull();
+    expect(sponsorshipDenialOption(["I am authorized and will not require sponsorship but may need it later", "I require sponsorship"], true)).toBeNull();
+  });
+
+  it("pauses on a two-denial tie", () => {
+    expect(sponsorshipDenialOption(["No, I will not require sponsorship", "I do not need sponsorship", "Yes, I need sponsorship"], false)).toBeNull();
+  });
+
+  it("picks the None option of a visa-class list", () => {
+    const visa = ["OPT", "H1B", "TN", "None", "Other"];
+    expect(sponsorshipDenialOption(visa, false)).toBe("None");
+    expect(sponsorshipDenialOption(visa, true)).toBe("None");
+  });
+
+  it("returns null for plain Yes/No lists, so the boolean path is preserved", () => {
+    expect(sponsorshipDenialOption(["Yes", "No"], false)).toBeNull();
+    expect(sponsorshipDenialOption(["Yes", "No"], true)).toBeNull();
+  });
+
+  it("wires through factOption for a saved false, and never for a saved true", () => {
+    expect(factOption("requires_sponsorship", false, PURE, { nearPosting: false })?.option).toBe(PURE[1]);
+    expect(factOption("requires_sponsorship", false, COMBINED, { nearPosting: false, citizen: true })?.option).toBe(COMBINED[0]);
+    expect(factOption("requires_sponsorship", false, COMBINED, { nearPosting: false })).toBeNull();
+    expect(factOption("requires_sponsorship", true, PURE, { nearPosting: false })).toBeNull();
+    expect(factOption("requires_sponsorship", true, COMBINED, { nearPosting: false, citizen: true })).toBeNull();
+    expect(factOption("requires_sponsorship", false, ["Yes", "No"], { nearPosting: false })).toBeNull();
+  });
+
+  it("holds by rule when no offered option denies sponsorship", () => {
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: ["Yes, I will require sponsorship.", "Yes, I require sponsorship now."] }))
+      .toBe("None of the offered options denies sponsorship.");
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: PURE })).toBeNull();
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: false, question: "Will you require sponsorship?", options: COMBINED })).toBeNull();
+    expect(savedFactOptionHold({ key: "requires_sponsorship", value: true, question: "Will you require sponsorship?", options: ["Yes", "Yes, I require it."] })).toBeNull();
+  });
+});
+
+describe("(Track 140) month-only graduation options (modelled Cantor shape)", () => {
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  it("reads a month-only label and refuses year/date/day labels", () => {
+    expect(isGraduationMonthQuestion("What month will you graduate?")).toBe(true);
+    expect(isGraduationMonthQuestion("Graduation month")).toBe(true);
+    expect(isGraduationMonthQuestion("What month and year will you graduate?")).toBe(false);
+    expect(isGraduationMonthQuestion("Expected graduation date")).toBe(false);
+    expect(isGraduationMonthQuestion("Expected graduation day")).toBe(false);
+  });
+
+  it("picks the one bare-month option holding the saved month", () => {
+    expect(graduationMonthOption(MONTHS, "2032-05-15")).toBe("May");
+    expect(graduationMonthOption(["Jan", "Feb", "Mar", "Apr", "May", "Jun"], "2032-05-15")).toBe("May");
+    expect(graduationMonthOption(MONTHS, "not-a-date")).toBeNull();
+    expect(graduationMonthOption(["May", "2026"], "2032-05-15")).toBeNull();
+  });
+
+  it("pauses on a tie", () => {
+    expect(graduationMonthOption(["May", "May."], "2032-05-15")).toBeNull();
+  });
+
+  it("picks through factOption only for a month-only label", () => {
+    expect(factOption("graduation_date", "2032-05-15", MONTHS, { nearPosting: false, question: "What month will you graduate?" })?.option).toBe("May");
+    expect(factOption("graduation_date", "2032-05-15", MONTHS, { nearPosting: false, question: "What year will you graduate?" })).toBeNull();
+    expect(factOption("graduation_date", "2032-05-15", MONTHS, { nearPosting: false, question: "Expected graduation date" })).toBeNull();
+  });
+
+  it("holds by rule when no bare-month option holds the saved month", () => {
+    const without = MONTHS.filter((month) => month !== "May");
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2032-05-15", question: "What month will you graduate?", options: without }))
+      .toBe("None of the offered options holds your saved graduation month.");
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2032-05-15", question: "What month will you graduate?", options: MONTHS })).toBeNull();
+    expect(savedFactOptionHold({ key: "graduation_date", value: "2032-05-15", question: "Expected graduation date", options: without })).toBeNull();
   });
 });
