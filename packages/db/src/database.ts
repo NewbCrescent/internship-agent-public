@@ -34,9 +34,11 @@ export function resolveProfileDataDirectory(profile: WorkspaceProfile): string {
   return dirname(resolveProfileDatabasePath(profile));
 }
 
+export const WORKSPACE_SQLITE_BUSY_TIMEOUT_MS = 5_000;
+
 export function createDatabase(databasePath = resolveDatabasePath()): DatabaseSync {
   mkdirSync(dirname(databasePath), { recursive: true });
-  const database = new DatabaseSync(databasePath);
+  const database = new DatabaseSync(databasePath, { timeout: WORKSPACE_SQLITE_BUSY_TIMEOUT_MS });
   database.exec("PRAGMA foreign_keys = ON;");
   database.exec("PRAGMA journal_mode = WAL;");
   runMigrations(database);
@@ -108,5 +110,8 @@ export function closeProfileDatabase(profile: WorkspaceProfile): void {
 
 /** A read-only handle on the workspace's database for commands that only report: no migration, no write. */
 export function openProfileDatabaseReadOnly(profile: WorkspaceProfile): DatabaseSync {
-  return new DatabaseSync(resolveProfileDatabasePath(profile), { readOnly: true });
+  return new DatabaseSync(resolveProfileDatabasePath(profile), {
+    readOnly: true,
+    timeout: WORKSPACE_SQLITE_BUSY_TIMEOUT_MS
+  });
 }

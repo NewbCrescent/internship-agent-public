@@ -6,11 +6,11 @@ import type { WorkspaceProfile } from "@internship-agent/domain";
 
 import { setJobStatus } from "./application-repository";
 import { getBrowserRun, listBrowserRuns, updateBrowserRun } from "./browser-run-repository";
-import { resolveProfileDatabasePath } from "./database";
+import { openProfileDatabaseReadOnly } from "./database";
 import { getJobStatus } from "./job-posting-repository";
 
 export function openApplicationAuditDatabase(profile: WorkspaceProfile): DatabaseSync {
-  return new DatabaseSync(resolveProfileDatabasePath(profile), { readOnly: true });
+  return openProfileDatabaseReadOnly(profile);
 }
 
 /** A separate SQLite file serializes deliveries without locking application data during the send. */
