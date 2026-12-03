@@ -457,3 +457,62 @@ describe("one-option lists (Track 67)", () => {
     expect(standingStatementDecision("I understand that next steps will be sent via email and I have marked the sender address above as safe.", BOTH).verdict).not.toBe("accept");
   });
 });
+
+describe("within-sentence periods in company initials and abbreviations (Track 138)", () => {
+  const WR_POLICY = "Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy";
+
+  it("accepts a privacy-policy consent naming company initials only under the data-consent setting", () => {
+    const accepted = standingStatementDecision(WR_POLICY, DATA_ONLY);
+    expect(accepted).toEqual({ verdict: "accept", setting: "accept_data_consent", groups: ["privacy-policy"] });
+    expect(standingStatementDecision(WR_POLICY, ATTESTATIONS_ONLY)).toEqual({ verdict: "needs-setting", groups: ["privacy-policy"] });
+    expect(standingStatementDecision(WR_POLICY, NONE)).toEqual({ verdict: "needs-setting", groups: ["privacy-policy"] });
+  });
+
+  it("handles initials and corporate abbreviations across consent, attestation, signature, and fact patterns", () => {
+    expect(standingStatementDecision("I agree to W.R. Fixture Co., Ltd. Privacy Policy", DATA_ONLY)).toMatchObject({
+      verdict: "accept", setting: "accept_data_consent", groups: ["privacy-policy"]
+    });
+    expect(standingStatementDecision("I consent to Fixture Robotics Inc. processing personal data for hiring.", DATA_ONLY)).toMatchObject({
+      verdict: "accept", setting: "accept_data_consent", groups: ["data-processing"]
+    });
+    expect(standingStatementDecision("I consent to Fixture Corp. retaining my personal data for recruiting.", DATA_ONLY)).toMatchObject({
+      verdict: "accept", setting: "accept_data_consent", groups: ["data-retention"]
+    });
+    expect(standingStatementDecision("I agree to Fixture CO., LTD. Terms of Use.", DATA_ONLY)).toMatchObject({
+      verdict: "accept", setting: "accept_data_consent", groups: ["terms-of-use"]
+    });
+    expect(standingStatementDecision("I certify that information submitted to Fixture L.L.C. is true and accurate.", ATTESTATIONS_ONLY)).toMatchObject({
+      verdict: "accept", setting: "sign_attestations", groups: ["accuracy-certification"]
+    });
+    expect(standingStatementDecision("I acknowledge that I have read the St. Jude Fixture Applicant Privacy Notice.", ATTESTATIONS_ONLY)).toMatchObject({
+      verdict: "accept", setting: "sign_attestations", groups: ["acknowledgment"]
+    });
+    expect(standingStatementDecision("I authorize Fixture Robotics Inc. to conduct a background check.", ATTESTATIONS_ONLY)).toMatchObject({
+      verdict: "accept", setting: "sign_attestations", groups: ["authorization"]
+    });
+    expect(isPrivacyReadQuestion("Have you read the W. R. Fixture Corp. Privacy Policy?")).toBe(true);
+    expect(standingStatementDecision("You will be required by Fixture Co., Ltd. to submit to a background check.", ATTESTATIONS_ONLY)).toMatchObject({
+      verdict: "accept", setting: "sign_attestations", groups: ["authorization"]
+    });
+    expect(isSignatureLabel("Type your full legal name for Fixture Inc. to sign")).toBe(true);
+    expect(factGroupsOf("I reside at 123 St. James Ave within 50 miles of the office.")).toContain("residence");
+    expect(factGroupsOf("I have never in U.S. courts been convicted of a felony.")).toContain("criminal-history");
+  });
+
+  it.each([
+    "I consent to receive phone calls. Read our Privacy Policy.",
+    "I agree. Please review our Privacy Policy.",
+    "I consent to \"calls.\" Our Privacy Policy explains why.",
+    "I consent to \u201ccalls.\u201d Our Privacy Policy explains why.",
+    "I agree to N/A. Privacy Policy",
+    "Have you read the instructions? Privacy Policy applies."
+  ])("still refuses cross-sentence non-match: %s", (statement) => {
+    expect(classifyStandingStatement(statement).groups).toEqual([]);
+    expect(standingStatementDecision(statement, BOTH)).toEqual({ verdict: "none" });
+  });
+
+  it("preserves marketing and fact vetoes when combined with initials", () => {
+    expect(standingStatementDecision(`${WR_POLICY} and to receive marketing emails`, BOTH)).toEqual({ verdict: "marketing" });
+    expect(standingStatementDecision(`${WR_POLICY} and certify that I am a U.S. citizen`, BOTH)).toEqual({ verdict: "fact" });
+  });
+});

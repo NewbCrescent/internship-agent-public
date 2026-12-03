@@ -723,6 +723,53 @@ describe("iCIMS's account step on an automatic run", () => {
     database.close();
   });
 
+  // Track 138: privacy-policy label naming company initials ("W. R.") must not stop at the period.
+  const INITIALS_POLICY = "Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy";
+  const INITIALS_BOX: IcimsBoxContext = { label: INITIALS_POLICY, wholeBlock: false, longBlock: null };
+
+  it("ticks a privacy-policy box naming company initials under data consent and logs the exact label", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", INITIALS_POLICY, INITIALS_BOX);
+    await expect(automaticIcims(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted data consent: '${INITIALS_POLICY}' (iCIMS email step at ${HOST})`);
+    database.close();
+  });
+
+  it("holds the same initials privacy-policy box as consent-setting without data consent", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", INITIALS_POLICY, INITIALS_BOX);
+    const stopped = automaticIcims(database, jobId, page, file, ATTEST);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing data-consent setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("keeps the initials privacy-policy box held as unknown consent when bundled with a marketing opt-in", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const statement = `${INITIALS_POLICY} and to receive marketing emails`;
+    const page = icimsPage(file, "new", statement, { label: statement, wholeBlock: false, longBlock: null });
+    const stopped = automaticIcims(database, jobId, page, file, BOTH);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(MARKETING_HOLD);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
   it("keeps today's stop without the iCIMS opt-in, never taking the account step", async () => {
     const database = disposableDatabase();
     const jobId = approvedJobId(database);

@@ -31,6 +31,7 @@
     on by itself, as hCaptcha's callback does, with no second click.
     Track 127, fixture: modelled from the 2026-12-02 Lifeway trace/screenshot (hq-lifeway.icims.com):
     invisible-disabled disables #enterEmailSubmitButton when showing the invisible challenge and keeps it disabled if #fixture-hcaptcha is removed without solving.
+    Track 138, fixture: modelled #gdpr_container around the consent text captured 2026-12-02 (names fictional): policy-initials draws an empty #gdpr_legal_text and a required #accept_gdpr box (no aria-describedby) whose own label is "Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy".
     The path
     picks the screen: .../login is the email step, .../candidate the application, .../verify marks
     the pending account verified. Before a create or login completes the page awaits
@@ -157,6 +158,10 @@
         if (mode === "blank") {
           return '<div id="gdpr_container"><div id="gdpr_legal_text"><p class="gdprLegalTitle"></p><p></p></div>' +
             '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> I accept</label></div></div>';
+        }
+        if (mode === "policy-initials") {
+          return '<div id="gdpr_container"><div id="gdpr_legal_text"><p class="gdprLegalTitle"></p><p></p></div>' +
+            '<div class="checkbox gdpr_wrapper"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" aria-required="true"> Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy</label></div></div>';
         }
         // Track 128 (modelled from Dec-02 screenshots; every name here fictional): trc-acknowledgement draws the legal
         // text in div/span containers (no paragraphs) with more than 600 characters in the container, so the

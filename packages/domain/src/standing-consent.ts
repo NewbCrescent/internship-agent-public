@@ -71,6 +71,15 @@ export type FactGroup =
   | "demographic"
   | "first-person-fact";
 
+/**
+ * Within-sentence character span helper: matches up to `max` characters, allowing
+ * non-sentence-ending periods (no trailing space/closing quote/paren like `U.S.`,
+ * `W.R.`, `example.com`, `3.5`, `Inc.,`; single-letter initials like `W. R.` not
+ * preceded by `/`; and corporate/title/legal abbreviations like `Inc.`, `Corp.`).
+ */
+const IN_SENTENCE_DOT = String.raw`(?:\.(?=[^\s"')\]\u2019\u201d])|(?<=(?:^|[\s.(])[a-z]|\b(?:inc|corp|co|ltd|llc|llp|lp|pc|na|sa|plc|gmbh|ag|nv|bv|pty|bros|dept|govt?|st|mt|ft|dr|mr|mrs|ms|jr|sr|no|etc|vs))\.)`;
+const inSentence = (max: number, exclude = "") => `(?:[^.${exclude}]|${IN_SENTENCE_DOT}){0,${max}}`;
+
 /** Statements of fact about the candidate: never accepted, whatever the settings. */
 const FACT_GROUPS: ReadonlyArray<{ group: FactGroup; pattern: RegExp }> = [
   // Citizenship, U.S. person, export control.
@@ -91,8 +100,10 @@ const FACT_GROUPS: ReadonlyArray<{ group: FactGroup; pattern: RegExp }> = [
   // A criminal-history assertion (an authorization that merely mentions "criminal history" is not one).
   {
     group: "criminal-history",
-    pattern:
-      /\b(?:i have (?:never|not) been|have you (?:ever )?been|i am not|i have no)\b[^.]{0,40}\b(?:convicted|charged|arrested|criminal)\b|\bfelon(?:y|ies)\b|\bmisdemeanou?rs?\b|\bpending (?:criminal )?charges\b/i
+    pattern: new RegExp(
+      String.raw`\b(?:i have (?:never|not) been|have you (?:ever )?been|i am not|i have no)\b${inSentence(40)}\b(?:convicted|charged|arrested|criminal)\b|\bfelon(?:y|ies)\b|\bmisdemeanou?rs?\b|\bpending (?:criminal )?charges\b`,
+      "i"
+    )
   },
   // Prior employment.
   {
@@ -106,7 +117,10 @@ const FACT_GROUPS: ReadonlyArray<{ group: FactGroup; pattern: RegExp }> = [
   // Where the candidate lives ("I live within 50 miles of …").
   {
     group: "residence",
-    pattern: /\b(?:live|lives|living|reside|resides|residing|located|based)\b[^.]{0,40}\bwithin\s+(?:\d+|fifty)\s*(?:-\s*)?mi(?:les?)?\b|\bwithin\s+(?:\d+|fifty)\s*(?:-\s*)?miles?\s+(?:of|from)\b/i
+    pattern: new RegExp(
+      String.raw`\b(?:live|lives|living|reside|resides|residing|located|based)\b${inSentence(40)}\bwithin\s+(?:\d+|fifty)\s*(?:-\s*)?mi(?:les?)?\b|\bwithin\s+(?:\d+|fifty)\s*(?:-\s*)?miles?\s+(?:of|from)\b`,
+      "i"
+    )
   },
   // Work authorization and visas.
   {
@@ -137,18 +151,30 @@ const FACT_GROUPS: ReadonlyArray<{ group: FactGroup; pattern: RegExp }> = [
  */
 const MARKETING = /\bnewsletters?\b|\bmarketing\b|\bpromotional\b|\bjob alerts?\b|\btalent (?:community|network|pool)\b|\bfuture (?:job |career )?(?:opportunities|openings|roles|positions)\b|\btext messages?\b|\bsms\b|\bwhatsapp\b|\bsubscribe\b|\bmailing list\b/i;
 
-const DATA_RETENTION = /\b(?:consent|agree|authori[sz]e|permit|allow)\b[^.]{0,160}\b(?:retain|retention|store|storing|stored|keep|keeping|hold|holding)\b[^.]{0,100}\b(?:data|information|details|application|cv|resume)\b|\bretain(?:s|ing)? my (?:personal )?(?:data|information|application)\b|\bhas my consent to retain\b/i;
-const DATA_PROCESSING = /\b(?:consent|agree|authori[sz]e|permit|allow)\b[^.]{0,160}\b(?:process|processing|processed|collect|collection|collecting|use|using|transfer|transferring)\b[^.]{0,100}\b(?:personal )?(?:data|information|details)\b/i;
+const DATA_RETENTION = new RegExp(
+  String.raw`\b(?:consent|agree|authori[sz]e|permit|allow)\b${inSentence(160)}\b(?:retain|retention|store|storing|stored|keep|keeping|hold|holding)\b${inSentence(100)}\b(?:data|information|details|application|cv|resume)\b|\bretain(?:s|ing)? my (?:personal )?(?:data|information|application)\b|\bhas my consent to retain\b`,
+  "i"
+);
+const DATA_PROCESSING = new RegExp(
+  String.raw`\b(?:consent|agree|authori[sz]e|permit|allow)\b${inSentence(160)}\b(?:process|processing|processed|collect|collection|collecting|use|using|transfer|transferring)\b${inSentence(100)}\b(?:personal )?(?:data|information|details)\b`,
+  "i"
+);
 /**
  * "privacy terms" is a privacy policy (Track 120: an Oracle box "I agree with the recruitment privacy terms" whose dialog
  * lists the employer's applicant privacy notices, captured 2026-12-01).
  */
-const PRIVACY_POLICY = /\b(?:agree|consent|accept)\b[^.]{0,80}\b(?:privacy (?:policy|notice|statement|terms)|data (?:protection|privacy) (?:policy|notice|statement)|candidate privacy|applicant privacy|gdpr)\b|\bi have read and (?:agree|accept|consent)\b[^.]{0,80}\bprivacy\b/i;
+const PRIVACY_POLICY = new RegExp(
+  String.raw`\b(?:agree|consent|accept)\b${inSentence(80)}\b(?:privacy (?:policy|notice|statement|terms)|data (?:protection|privacy) (?:policy|notice|statement)|candidate privacy|applicant privacy|gdpr)\b|\bi have read and (?:agree|accept|consent)\b${inSentence(80)}\bprivacy\b`,
+  "i"
+);
 /**
  * A site's terms and conditions or terms of use (2026-11-24); employment or offer terms are not site terms,
  * and never a statement that also asks about texts (textMessageTopic decides those).
  */
-const TERMS = /\b(?:agree|agrees|agreed|consent|accept|accepts|accepted|acknowledge)\b[^.]{0,120}\b(?:terms (?:and|&) conditions|terms of (?:use|service)|terms and policies)\b|\bi have read(?:,? understood,?)? and (?:agree|accept|consent)\w*\b[^.]{0,120}\bterms\b/i;
+const TERMS = new RegExp(
+  String.raw`\b(?:agree|agrees|agreed|consent|accept|accepts|accepted|acknowledge)\b${inSentence(120)}\b(?:terms (?:and|&) conditions|terms of (?:use|service)|terms and policies)\b|\bi have read(?:,? understood,?)? and (?:agree|accept|consent)\w*\b${inSentence(120)}\bterms\b`,
+  "i"
+);
 const EMPLOYMENT_TERMS = /\bterms (?:and|&) conditions of (?:employment|the (?:offer|position|internship|role))\b|\bterms of (?:employment|the offer)\b/i;
 /**
  * "<heading>: I agree and consent": a bare agreement after a heading (Greenhouse's one-box question, read with its legend),
@@ -159,16 +185,37 @@ const TERMS_NOUN = /\bterms (?:and|&) conditions\b|\bterms of (?:use|service)\b|
 const PRIVACY_NOUN = /\bprivacy (?:policy|notice|statement|terms)\b|\b(?:candidate|applicant) privacy\b|\bdata (?:privacy|protection)\b|\bgdpr\b/i;
 const PERSONAL_DATA_NOUN = /\bpersonal (?:data|information)\b|\bdata processing\b|\bprocessing of (?:my |your )?(?:personal )?(?:data|information)\b/i;
 
-const CERTIFY = /\b(?:certify|attest|affirm|declare|confirm|represent)\b[^.]{0,120}\b(?:true|accurate|correct|complete|truthful)\b/i;
-const FALSE_STATEMENTS = /\b(?:false|misleading|inaccurate|incomplete)\b[^.]{0,40}\b(?:statements?|information|answers|representations?)\b|\bmisrepresentations?\b|\bomissions?\b/i;
-const CONSEQUENCE = /\b(?:result in|grounds for|lead to|cause|may)\b[^.]{0,60}\b(?:disqualif\w*|reject\w*|dismiss\w*|terminat\w*|withdraw\w*|rescind\w*|revo\w*)\b/i;
+const CERTIFY = new RegExp(
+  String.raw`\b(?:certify|attest|affirm|declare|confirm|represent)\b${inSentence(120)}\b(?:true|accurate|correct|complete|truthful)\b`,
+  "i"
+);
+const FALSE_STATEMENTS = new RegExp(
+  String.raw`\b(?:false|misleading|inaccurate|incomplete)\b${inSentence(40)}\b(?:statements?|information|answers|representations?)\b|\bmisrepresentations?\b|\bomissions?\b`,
+  "i"
+);
+const CONSEQUENCE = new RegExp(
+  String.raw`\b(?:result in|grounds for|lead to|cause|may)\b${inSentence(60)}\b(?:disqualif\w*|reject\w*|dismiss\w*|terminat\w*|withdraw\w*|rescind\w*|revo\w*)\b`,
+  "i"
+);
 
 const AT_WILL = /\bat[- ]will\b/i;
-const NOTICE_READ = /\b(?:acknowledge|have read|(?:have|did) you (?:read|review(?:ed)?)|read and understand|confirm that i (?:have )?read|reviewed)\b[^.]{0,80}\b(?:privacy (?:notice|policy|statement)|applicant (?:privacy )?notice|notice to applicants|candidate privacy)\b/i;
-const TEMPORARY = /\b(?:internship|position|role|assignment)\b[^.]{0,80}\b(?:temporary|fixed[- ]term|limited (?:duration|term)|seasonal)\b|\bnot (?:a )?(?:guarantee|promise|offer) of (?:full[- ]time|permanent|future|continued) employment\b/i;
-const EEO_STATEMENT = /\b(?:acknowledge|have read|read and understand|understand|reviewed)\b[^.]{0,80}\b(?:equal (?:employment )?opportunity|eeo|affirmative action)\b/i;
+const NOTICE_READ = new RegExp(
+  String.raw`\b(?:acknowledge|have read|(?:have|did) you (?:read|review(?:ed)?)|read and understand|confirm that i (?:have )?read|reviewed)\b${inSentence(80, "?")}\b(?:privacy (?:notice|policy|statement)|applicant (?:privacy )?notice|notice to applicants|candidate privacy)\b`,
+  "i"
+);
+const TEMPORARY = new RegExp(
+  String.raw`\b(?:internship|position|role|assignment)\b${inSentence(80)}\b(?:temporary|fixed[- ]term|limited (?:duration|term)|seasonal)\b|\bnot (?:a )?(?:guarantee|promise|offer) of (?:full[- ]time|permanent|future|continued) employment\b`,
+  "i"
+);
+const EEO_STATEMENT = new RegExp(
+  String.raw`\b(?:acknowledge|have read|read and understand|understand|reviewed)\b${inSentence(80)}\b(?:equal (?:employment )?opportunity|eeo|affirmative action)\b`,
+  "i"
+);
 
-const AUTHORIZATION = /\b(?:authori[sz]e|consent to|agree to|permit|allow|understand)\b[^.]{0,120}\b(?:background (?:check|screening|investigation)s?|consumer reports?|drug (?:test|testing|screen|screening)s?|reference (?:check|checks|checking)|contact(?:ing)? (?:my )?references|employment (?:verification|history verification)|verify (?:my )?(?:employment|education))\b/i;
+const AUTHORIZATION = new RegExp(
+  String.raw`\b(?:authori[sz]e|consent to|agree to|permit|allow|understand)\b${inSentence(120)}\b(?:background (?:check|screening|investigation)s?|consumer reports?|drug (?:test|testing|screen|screening)s?|reference (?:check|checks|checking)|contact(?:ing)? (?:my )?references|employment (?:verification|history verification)|verify (?:my )?(?:employment|education))\b`,
+  "i"
+);
 const ARBITRATION = /\barbitrat\w*/i;
 const ARBITRATION_VERB = /\b(?:agree|acknowledge|accept|consent|understand)\b/i;
 
@@ -180,7 +227,10 @@ const ARBITRATION_VERB = /\b(?:agree|acknowledge|accept|consent|understand)\b/i;
  * littelfuse.wd1, 2026-11-25): a background-check or drug-test authorization.
  * A question ("?") is never one; willingness is the candidate's own fact.
  */
-const SCREENING_NOTICE = /\b(?:you will|you'll|you may|candidates will|applicants will)\b[^.?]{0,80}\b(?:required|asked)\b[^.?]{0,80}\bto (?:submit to|undergo|complete)\b[^.?]{0,60}\b(?:background (?:check|screening|investigation)s?|drug (?:test|testing|screen|screening)s?|reference checks?|employment verification|education verification)\b/i;
+const SCREENING_NOTICE = new RegExp(
+  String.raw`\b(?:you will|you'll|you may|candidates will|applicants will)\b${inSentence(80, "?")}\b(?:required|asked)\b${inSentence(80, "?")}\bto (?:submit to|undergo|complete)\b${inSentence(60, "?")}\b(?:background (?:check|screening|investigation)s?|drug (?:test|testing|screen|screening)s?|reference checks?|employment verification|education verification)\b`,
+  "i"
+);
 
 const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
 
@@ -281,7 +331,7 @@ const SIGNATURE_DATE = /^(?:date|today'?s date|current date|signature date|date 
 const SIGNATURE_LABELS: RegExp[] = [
   /^(?:applicant(?:'s|s)? |candidate(?:'s|s)? |your )?(?:electronic |e-? ?|digital )?signature\b/,
   /\b(?:electronic|e-|digital) ?signature\b/,
-  /\btype (?:your )?(?:full |legal |full legal )?name\b[^.]{0,60}\b(?:sign|signature|signing)\b/,
+  new RegExp(String.raw`\btype (?:your )?(?:full |legal |full legal )?name\b${inSentence(60)}\b(?:sign|signature|signing)\b`),
   /\bsign (?:here|by typing)\b/
 ];
 
@@ -330,7 +380,10 @@ export function affirmativeOption(options: string[]): string | null {
 }
 
 /** "Have you read the Fixture Privacy Policy?": a Yes/No question asking whether the candidate read a privacy policy or notice. */
-const PRIVACY_READ_QUESTION = /^(?:have|did) you (?:read|review(?:ed)?)\b[^.?]{0,80}\b(?:privacy (?:policy|notice|statement)|applicant privacy|candidate privacy|data (?:protection|privacy) (?:policy|notice|statement))\b/i;
+const PRIVACY_READ_QUESTION = new RegExp(
+  String.raw`^(?:have|did) you (?:read|review(?:ed)?)\b${inSentence(80, "?")}\b(?:privacy (?:policy|notice|statement)|applicant privacy|candidate privacy|data (?:protection|privacy) (?:policy|notice|statement))\b`,
+  "i"
+);
 
 /** True when a label asks whether the candidate read a privacy policy or notice. */
 export function isPrivacyReadQuestion(label: string): boolean {

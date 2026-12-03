@@ -411,6 +411,23 @@ async function main(): Promise<void> {
     check(!(await fixtureState(keysight.tab)).gdprChecked, "keysight captured: the box was ticked");
     await keysight.tab.close();
 
+    // Track 138 (consent label naming company initials; names fictional): ticked under the data-consent setting alone, held without it.
+    const initialsHost = "careers-fixture27.icims.com";
+    const initials = await icims("policy initials", initialsHost, "policy-initials", true, false, false);
+    check(initials.result === "created", `policy initials: expected "created", got ${initials.result ?? initials.error?.message}`);
+    const initialsExpected = `Accepted data consent: 'Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy' (iCIMS email step at ${initialsHost})`;
+    check(events().includes(initialsExpected), `policy initials: the events are ${JSON.stringify(events().filter((detail) => detail.includes(initialsHost)))}`);
+    check((await fixtureState(initials.tab)).gdprChecked, "policy initials: the box was not ticked");
+    await initials.tab.close();
+
+    const initialsOffHost = "careers-fixture28.icims.com";
+    const initialsOff = await icims("policy initials without data consent", initialsOffHost, "policy-initials", false, false, true);
+    heldWith("policy initials without data consent", initialsOff, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, initialsOffHost)?.hold?.kind === "consent-setting", `policy initials without data consent: the hold is ${getIcimsAccount(file, initialsOffHost)?.hold?.kind}`);
+    check((await inputValue(initialsOff.tab, "#email")) === "", "policy initials without data consent: the email was typed");
+    check(!(await fixtureState(initialsOff.tab)).gdprChecked, "policy initials without data consent: the box was ticked");
+    await initialsOff.tab.close();
+
     // Track 119 (Lifeway's email step, markup captured 2026-12-01; names fictional): a bare "I accept" with empty legal text,
     // described only by iCIMS's consent-to-processing sentence, in the content frame.
     const SR = "You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.";
