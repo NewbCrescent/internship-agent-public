@@ -1,0 +1,37 @@
+# Self-identification wordings still held applications after Track 95
+
+Found 2026-12-02 (blocker ba1273d03c4, "a sensitive or self-identification question": 33 applications, 7 held only by it).
+Run ids are the held runs' first eight characters; no saved value, and no per-run outcome that would imply one, is recorded here.
+
+Causes (24 open sensitive pauses whose recorded options hold exactly one option for the saved answer, but whose wording or list shape no rule recognised):
+1. Gender: Amplify <run id> "In accordance with applicable state law, we invite all applicants to voluntarily self-identify their gender from the classifications below:"; Samsara <run id> "How do you identify? (gender identity)"; Tanium <run id> "Gender: What gender do you most closely identify with?"; Tinder <run id> "What gender do you most closely identify as?" and "What gender do you currently identify as?"; Tinder <run id> "What gender do you most closely identify as?".
+2. Race or ethnicity: GCM Grosvenor <run id> "Please indicate your Ethnicity/Race"; Point72 <run id> "Are you Hispanic/Latinx?" and "Ethnicity/Race"; Riot <run id> "Please indicate the option that best describes your race or ethnic identity."; Samsara <run id> "How do you identify? (race/ethnicity)"; Tanium <run id> "Race/Ethnic Background: What ethnicity do you most closely identify with?"; Samsung <run id> Workday "Race/Ethnicity?" drawn as a checkbox group of eight options with no "all that apply" hint, whose "No Response (United States of America)" was not read as a decline; Sundt <run id> Oracle's single box labelled "Hispanic or Latino" (only "I am Hispanic or Latino." was a rule).
+3. Veteran status: Samsara <run id> "If you are based in the US, what is your veteran status?"; Tanium <run id> "Veteran Status: Are you a protected veteran?"; Samsung <run id> Workday "Veteran Status?", a select with the two OFCCP statements and "Select One" and no decline option.
+4. Disability: CarGurus <run id> and <run id> "I have a disability (physical or non-physical)"; Samsara <run id> "Do you have a physical or mental disability, impairment, or condition that substantially limits major life activity?".
+5. LGBTQ+ identity: Robinhood <run id>, Tinder <run id> and <run id> "Do you identify as part of the LGBTQ(IA)+ community?"; SeatGeek <run id> "I consider myself a member of the LGBTQ+ community".
+
+Fix (Track 134):
+- `packages/browser/src/ats/self-identification.ts` adds the anchored shapes above (Riot's "indicate the option that best describes your …", Samsara's "How do you identify? (…)", Amplify's state-law invitation, CarGurus' and Samsara's disability wordings, Greenhouse's "veteran or active member of the United States Armed Forces", "most closely/currently/best identify as/with", and the LGBTQ+ community question led by "Do you identify as" or "I consider myself"), names "ethnicity/race", "race/ethnic background/identity", and "Hispanic/Latinx" as categories, drops a leading "If you are based in the US,", and reads a "Category: <shape>" label as its shape.
+- Workday's bare "Race/Ethnicity?" checkbox group is a list, "No Response" is a decline option, a bare "Veteran Status" list whose options each name a veteran status needs no decline option, and Oracle's box labelled "Hispanic or Latino" follows the "I am Hispanic or Latino." rule.
+- A new protected key, `eeo_military_service` (never_served | serving_now | served_before), settles military service questions together with the saved veteran answer (serviceVerdict); with it unset, a saved "not a veteran" still leaves them open.
+- The blocker board names the field a held sensitive question asks and "missing fact: <key>" when its saved answer is missing (`selfIdentificationHold`, `packages/agent/src/pipeline-scoreboard.ts`).
+- `pnpm pipeline:retry --run` treats questions the stop re-check answered from the saved answers as not the candidate's, so stale held runs can be read again.
+Regressions: "held self-identification wordings (Track 134, fictional answers)" and "military service answers (Track 134, fictional answers)" in `testing-harness/browser-worker/self-identification.test.ts` (with negative probes), the Track 134 stop re-check test in `testing-harness/agent/question-aliases.integration.test.ts`, the Track 134 board test in `testing-harness/agent/pipeline-scoreboard.integration.test.ts`, the Track 134 `--run` test in `testing-harness/agent/automatic-retry.integration.test.ts`, and the military service cases in `testing-harness/agent/profile-facts.integration.test.ts`.
+
+Still held, with no saved answer or rule that settles them:
+- Military service (10 pauses), until `eeo_military_service` is saved: EQT <run id>, ParetoHealth <run id>, SharkNinja <run id> and <run id>, Veeam <run id>, Zipline <run id> "Are you a veteran or active member of the United States Armed Forces?"; T-Mobile <run id> and <run id>'s Section 4212 "Do you currently or have you ever served in the U.S. Military?"; CarGurus <run id> and <run id> "Veteran status" with "I am (not) a veteran or active military" options.
+- Race or ethnicity (2 pauses): Schonfeld <run id> "Please identify your race" (a race-only list with no decline option) and Toro <run id> "Please indicate your race/ethnicity." (a combined list) offer no option for the saved answer, and no rule settles them; they wait for the candidate's decision.
+
+Not fixed here:
+- 15 stale pauses of defects earlier tracks fixed, re-read once their runs are read again (`pnpm pipeline:retry --run`): Danaher <run id>'s Workday race/ethnicity checkbox group recorded with no options (Track 95); Hermeus <run id> and <run id>'s Lever ethnicity page failures (Track 90); Sierra <run id>'s ethnicity and orientation and Strava <run id> and <run id>'s ethnicity page failures (Track 82, Ashby groups); INL <run id> and <run id>'s Hispanic and classification boxes, and Corvane <run id>'s Hispanic box, classification box, Gender, and Veteran Self-Identification Status read as text (Track 90, Oracle).
+- ParetoHealth <run id>'s clipped "Do you attest to the following statement? … is an equal opportunity employer …" is an equal-opportunity statement attestation (standing statements), not self-identification.
+- Tinder <run id>'s Lever ethnicity box failed with "option not found" because the box was hidden in its stop evidence while the run's "Which location are you applying for?" was open; unverified hypothesis: Lever shows the location's survey only after a location is chosen.
+
+fixture: captured 2026-12-02 (labels and option lists from the held runs' pause records and stop evidence)
+fixture: modelled (Workday's multi-select race checkbox group being checked by option, Samsung's veteran list, Sundt's box required state, and the regression tests' option lists, which are standard EEO lists rather than copies of each held run's list, except Greenhouse's, T-Mobile's, and CarGurus' service lists)
+
+Resolved once a live run settles these wordings from saved answers.
+
+## Refuted causes
+- The candidate's self-identification answers were not saved. Evidence: key-presence read of the real profile on 2026-12-02: all six eeo_* keys current, global, source user, reuse auto.
+- Every held run predates the matcher fixes (Tracks 82, 90, 95). Evidence: Robinhood <run id> and Sundt <run id> (2026-12-01), Samsung <run id>, Tanium <run id>, and Tinder <run id> and <run id> (2026-11-30) were created after Track 95, and the <run id> matcher replayed over their recorded pauses settles none of them.

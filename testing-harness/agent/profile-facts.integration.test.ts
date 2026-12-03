@@ -52,7 +52,7 @@ function workspace() {
 const factCount = (database: DatabaseSync) =>
   (database.prepare("SELECT COUNT(*) AS count FROM candidate_facts").get() as { count: number }).count;
 
-const PROTECTED_FIXTURES = ["female", "asian", "protected_veteran", "has_disability"];
+const PROTECTED_FIXTURES = ["female", "asian", "protected_veteran", "has_disability", "never_served"];
 const FULL_FILE = {
   facts: [
     { key: "how_heard", value: "Company website" },
@@ -67,7 +67,9 @@ const FULL_FILE = {
     { key: "eeo_gender", value: "female" },
     { key: "eeo_race_ethnicity", value: "asian" },
     { key: "eeo_veteran_status", value: "protected_veteran" },
-    { key: "eeo_disability_status", value: "has_disability" }
+    { key: "eeo_disability_status", value: "has_disability" },
+    // (Track 134) U.S. military service, a protected self-identification answer.
+    { key: "eeo_military_service", value: "never_served" }
   ]
 };
 
@@ -94,7 +96,7 @@ describe("pnpm profile:facts", () => {
     expect(output).toContain("superseded willing_to_relocate [global] by [country:US]");
     expect(output).toContain("set previously_worked_here [company:vandelay]: Yes");
     expect(output).toContain("set how_heard [global]: Company website");
-    for (const key of ["eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_disability_status"]) {
+    for (const key of ["eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_disability_status", "eeo_military_service"]) {
       expect(output).toContain(`set ${key} [global]: set`);
     }
     const printed = output.join("\n").toLowerCase();
@@ -111,6 +113,7 @@ describe("pnpm profile:facts", () => {
     output.length = 0;
     expect(await run(["--profile", "demo"])).toBe(0);
     expect(output).toContain("eeo_gender [global]: set");
+    expect(output).toContain("eeo_military_service [global]: set");
     for (const value of PROTECTED_FIXTURES) expect(output.join("\n").toLowerCase()).not.toContain(value);
 
     output.length = 0;
@@ -139,6 +142,11 @@ describe("pnpm profile:facts", () => {
     expect(factCount(database)).toBe(before);
     expect(output.join("\n")).not.toContain("x-invalid-x");
     expect(output).toContain("invalid: eeo_gender [global]: value or scope not allowed");
+    // (Track 134) An unlisted military service value fails without being echoed.
+    files.set("bad-service.json", JSON.stringify({ facts: [{ key: "eeo_military_service", value: "OPTION-PELICAN" }] }));
+    expect(await run(["--profile", "demo", "--set-file", "bad-service.json"])).toBe(1);
+    expect(output.join("\n")).not.toContain("OPTION-PELICAN");
+    expect(output).toContain("invalid: eeo_military_service [global]: value or scope not allowed");
 
     files.set("global-yes.json", JSON.stringify({ facts: [{ key: "previously_worked_here", value: true }] }));
     expect(await run(["--profile", "demo", "--set-file", "global-yes.json"])).toBe(1);

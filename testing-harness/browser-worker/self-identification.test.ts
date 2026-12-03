@@ -813,13 +813,15 @@ describe("self-identification questions still held after Track 82 (Track 90, fic
     }
   });
 
-  it("keeps a veteran-or-active-member question held, since current service is not saved", () => {
-    for (const value of ["not_veteran", "veteran_not_protected", "protected_veteran"]) {
-      const answers: SelfIdentificationAnswers = { eeo_veteran_status: value };
-      expect(matchSelfIdentificationOption(ARMED_FORCES, answers), value).toBeNull();
-      const result = plan([ARMED_FORCES], [[ARMED_FORCES.id, resolve(ARMED_FORCES, answers)]]);
-      expect(result.decisions[0], value).toMatchObject({ action: "pause" });
-      expect(result.pauses[0], value).toMatchObject({ sensitive: true });
+  it("keeps a veteran-or-active-member question held on a saved \"not a veteran\" alone, since current service is not saved", () => {
+    const answers: SelfIdentificationAnswers = { eeo_veteran_status: "not_veteran" };
+    expect(matchSelfIdentificationOption(ARMED_FORCES, answers)).toBeNull();
+    const result = plan([ARMED_FORCES], [[ARMED_FORCES.id, resolve(ARMED_FORCES, answers)]]);
+    expect(result.decisions[0]).toMatchObject({ action: "pause" });
+    expect(result.pauses[0]).toMatchObject({ sensitive: true });
+    // (Track 134) A saved veteran answer has served, so it takes the Yes option (serviceVerdict).
+    for (const value of ["veteran_not_protected", "protected_veteran"]) {
+      expect(pick(ARMED_FORCES, { eeo_veteran_status: value }), value).toBe("Yes, I am a veteran or active member");
     }
   });
 
@@ -939,6 +941,214 @@ describe("Workday later-page self-identification wordings (Track 95, fictional a
       expect(isIdentityQuestion(label), label).toBe(false);
       expect(matchSelfIdentificationOption(field(label, options, kind), answers), label).toBeNull();
     }
+  });
+});
+
+describe("held self-identification wordings (Track 134, fictional answers)", () => {
+  // The held runs' labels (Amplify, Samsara, Tanium, Tinder, GCM Grosvenor, Point72, Riot, Samsung, Sundt, CarGurus,
+  // Robinhood, SeatGeek); option lists are the forms' standard EEO lists, never a candidate's answer.
+  const GENDER = ["Male", "Female", "Non-binary", "I don't wish to answer"];
+  const RACES = [
+    "American Indian or Alaska Native", "Asian", "Black or African American", "Hispanic or Latinx",
+    "Native Hawaiian or Other Pacific Islander", "White", "Two or More Races", "I prefer not to say"
+  ];
+  const OFCCP_VETERAN = ["I am not a protected veteran", "I identify as one or more of the classifications of protected veteran", "I don't wish to answer"];
+  const YES_NO = ["Yes", "No", "I don't wish to answer"];
+  const SAMSUNG_RACES = [
+    "American Indian or Alaska Native (United States of America)",
+    "Asian (United States of America)",
+    "Black or African American (United States of America)",
+    "Hispanic or Latino (United States of America)",
+    "Native Hawaiian or Other Pacific Islander (United States of America)",
+    "No Response (United States of America)",
+    "Two or More Races (United States of America)",
+    "White (United States of America)"
+  ];
+  const SAMSUNG_VETERAN = ["Select One", "I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran"];
+
+  const genderCases: Array<[string, string[]]> = [
+    ["In accordance with applicable state law, we invite all applicants to voluntarily self-identify their gender from the classifications below:", GENDER],
+    ["How do you identify? (gender identity)", ["Man", "Woman", "Non-binary", "I prefer to self-describe", "I don't wish to answer"]],
+    ["Gender: What gender do you most closely identify with?", GENDER],
+    ["What gender do you most closely identify as?", GENDER],
+    ["What gender do you currently identify as?", GENDER]
+  ];
+  const raceCases: Array<[string, string[]]> = [
+    ["Please indicate your Ethnicity/Race", RACES],
+    ["Ethnicity/Race", RACES],
+    ["Please indicate the option that best describes your race or ethnic identity.", RACES],
+    ["How do you identify? (race/ethnicity)", RACES],
+    ["Race/Ethnic Background: What ethnicity do you most closely identify with?", RACES]
+  ];
+  const veteranCases: Array<[string, string[], string, string]> = [
+    ["If you are based in the US, what is your veteran status?", OFCCP_VETERAN, OFCCP_VETERAN[0]!, OFCCP_VETERAN[1]!],
+    ["Veteran Status: Are you a protected veteran?", YES_NO, "No", "Yes"],
+    ["Veteran Status?", SAMSUNG_VETERAN, SAMSUNG_VETERAN[1]!, SAMSUNG_VETERAN[2]!]
+  ];
+  const disabilityCases = [
+    "I have a disability (physical or non-physical)",
+    "Do you have a physical or mental disability, impairment, or condition that substantially limits major life activity?"
+  ];
+  const lgbtqCases = [
+    "Do you identify as part of the LGBTQ+ community?",
+    "Do you identify as part of the LGBTQIA+ community?",
+    "Do you identify as part of the LGBTQ(IA)+ community?",
+    "I consider myself a member of the LGBTQ+ community"
+  ];
+
+  it("answers the held gender wordings from the saved gender answer", () => {
+    for (const [label, options] of genderCases) {
+      const target = field(label, options);
+      expect(isIdentityQuestion(label), label).toBe(true);
+      expect(selfIdentificationCategory(target), label).toBe("gender");
+      expect(pick(target, { eeo_gender: "female" }), label).toBe(options[1]);
+      expect(pick(target, { eeo_gender: "male" }), label).toBe(options[0]);
+      expect(pick(target, {}), label).toBeNull();
+    }
+  });
+
+  it("answers the held race and ethnicity wordings and Point72's \"Are you Hispanic/Latinx?\"", () => {
+    for (const [label, options] of raceCases) {
+      const target = field(label, options);
+      expect(isIdentityQuestion(label), label).toBe(true);
+      expect(selfIdentificationCategory(target), label).toBe("race");
+      expect(pick(target, { eeo_race_ethnicity: "asian" }), label).toBe("Asian");
+      expect(pick(target, { eeo_race_ethnicity: "white" }), label).toBe("White");
+      expect(pick(target, { eeo_race_ethnicity: "hispanic_or_latino" }), label).toBe("Hispanic or Latinx");
+    }
+    const hispanic = field("Are you Hispanic/Latinx?", ["Yes", "No", "Decline To Self Identify"]);
+    expect(isIdentityQuestion(hispanic.label)).toBe(true);
+    expect(selfIdentificationCategory(hispanic)).toBe("hispanic");
+    expect(pick(hispanic, { eeo_race_ethnicity: "hispanic_or_latino" })).toBe("Yes");
+    expect(pick(hispanic, { eeo_race_ethnicity: "asian" })).toBe("No");
+  });
+
+  it("answers Samsung's Workday \"Race/Ethnicity?\" checkbox group with its one matching option, and reads \"No Response\" as a decline", () => {
+    const group: BrowserField = { ...field("Race/Ethnicity?", SAMSUNG_RACES, "checkbox"), id: "Voluntary Disclosures::formField-ethnicityMulti", multiple: true };
+    expect(selfIdentificationCategory(group)).toBe("race");
+    expect(pick(group, { eeo_race_ethnicity: "asian" })).toBe("Asian (United States of America)");
+    expect(pick(group, { eeo_race_ethnicity: "white" })).toBe("White (United States of America)");
+    expect(pick(group, { eeo_race_ethnicity: "two_or_more_races" })).toBe("Two or More Races (United States of America)");
+    expect(pick(group, {})).toBeNull();
+    const saved = matchSelfIdentificationOption(group, { eeo_race_ethnicity: "asian" })!;
+    const result = plan([group], [[group.id, { status: "SELF_IDENTIFIED", ...saved }]]);
+    expect(result.pauses).toEqual([]);
+    expect(result.decisions[0]).toMatchObject({ action: "choose", value: "Asian (United States of America)", basis: { kind: "fact", key: "eeo_race_ethnicity", scope: "global" } });
+  });
+
+  it("answers the held veteran wordings, including Samsung's list without a decline option", () => {
+    for (const [label, options, notVeteran, protectedVeteran] of veteranCases) {
+      const target = field(label, options);
+      expect(isIdentityQuestion(label), label).toBe(true);
+      expect(selfIdentificationCategory(target), label).toBe("veteran");
+      expect(pick(target, { eeo_veteran_status: "not_veteran" }), label).toBe(notVeteran);
+      expect(pick(target, { eeo_veteran_status: "protected_veteran" }), label).toBe(protectedVeteran);
+      expect(pick(target, {}), label).toBeNull();
+    }
+  });
+
+  it("answers the held disability wordings", () => {
+    for (const label of disabilityCases) {
+      const target = field(label, YES_NO);
+      expect(isIdentityQuestion(label), label).toBe(true);
+      expect(selfIdentificationCategory(target), label).toBe("disability");
+      expect(pick(target, { eeo_disability_status: "no_disability" }), label).toBe("No");
+      expect(pick(target, { eeo_disability_status: "has_disability" }), label).toBe("Yes");
+    }
+  });
+
+  it("answers the held LGBTQ+ community wordings from the saved orientation and transgender answers", () => {
+    for (const label of lgbtqCases) {
+      const target = field(label, YES_NO);
+      expect(isIdentityQuestion(label), label).toBe(true);
+      expect(selfIdentificationCategory(target), label).toBe("lgbtq");
+      expect(pick(target, { eeo_sexual_orientation: "queer", eeo_transgender: "transgender" }), label).toBe("Yes");
+      expect(pick(target, { eeo_sexual_orientation: "heterosexual", eeo_transgender: "not_transgender" }), label).toBe("No");
+      expect(pick(target, { eeo_sexual_orientation: "heterosexual" }), label).toBeNull();
+    }
+  });
+
+  it("checks or leaves Sundt's Oracle \"Hispanic or Latino\" box from the saved answer", () => {
+    const box: BrowserField = { ...field("Hispanic or Latino", undefined, "checkbox"), required: false };
+    expect(hispanicCheckboxChoice(box, { eeo_race_ethnicity: "hispanic_or_latino" })).toBe("check");
+    expect(hispanicCheckboxChoice(box, { eeo_race_ethnicity: "asian" })).toBe("empty");
+    expect(hispanicCheckboxChoice({ ...box, required: true }, { eeo_race_ethnicity: "asian" })).toBeNull();
+    expect(hispanicCheckboxChoice(box, {})).toBeNull();
+  });
+
+  it("keeps look-alike wordings that are not the candidate's identity question held", () => {
+    const answers: SelfIdentificationAnswers = {
+      eeo_gender: "female", eeo_race_ethnicity: "asian", eeo_veteran_status: "not_veteran", eeo_military_service: "never_served",
+      eeo_disability_status: "no_disability", eeo_sexual_orientation: "queer", eeo_transgender: "transgender"
+    };
+    const probes: Array<[string, string[]]> = [
+      ["Gender: What gender is your manager?", GENDER],
+      ["How do you identify? (team role)", GENDER],
+      ["Do you identify as part of the LGBTQ+ employee resource group?", YES_NO],
+      ["I have a disability insurance policy (physical or non-physical)", YES_NO],
+      ["If you are based in the US, what is your veteran-owned business status?", OFCCP_VETERAN],
+      ["Are you a veteran or active member of the Rotary Club?", ["Yes, I am a veteran or active member", "No, I am not a veteran or active member", "I don't wish to answer"]],
+      ["Please indicate the option that best describes your race car experience", RACES],
+      ["Veteran status: are you a veteran-owned business?", YES_NO],
+      ["In accordance with applicable state law, we invite all applicants to join our gender equity group", GENDER]
+    ];
+    for (const [label, options] of probes) {
+      expect(isIdentityQuestion(label), label).toBe(false);
+      expect(matchSelfIdentificationOption(field(label, options), answers), label).toBeNull();
+    }
+    // A bare veteran list whose options do not each name a veteran status still needs a decline option.
+    expect(matchSelfIdentificationOption(field("Veteran Status", ["Yes", "No"]), answers)).toBeNull();
+    expect(matchSelfIdentificationOption(field("Veteran Status", ["Select One", "Yes", "No"]), answers)).toBeNull();
+    // Other bare-category checkbox groups are not lists.
+    expect(pick(field("Disability", ["Yes", "No", "I do not want to answer"], "checkbox"), { eeo_disability_status: "has_disability" })).toBeNull();
+    expect(pick(field("Gender", GENDER, "checkbox"), { eeo_gender: "female" })).toBeNull();
+  });
+});
+
+describe("military service answers (Track 134, fictional answers)", () => {
+  const GREENHOUSE = field("Are you a veteran or active member of the United States Armed Forces?", [
+    "Yes, I am a veteran or active member", "No, I am not a veteran or active member", "I prefer to self-describe", "I don't wish to answer"
+  ]);
+  const TMOBILE_PREAMBLE = "In addition to our obligations under Section 4212, our company values all forms of military service. Please take the time to self-identify your Veterans status with the following questions.";
+  const TMOBILE_SERVED = "Yes, I am either currently serving or have served, in the Armed Forces of the United States of America (including reserves and national guard)";
+  const TMOBILE_NEVER = "No, I have never served in the U.S. Armed Forces, reserves or national guard";
+  const TMOBILE = field(`${TMOBILE_PREAMBLE} Do you currently or have you ever served in the U.S. Military?`, ["Select One", TMOBILE_SERVED, TMOBILE_NEVER, "I do not wish to answer"]);
+  const CARGURUS = field("Veteran status", ["I am a veteran or active military", "I am not a veteran or active military", "I don't wish to answer"]);
+  const fields: Array<[string, BrowserField, string, string]> = [
+    ["Greenhouse", GREENHOUSE, "Yes, I am a veteran or active member", "No, I am not a veteran or active member"],
+    ["T-Mobile", TMOBILE, TMOBILE_SERVED, TMOBILE_NEVER],
+    ["CarGurus", CARGURUS, "I am a veteran or active military", "I am not a veteran or active military"]
+  ];
+
+  it("answers a service question from the saved military service answer, and only from a saved veteran answer without it", () => {
+    for (const [site, target, member, notMember] of fields) {
+      expect(selfIdentificationCategory(target), site).toBe("veteran");
+      // A saved "not a veteran" alone does not say the candidate never served in the reserves or National Guard.
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "not_veteran" }), site).toBeNull();
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "not_veteran", eeo_military_service: "never_served" }), site)
+        .toEqual({ key: "eeo_military_service", option: notMember });
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "not_veteran", eeo_military_service: "serving_now" }), site)
+        .toEqual({ key: "eeo_military_service", option: member });
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "protected_veteran" }), site)
+        .toEqual({ key: "eeo_veteran_status", option: member });
+      // Never served with a saved veteran answer is a contradiction.
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "protected_veteran", eeo_military_service: "never_served" }), site).toBeNull();
+      expect(matchSelfIdentificationOption(target, {}), site).toBeNull();
+    }
+    // Served before, not now: only "currently or ever served" is settled.
+    const servedBefore: SelfIdentificationAnswers = { eeo_veteran_status: "not_veteran", eeo_military_service: "served_before" };
+    expect(pick(TMOBILE, servedBefore)).toBe(TMOBILE_SERVED);
+    expect(pick(GREENHOUSE, servedBefore)).toBeNull();
+    expect(pick(CARGURUS, servedBefore)).toBeNull();
+  });
+
+  it("does not treat an OFCCP classification list with an \"Active Duty Wartime or Campaign Badge Veteran\" option as a service question", () => {
+    const ofccp = field("Veteran Status", [
+      "I am not a protected veteran", "Active Duty Wartime or Campaign Badge Veteran", "Disabled Veteran", "I don't wish to answer"
+    ]);
+    expect(pick(ofccp, { eeo_veteran_status: "not_veteran" })).toBe("I am not a protected veteran");
+    expect(pick(ofccp, { eeo_veteran_status: "not_veteran", eeo_military_service: "never_served" })).toBe("I am not a protected veteran");
+    expect(matchSelfIdentificationOption(ofccp, { eeo_veteran_status: "not_veteran" })?.key).toBe("eeo_veteran_status");
   });
 });
 

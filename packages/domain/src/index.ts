@@ -1,6 +1,7 @@
 export * from "./candidate";
 export * from "./profile";
 export * from "./candidate-facts";
+export * from "./self-identification-hold";
 export * from "./term-availability";
 export * from "./on-site-relocation";
 export * from "./company-name";

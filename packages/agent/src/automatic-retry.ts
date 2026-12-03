@@ -1142,6 +1142,9 @@ function resolveRef(database: DatabaseSync, typed: string): BrowserRun | string 
  * step that waited) for a job with no run that is not cancelled and
  * no submit ever attempted (requeueVerifiedJobHold). Both print `requeued`
  * (`would requeue` in a dry run) or `skipped`.
+ * (Track 134) A plain retry of runs named with `--run` treats questions the stop
+ * re-check answered from the saved answers (Track 98) as not the candidate's;
+ * `--held` still skips any run with an answered question.
  * Returns 0, 1 (lock, retry, accounts file, or pass failure), or 2 (usage).
  */
 export async function runRetryCommand(argv: string[], deps: Partial<RetryCommandDeps> = {}): Promise<number> {
@@ -1384,7 +1387,9 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
           }
           continue;
         }
-        const blocker = automaticRetryBlocker(database, target);
+        // (Track 134) A run named with --run whose every answered question the stop re-check answered from the saved answers (Track 98) may be retried; --held stays strict.
+        const savedAnswerPauses = !args.held;
+        const blocker = automaticRetryBlocker(database, target, { savedAnswerPauses });
         if (blocker) {
           skipped += 1;
           io.log(`skipped ${label} (${blocker})`);
@@ -1396,7 +1401,7 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
           continue;
         }
         try {
-          retryAutomaticRun(database, target.id, { reason: args.reason });
+          retryAutomaticRun(database, target.id, { reason: args.reason, savedAnswerPauses });
           retried += 1;
           io.log(`retried ${label}: cancelled; the application is back to ready for review.`);
         } catch (error) {

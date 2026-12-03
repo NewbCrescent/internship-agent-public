@@ -45,7 +45,7 @@ type FactDefinition = {
   explicitUserSourceRequired: boolean;
 };
 
-export const selfIdentificationKeys = ["eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_disability_status", "eeo_sexual_orientation", "eeo_transgender"] as const;
+export const selfIdentificationKeys = ["eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_military_service", "eeo_disability_status", "eeo_sexual_orientation", "eeo_transgender"] as const;
 export type SelfIdentificationKey = (typeof selfIdentificationKeys)[number];
 /** Saved voluntary self-identification answers by key; only browser runs' EEO matching reads these. */
 export type SelfIdentificationAnswers = Partial<Record<SelfIdentificationKey, string>>;
@@ -60,6 +60,8 @@ export const eeoRaceEthnicitySchema = z.enum([
   "two_or_more_races"
 ]);
 export const eeoVeteranStatusSchema = z.enum(["not_veteran", "veteran_not_protected", "protected_veteran"]);
+// (Track 134) U.S. military service, counting the reserves and National Guard: never served; serving now; served before, not now.
+export const eeoMilitaryServiceSchema = z.enum(["never_served", "serving_now", "served_before"]);
 export const eeoDisabilityStatusSchema = z.enum(["no_disability", "has_disability"]);
 export const eeoSexualOrientationSchema = z.enum(["heterosexual", "gay", "lesbian", "bisexual", "pansexual", "asexual", "queer"]);
 export const eeoTransgenderSchema = z.enum(["transgender", "not_transgender"]);
@@ -286,6 +288,15 @@ export const factDefinitions = {
     label: "Veteran status (voluntary self-identification)",
     valueType: "text",
     valueSchema: eeoVeteranStatusSchema,
+    allowedScopes: ["global"],
+    sensitivity: "protected",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  eeo_military_service: {
+    label: "U.S. military service, counting the reserves and National Guard (voluntary self-identification)",
+    valueType: "text",
+    valueSchema: eeoMilitaryServiceSchema,
     allowedScopes: ["global"],
     sensitivity: "protected",
     reusePolicy: "auto",
@@ -624,6 +635,7 @@ export const candidateFactKeySchema = z.enum([
   "eeo_gender",
   "eeo_race_ethnicity",
   "eeo_veteran_status",
+  "eeo_military_service",
   "eeo_disability_status",
   "eeo_sexual_orientation",
   "eeo_transgender",

@@ -14,6 +14,8 @@ Shared Zod schemas, candidate-fact definitions, provenance types, scope rules, a
 
 `answer-inbox.ts` holds the answer inbox's submission schema (Track 110).
 
+`self-identification-hold.ts` (Track 134) names the self-identification field a held sensitive question asks and the saved keys that settle it, so the board groups those questions by field and names a missing key, never a value.
+
 `multi-select.ts` (Track 111) holds check-all-that-apply questions: the multi-select field and pause tests, the "A; B" answer parser with its exclusive-option rule, and the saved skill sets' question classification, option matching, and union.
 
 `term-availability.ts` (Track 89) answers internship term lists, summer availability confirmations, and availability-dates boxes from the saved availability window (`internshipTermAnswer`), and `withoutCoveredTerm` reads away the summer term and spans the window covers; `on-site-relocation.ts` picks the one "Yes, I will relocate …" option for a saved on-site Yes with a saved U.S.-wide relocation Yes (`onSiteRelocationOption`).

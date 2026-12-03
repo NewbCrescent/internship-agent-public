@@ -457,6 +457,32 @@ describe("blocker board", () => {
     expect(text).toContain('fix in the browser: "enter a valid email like email"');
     expect(text).toContain("greenhouse: <site>: Timeout Nms exceeded waiting for getByLabel(<text>) at <site>");
   });
+  it("groups held self-identification questions by field and names a missing self-identification key, never a value (Track 134)", async () => {
+    const armedForces = "Are you a veteran or active member of the United States Armed Forces?";
+    const serviceOptions = ["Yes, I am a veteran or active member", "No, I am not a veteran or active member", "I don't wish to answer"];
+    seed((database) => {
+      candidate(database);
+      fact(database, "eeo_gender", { kind: "global" }, "non_binary");
+      fact(database, "eeo_veteran_status", { kind: "global" }, "veteran_not_protected");
+      pausedJob(database, "Service One", [pause(armedForces, { sensitive: true, options: serviceOptions })]);
+      pausedJob(database, "Service Two", [pause(armedForces, { sensitive: true, options: serviceOptions })]);
+      pausedJob(database, "Identify Co", [pause("How do you identify? (gender identity)", { sensitive: true })]);
+      pausedJob(database, "Umbrella", [pause("Female", { sensitive: true })]);
+    });
+    const result = await board();
+    const service = result.blockers.find((blocker) => blocker.label === "missing fact: eeo_military_service")!;
+    expect(service).toMatchObject({ applications: 2, category: "needs-candidate" });
+    expect(result.blockers.some((blocker) => blocker.label === 'question: "a sensitive or self-identification question (gender)"')).toBe(true);
+    expect(result.blockers.some((blocker) => blocker.label === 'question: "a sensitive or self-identification question"')).toBe(true);
+    const json = JSON.stringify(result);
+    const text = (await command(["--no-save"])).text;
+    for (const value of ["non_binary", "non binary", "veteran_not_protected"]) {
+      expect(json.toLowerCase()).not.toContain(value);
+      expect(text.toLowerCase()).not.toContain(value);
+    }
+    expect(json).not.toContain(armedForces);
+    expect(json).not.toContain("How do you identify");
+  });
   it("names a held run's stop only from a stop or hold event, never its start note (Track 78)", async () => {
     const AUTO_START = "Browser run started automatically from the verified package; your approval is required before submission.";
     seed((database) => {

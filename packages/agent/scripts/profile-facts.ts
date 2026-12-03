@@ -17,7 +17,8 @@
  *     { "key": "willing_background_check", "value": <true | false> },
  *     { "key": "willing_to_relocate_at_own_expense", "scope": { "kind": "country", "code": "<ISO country>" }, "value": <true | false> },
  *     { "key": "eeo_sexual_orientation", "value": "<one of: heterosexual | gay | lesbian | bisexual | pansexual | asexual | queer>" },
- *     { "key": "eeo_transgender", "value": "<one of: transgender | not_transgender>" }
+ *     { "key": "eeo_transgender", "value": "<one of: transgender | not_transgender>" },
+ *     { "key": "eeo_military_service", "value": "<one of: never_served | serving_now | served_before>" }
  *   ],
  *   "revoke": [{ "key": "<fact key>", "scope": { "kind": "global" } }]
  * }

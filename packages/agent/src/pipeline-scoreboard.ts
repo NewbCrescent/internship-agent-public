@@ -11,7 +11,7 @@ import {
 } from "@internship-agent/db";
 import {
   ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, normalizeAnswerText, normalizeCompanyName,
-  normalizeQuestionText, QUICK_SKIP_REASONS, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
+  normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
 } from "@internship-agent/domain";
 
 import {
@@ -301,8 +301,11 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
   const history = historyFieldLabel(pause.label, pause.fieldId);
   // (Track 122) A Workday error pause that says its field needs a value is named by the field's own label.
   const ownLabel = workdayRequiredFieldLabel(pause) ?? pause.label;
-  const rawText = history ?? (pause.sensitive ? SENSITIVE_QUESTION : ownLabel);
-  const question = history ?? (pause.sensitive ? SENSITIVE_QUESTION : questionCauseText(ownLabel, company));
+  // (Track 134) A held self-identification question names the field it asks, never its label, options, or a saved value.
+  const held = pause.sensitive && !history ? selfIdentificationHold(pause.label, pause.options ?? []) : null;
+  const sensitiveText = held ? `${SENSITIVE_QUESTION} (${held.field})` : SENSITIVE_QUESTION;
+  const rawText = history ?? (pause.sensitive ? sensitiveText : ownLabel);
+  const question = history ?? (pause.sensitive ? sensitiveText : questionCauseText(ownLabel, company));
   const guard = (cause: Cause) => guardCause(cause, rawText, matches);
   if (kind === "challenge") return guard({ kind: "challenge", category: "site-safeguard", label: `safeguard challenge: "${question}"`, causeText: question });
   if (kind === "correction") return guard({ kind: "field-correction", category: "needs-candidate", label: `fix in the browser: "${question}"`, causeText: question });
@@ -313,6 +316,11 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
     if (!saved) return { kind: "missing-fact", category: "needs-candidate", label: `missing fact: ${suggested}`, causeText: suggested };
     // (Track 124) A saved fact the deterministic rules leave to the candidate: the question itself is the blocker.
     if (!pause.heldByRule) return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
+  }
+  // (Track 134) A held self-identification question whose answer is not saved names the one key that would settle it, never a value.
+  if (held) {
+    const missing = held.keys.find((key) => !context.factScopes.has(`${key}\u0000global`));
+    if (missing) return { kind: "missing-fact", category: "needs-candidate", label: `missing fact: ${missing}`, causeText: missing };
   }
   if (context.questionKeys.has(normalizeQuestionText(ownLabel))) {
     return guard({ kind: "saved-answer-unused", category: "needs-fix", label: `saved answer not used: "${question}"`, causeText: question });

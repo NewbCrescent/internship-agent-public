@@ -155,7 +155,7 @@ describe("company scope, text facts, and saved self-identification keys", () => 
 
   it("marks saved self-identification answers protected and accepts only their listed values", () => {
     expect(selfIdentificationKeys).toEqual([
-      "eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_disability_status", "eeo_sexual_orientation", "eeo_transgender"
+      "eeo_gender", "eeo_race_ethnicity", "eeo_veteran_status", "eeo_military_service", "eeo_disability_status", "eeo_sexual_orientation", "eeo_transgender"
     ]);
     for (const key of selfIdentificationKeys) {
       expect(factDefinitions[key].sensitivity).toBe("protected");
@@ -165,6 +165,8 @@ describe("company scope, text facts, and saved self-identification keys", () => 
     expect(fact("eeo_gender", { kind: "global" }, "non_binary").success).toBe(true);
     expect(fact("eeo_race_ethnicity", { kind: "global" }, "two_or_more_races").success).toBe(true);
     expect(fact("eeo_veteran_status", { kind: "global" }, "veteran_not_protected").success).toBe(true);
+    // (Track 134) U.S. military service, counting the reserves and National Guard.
+    for (const value of ["never_served", "serving_now", "served_before"]) expect(fact("eeo_military_service", { kind: "global" }, value).success).toBe(true);
     expect(fact("eeo_disability_status", { kind: "global" }, "has_disability").success).toBe(true);
     expect(fact("eeo_gender", { kind: "country", code: "US" }, "female").success).toBe(false);
   });

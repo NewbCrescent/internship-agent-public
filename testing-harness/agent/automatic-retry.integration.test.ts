@@ -100,6 +100,7 @@ import {
 } from "@internship-agent/agent";
 
 import { mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
 import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
@@ -532,6 +533,33 @@ describe("pnpm pipeline:retry", () => {
     expect(lines).toContain('skipped 0000000z (no browser run matches "0000000z".)');
     expect(lines.at(-1)).toBe("Retried 2; skipped 1.");
     expect(details(database, first.jobId).at(-1)).toBe("Automatic run retried after a fix: the bug that held it is fixed.");
+    database.close();
+  });
+
+  it("--run retries a run whose only answers came from the stop re-check, --held still skips it, and a candidate's answer still blocks both (Track 134)", async () => {
+    const database = disposableDatabase();
+    const rechecked = syntheticHeldRun(database, { company: "Echo Fixtures", by: "pipeline", pauses: [answeredPause()] });
+    // The stop re-check's own timeline line (Track 98), after the run started.
+    logApplicationEvent(database, {
+      jobId: rechecked.jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+      detail: savedAnswerEventDetail(answeredPause().label, "question_memory_exact", "your saved answer to the same question")
+    });
+    const candidate = syntheticHeldRun(database, { company: "Foxtrot Fixtures", by: "pipeline", pauses: [answeredPause()] });
+
+    const held = commandDeps(database);
+    expect(await runRetryCommand(["--held", "--reason", "Track 134 fixture."], held.deps)).toBe(0);
+    expect(held.lines).toContainEqual(expect.stringMatching(new RegExp(`^skipped ${rechecked.id.slice(0, 8)} Echo Fixtures.*already answered`)));
+    expect(held.lines).toContainEqual(expect.stringMatching(new RegExp(`^skipped ${candidate.id.slice(0, 8)} Foxtrot Fixtures.*already answered`)));
+    expect(listBrowserRuns(database, rechecked.jobId)[0]!.status).toBe("paused-needs-input");
+
+    const named = commandDeps(database);
+    expect(await runRetryCommand(["--run", rechecked.id.slice(0, 8), candidate.id.slice(0, 8), "--reason", "Track 134 fixture."], named.deps)).toBe(0);
+    expect(named.lines).toContainEqual(expect.stringMatching(new RegExp(`^retried ${rechecked.id.slice(0, 8)} Echo Fixtures`)));
+    expect(named.lines).toContainEqual(expect.stringMatching(new RegExp(`^skipped ${candidate.id.slice(0, 8)} Foxtrot Fixtures.*already answered`)));
+    expect(listBrowserRuns(database, rechecked.jobId)[0]!.status).toBe("cancelled");
+    expect(statusOf(database, rechecked.jobId)).toBe("READY_FOR_REVIEW");
+    expect(listBrowserRuns(database, candidate.jobId)[0]!.status).toBe("paused-needs-input");
+    expect(statusOf(database, candidate.jobId)).toBe("APPLYING");
     database.close();
   });
 

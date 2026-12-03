@@ -721,6 +721,54 @@ describe("sensitive stops and the saved self-identification answers (Track 91, f
     }
   });
 
+  it("settles held stops with Track 134 wordings, a Workday race checkbox group, and a service stop once the military service answer is saved (Track 134)", async () => {
+    const genderLabel = "How do you identify? (gender identity)";
+    const genderOptions = ["Man", "Woman", "Non-binary", "I prefer to self-describe", "I don't wish to answer"];
+    const raceLabel = "Race/Ethnicity?";
+    const raceOptions = [
+      "American Indian or Alaska Native (United States of America)",
+      "Asian (United States of America)",
+      "Black or African American (United States of America)",
+      "Hispanic or Latino (United States of America)",
+      "Native Hawaiian or Other Pacific Islander (United States of America)",
+      "No Response (United States of America)",
+      "Two or More Races (United States of America)",
+      "White (United States of America)"
+    ];
+    const serviceLabel = "Are you a veteran or active member of the United States Armed Forces?";
+    const serviceOptions = ["Yes, I am a veteran or active member", "No, I am not a veteran or active member", "I prefer to self-describe", "I don't wish to answer"];
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, [
+      sensitivePause(genderLabel, "gender-identity", { options: genderOptions }),
+      sensitivePause(raceLabel, "Voluntary Disclosures::formField-ethnicityMulti", { fieldKind: "checkbox", multiple: true, options: raceOptions }),
+      sensitivePause(serviceLabel, "armed-forces", { options: serviceOptions })
+    ]);
+    saveFact(ws.database, { key: "eeo_gender", scope: { kind: "global" }, value: "female" });
+    saveFact(ws.database, { key: "eeo_race_ethnicity", scope: { kind: "global" }, value: "asian" });
+    saveFact(ws.database, { key: "eeo_veteran_status", scope: { kind: "global" }, value: "not_veteran" });
+
+    // A saved "not a veteran" alone does not settle the service question.
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.kind])).toEqual([
+      ["gender-identity", "self_identification"],
+      ["Voluntary Disclosures::formField-ethnicityMulti", "self_identification"]
+    ]);
+
+    saveFact(ws.database, { key: "eeo_military_service", scope: { kind: "global" }, value: "never_served" });
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches.map((match) => [match.fieldId, match.kind])).toEqual([
+      ["gender-identity", "self_identification"],
+      ["Voluntary Disclosures::formField-ethnicityMulti", "self_identification"],
+      ["armed-forces", "self_identification"]
+    ]);
+    for (const pause of getBrowserRun(ws.database, held.id)!.pauses) expect(pause).toMatchObject({ status: "answered", answer: null });
+    expect(ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_answers").get()).toEqual({ n: 0 });
+    expect(aliasRows(ws.database)).toEqual([]);
+    expect(rowsText(ws)).not.toMatch(/\bfemale\b|\basian\b|not_veteran|never_served/i);
+    ws.database.close();
+  });
+
   it("settles a pronoun question an older run recorded as sensitive from the saved pronouns answer, never through a recorded wording", async () => {
     const ws = workspace();
     const like = await start(ws, [pythonSelect(), submitButton]);
