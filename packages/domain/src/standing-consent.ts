@@ -420,11 +420,15 @@ export function noticeAgreementDecision(box: NoticeAgreementBox, settings: Stand
  * the privacy notice and consent to processing of personal data; nothing else in it), and the fact and marketing vetoes
  * and a clipped description still refuse it. Only the iCIMS email step passes a described box, so no other path uses this
  * rule; any other label, a visible statement, another description, or a missing one keeps "none".
+ * Track 133 (2026-12-02, planner's decision under the manager's delegated authority; captured at epsilon-publicisgroupe.icims.com):
+ * the box's own block shows only the label while its #gdpr_container also shows a notice (iCIMS's #gdpr_legal_text) above
+ * iCIMS's data-retention preference list; the box is decided as Track 119's, and the notice must pass the fact, marketing, and
+ * clipped vetoes. The list is answered separately (icimsConsentTypeChoice).
  */
 const BARE_ACCEPT = /^i (?:accept|agree)[.!]?$/i;
 const ICIMS_PROCESSING_DESCRIPTION = /^(?:you must indicate that )?you have read the privacy (?:notice|policy|statement) and consent to the processing of your personal (?:data|information)(?: before you can continue)?\.?$/i;
 
-export type DescribedAgreementBox = { statement: string; label: string; blockText: string; description: string };
+export type DescribedAgreementBox = { statement: string; label: string; blockText: string; description: string; notice?: string };
 
 export function describedAgreementDecision(box: DescribedAgreementBox, settings: StandingConsentSettings): StandingDecision {
   const none: StandingDecision = { verdict: "none" };
@@ -436,6 +440,46 @@ export function describedAgreementDecision(box: DescribedAgreementBox, settings:
   if (!ICIMS_PROCESSING_DESCRIPTION.test(description)) return none;
   const classified = classifyStandingStatement(description);
   if (classified.fact || classified.marketing || classified.truncated) return none;
+  if (box.notice !== undefined) {
+    const n = classifyStandingStatement(box.notice);
+    if (n.fact || n.marketing || n.truncated) return none;
+  }
   const groups: StandingGroup[] = ["data-processing"];
   return settings.acceptDataConsent ? { verdict: "accept", setting: "accept_data_consent", groups } : { verdict: "needs-setting", groups };
+}
+
+export type IcimsListOption = { value: string; text: string };
+
+const THIS_JOB_ONLY = /\b(?:this|the) (?:job|position|role|opening|vacancy|requisition)(?: opportunity)? only\b|\bonly (?:for |to )?(?:this|the) (?:job|position|role|opening|vacancy)(?: opportunity)?\b/i;
+const FURTHER_CONTACT = /\b(?:further|future|other|additional|new|similar|upcoming) (?:job |career |employment )?(?:positions?|opportunit(?:y|ies)|openings?|roles?|vacancies|jobs)\b|\btalent (?:community|network|pool)\b/i;
+
+/**
+ * Track 133: iCIMS's GDPR consent-type list (#gdpr_consent_type) beside the email step's consent box ("Please indicate your
+ * preference regarding your application."; captured epsilon-publicisgroupe.icims.com 2026-12-02): the one option that applies to
+ * this job only, never one that also agrees to be contacted for further positions (a talent-pool opt-in, never accepted). Null
+ * unless exactly one non-empty option reads as this-job-only (and not as an opt-in or clipped) and every other non-empty option
+ * reads as such an opt-in (FURTHER_CONTACT or MARKETING). The empty-value option is the placeholder.
+ */
+export function icimsConsentTypeChoice(options: ReadonlyArray<IcimsListOption>): IcimsListOption | null {
+  const real = options.filter((option) => option.value.trim() !== "");
+  const optIn = (option: IcimsListOption) => FURTHER_CONTACT.test(normalize(option.text)) || MARKETING.test(normalize(option.text));
+  const only = real.filter((option) => THIS_JOB_ONLY.test(normalize(option.text)) && !optIn(option) && !normalize(option.text).endsWith("…"));
+  if (only.length !== 1) return null;
+  const choice = only[0]!;
+  return real.every((option) => option === choice || optIn(option)) ? choice : null;
+}
+
+const CONSENT_WORD = /\b(?:consent\w*|opt(?:[- ]?in|s? in)|agree\w*|subscri\w*|sign (?:me )?up|withdraw\w*)\b/i;
+
+/**
+ * Track 133: a box's own block over 600 characters (iCIMS's long privacy statements) is never read as its statement, but it still
+ * vetoes the box: any statement of fact (factGroupsOf on the whole text) is "fact", and any sentence that names marketing
+ * (MARKETING) together with a consent word is "marketing" (Keysight's "with your consent, we will use your contact information to
+ * send you promotional emails …", captured 2026-12-02). Null otherwise.
+ */
+export function longNoticeVeto(text: string): "fact" | "marketing" | null {
+  const notice = normalize(text);
+  if (!notice) return null;
+  if (factGroupsOf(notice).length > 0) return "fact";
+  return notice.split(/(?<=[.!?])\s+/).some((sentence) => MARKETING.test(sentence) && CONSENT_WORD.test(sentence)) ? "marketing" : null;
 }

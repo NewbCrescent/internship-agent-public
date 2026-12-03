@@ -511,6 +511,27 @@ describe("blocker board", () => {
     expect(text).toContain("[site safeguard] <company>'s Workday showed a security check instead of the application at <site>");
     expect(text).toContain("one graduation profile per company 2");
   });
+
+  it("files an iCIMS consent box that bundles a marketing opt-in as needs the candidate, and an unknown consent as a fix (Track 133)", async () => {
+    const MARKETING = "Automatic browser run waiting: iCIMS careers-fixture.icims.com: the email step asks you to agree to \"I accept\", which bundles a marketing opt-in the agent never accepts, so applying is your choice. Finish the step at careers-fixture.icims.com yourself.";
+    const UNKNOWN = "Automatic browser run waiting: iCIMS careers-fixture2.icims.com: the email step asks you to agree to \"I accept\", which is not a data-processing consent the agent may accept. Finish the step at careers-fixture2.icims.com yourself.";
+    // The board's labels are clipped at 140 characters on a word boundary, so "choice" is cut.
+    const LABEL = "iCIMS <site>: the email step asks you to agree to <text>, which bundles a marketing opt-in the agent never accepts, so applying is your";
+    seed((database) => {
+      candidate(database);
+      stoppedReadyJob(database, "Fixture Instruments", MARKETING);
+      stoppedReadyJob(database, "Fixture Groupe", UNKNOWN);
+    });
+    const result = await board();
+    const byCompany = (company: string) => result.blockers.filter((blocker) => blocker.companies.includes(company));
+    expect(byCompany("Fixture Instruments").map(({ kind, category, label }) => ({ kind, category, label }))).toEqual([
+      { kind: "stop", category: "needs-candidate", label: LABEL }
+    ]);
+    expect(byCompany("Fixture Groupe").map(({ kind, category }) => ({ kind, category }))).toEqual([{ kind: "stop", category: "needs-fix" }]);
+    expect(stopReasonCategory(normalizeStopReason(MARKETING, "Fixture Instruments").label)).toBe("needs-candidate");
+    const text = (await command(["--no-save"])).text;
+    expect(text).toContain(`[needs the candidate] ${LABEL}`);
+  });
 });
 
 describe("command", () => {

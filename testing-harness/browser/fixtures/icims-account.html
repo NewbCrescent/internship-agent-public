@@ -24,6 +24,7 @@
     Track 119: described draws Lifeway's captured email step (2026-12-01, read-only): an empty #gdpr_legal_text and a box labelled only "I accept" whose sole description is iCIMS's screen-reader sentence ("You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue."); described-policy is the same box with careers-gdms.icims.com's captured description ("...read and accept the Privacy/GDPR Policy..."); blank now has no description at all (the missing-description case). Hosts and names fictional.
     Track 117: notice, processing, and policy draw the email step's #gdpr_container as three iCIMS career sites did (markup captured 2026-12-01, read-only; names and links fictional): linked privacy notices above a box labelled "I accept", a personal-data notice above "I agree", and a privacy policy's title and term above "I accept"; citizen (modelled) is policy with a sentence asserting U.S. citizenship added to the term.
     Track 128, fixture: modelled from Dec-02 screenshots (unresolved until a live requeue confirms; names fictional): trc-acknowledgement draws the legal text in div/span containers (no paragraphs, over 600 characters in the container) with an acknowledgement div as the nearest preceding container; long-notice draws a multi-thousand-character privacy statement whose last paragraph bundles a promo-email sentence.
+    Track 133, fixture: captured 2026-12-02 (read-only GETs of three hosts' /login?in_iframe=1; names, links and long texts fictionalized, structure kept): consent-type draws Publicis's #gdpr_container (a notice in #gdpr_legal_text, iCIMS's data-retention preference list #gdpr_consent_type, and a bare "I accept" described by iCIMS's screen-reader sentence; the email step does not move on until a preference is chosen); trc-captured draws TRC's long privacy notice and its acknowledgement paragraph closed by iCIMS's stray </p>; keysight-captured draws Keysight's long privacy statement with a promotional-email consent sentence in the middle and "After reading, please Accept" closed by the same stray </p>.
     Track 114, fixture: modelled from the 2026-11-30 Lutron capture (an invisible hCaptcha challenge popped over the email step after Next):
     invisible records the email submit, then draws an hCaptcha-shaped challenge frame in this document instead of moving on; when the challenge
     frame posts {fixtureChallenge: "solved"} (the candidate's trusted click), the token box gets a value, the frame is hidden, and the page moves
@@ -48,8 +49,9 @@
       var STATE = "fixture-icims-state";
       function read(key, fallback) { try { return JSON.parse(localStorage.getItem(key) || "") || fallback; } catch (error) { return fallback; } }
       function write(key, value) { localStorage.setItem(key, JSON.stringify(value)); }
-      var state = read(STATE, { gdprChecked: false, alertsChecked: false, emailSubmits: 0, creates: 0, signIns: 0, typedFirst: "", typedLast: "", email: "", captchaSolved: false });
+      var state = read(STATE, { gdprChecked: false, alertsChecked: false, emailSubmits: 0, creates: 0, signIns: 0, typedFirst: "", typedLast: "", email: "", captchaSolved: false, consentType: "" });
       if (state.captchaSolved === undefined) state.captchaSolved = false;
+      if (state.consentType === undefined) state.consentType = "";
       function save() { write(STATE, state); window.fixtureIcims = state; }
       save();
       var accounts = read(ACCOUNTS, {});
@@ -71,13 +73,15 @@
       var SR_TEXT = 'You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.';
       // Track 117: the email step's consent block as three iCIMS career sites drew it (markup captured 2026-12-01, read-only;
       // names, links, and the citizen mode's sentence fictional): notice and title/term inside #gdpr_legal_text, the box after it.
-      function capturedGdpr(captureTitle, notification, title, term, label, description) {
+      // Track 133: `between` is markup drawn after #gdpr_legal_text and before the box (Publicis's preference list).
+      function capturedGdpr(captureTitle, notification, title, term, label, description, between) {
         return '<div id="gdpr_container" style="display: block;">' +
           '<input type="hidden" id="consentCaptureTitle" value="' + captureTitle + '"/>' +
           '<div id="gdpr_legal_text" tabindex="-1">' +
           (notification ? '<div class="gdpr_candidateNotification_wrapper gdpr_wrapper notificationGDPRWrapperNoEuResident gdprWrapperNoEuResident"><p class="gdpr_candidateNotification">' + notification + '</p></div>' : '') +
           '<div class="gdpr_wrapper gdprWrapperNoEuResident"><div class="gdprLegalTerm"><p class="gdprLegalTitle">' + title + '</p><p>' + term + '</p></div></div>' +
           '</div>' +
+          (between || '') +
           '<div class="checkbox gdpr_wrapper no_space"><label for="accept_gdpr"><input type="checkbox" id="accept_gdpr" name="accept_gdpr" value="1" aria-required="true" aria-describedby="icims_accept_gdpr_desc"> ' + label + '</label>' +
           '<span id="icims_accept_gdpr_desc" class="sr-only">' + description + '</span></div></div>';
       }
@@ -101,6 +105,42 @@
         // iCIMS's screen-reader description; described-policy carries careers-gdms.icims.com's other description (captured 2026-12-01).
         if (mode === "described") {
           return capturedGdpr("General Data Protection Regulation (GDPR)", "", "", "", "I accept", SR_TEXT);
+        }
+        // Track 133, fixture: captured 2026-12-02 (read-only GET of the host's /login?in_iframe=1; names, links and long
+        // texts fictionalized, structure kept). consent-type is Publicis's email step: a notice, iCIMS's data-retention
+        // preference list, and a bare "I accept" described by iCIMS's screen-reader sentence.
+        if (mode === "consent-type") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)",
+            '<p style="margin: 0px; text-align: left;"><span>Please review our privacy notice here:</span></p><p style="margin: 0px; text-align: left;"><a href="https://www.example.test/privacy.pdf">Fixture Groupe Global Privacy Notice</a></p>',
+            "",
+            '<p style="margin: 0px;"><span>*Should you wish to be contacted for further positions, your personal data will be kept for a period of 2 years from the end of the recruitment process. You can withdraw your consent any time from the Data Subject Requests page on your candidate dashboard.</span></p><p style="margin: 0px;">&nbsp;</p><p style="margin: 0px;"><span>Please indicate your preference regarding your application.</span></p>',
+            "I accept", SR_TEXT,
+            '<div class="dropdown gdpr_wrapper no_space"><label for="gdpr_consent_type"><select id="gdpr_consent_type" name="gdpr_consent_type" aria-required="true" aria-describedby="icims_accept_gdpr_desc">' +
+            '<option value="">&mdash; Make a Selection &mdash;</option>' +
+            '<option value="37002057001">I’m applying for this job opportunity and agree to be contacted for further positions.*</option>' +
+            '<option value="37002057002">I’m applying for this job opportunity only.</option>' +
+            '</select></label></div>');
+        }
+        // Track 133, fixture: captured 2026-12-02 (TRC's email step; names and the notice fictionalized, structure kept): a long
+        // privacy notice, then the acknowledgement paragraph inside <p><p>…</p></p>, whose stray </p> makes an empty paragraph.
+        if (mode === "trc-captured") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)",
+            '<p style="margin: 0px;"><span>Fixture Companies Prospective Employee Privacy Notice.</span></p><p style="margin: 0px;"><span>Fixture Companies collects personal information from prospective employees for recruiting, hiring, and onboarding purposes. The categories we collect include identifiers such as your name, address, email address, and telephone number; professional and employment-related information such as your work history; and education information. We use this information to evaluate your application, to communicate with you about the hiring process, and to meet our legal obligations. We do not sell your personal information. We share it only with service providers who help us run the hiring process, under written contracts that protect it. We keep your information only as long as needed for these purposes or as required by law. You may ask us to access, correct, or delete your information by writing to our privacy office through the careers site.</span></p>',
+            " Acknowledgement",
+            ' <p style="margin: 0px;"><span><span>I have reviewed and agree with the terms and coniditions of the Privacy Notice above.</span></span></p>',
+            "I accept", SR_TEXT);
+        }
+        // Track 133, fixture: captured 2026-12-02 (Keysight's email step; names and the statement fictionalized, structure kept):
+        // a long privacy statement with a promotional-email consent sentence in the middle, then "After reading, please Accept"
+        // inside <p><p>…</p></p>.
+        if (mode === "keysight-captured") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)",
+            '<p style="margin: 0px;"><span>Fixture Instruments Job Candidate Privacy Statement</span></p><p style="margin: 0px;"><span>This statement explains how Fixture Instruments collects, uses, and shares the personal information of job candidates. We collect the information you give us in your application, such as your name, contact details, resume, and answers to application questions. We use this information to assess your application, to communicate with you about the recruiting process, and to comply with legal obligations.</span></p>' +
+            '<p style="margin: 0px;"><span>In addition, with your consent, we will use your contact information to send you promotional emails about job opportunities or other recruiting initiatives that Fixture Instruments may offer. You may withdraw this consent at any time by navigating to “Manage Email Subscriptions” from your Dashboard.</span></p>' +
+            '<p style="margin: 0px;"><span>We share your information with our affiliates and service providers who help us run the recruiting process, under contracts that protect it. We keep your information for as long as needed for the recruiting process and as required by law. You may ask to access, correct, or delete your information by contacting our privacy office.</span></p>',
+            "",
+            '<p style="margin: 0px;">After reading, please Accept</p>',
+            "I accept", SR_TEXT);
         }
         if (mode === "described-policy") {
           return capturedGdpr("General Data Protection Regulation (GDPR)", "", "", "", "I accept",
@@ -173,10 +213,12 @@
           var email = document.getElementById("email").value.trim().toLowerCase();
           state.gdprChecked = document.getElementById("accept_gdpr").checked;
           state.alertsChecked = document.getElementById("job_alerts").checked;
+          state.consentType = (document.getElementById("gdpr_consent_type") || {}).value || "";
           state.emailSubmits += 1;
           state.email = email;
           save();
           if (!state.gdprChecked) return;
+          if (mode === "consent-type" && !state.consentType) return;
           if ((mode === "invisible" || mode === "invisible-disabled") && state.captchaSolved !== true) {
             if (mode === "invisible-disabled") {
               document.getElementById("enterEmailSubmitButton").disabled = true;

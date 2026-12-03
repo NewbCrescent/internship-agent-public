@@ -1318,6 +1318,11 @@ async function runIcimsAccountStep(
   const evidence = (outcome: "icims-account" | "icims-application", detail: string, bodyText?: string) => saveIcimsEvidenceQuietly({
     database, dataDir: input.dataDir, jobId: input.jobId, page, outcome, detail, secrets: icimsAccountSecrets(input.runtime, host), bodyText
   });
+  // Track 114: iCIMS's screens sit in its content frame, so its text is kept beside the top document's.
+  const pageText = async (): Promise<string | undefined> => {
+    const frameText = (await page.icims.contentText?.().catch(() => "")) ?? "";
+    return frameText ? `${await page.bodyText().catch(() => "")}\n\n${frameText}` : undefined;
+  };
   let result: "signed-in" | "created";
   try {
     result = await ensureIcimsAccount(page, {
@@ -1330,15 +1335,13 @@ async function runIcimsAccountStep(
       handOff: icimsChallengeHandOff(page)
     });
   } catch (error) {
-    if (error instanceof IcimsAccountHeld) await evidence("icims-account", error.message);
+    // Track 133: a hold's capture keeps iCIMS's content-frame text too; Publicis's 2026-12-02 capture kept only the wrapper's empty text.
+    if (error instanceof IcimsAccountHeld) await evidence("icims-account", error.message, await pageText());
     throw error;
   }
   const site = host ?? "the iCIMS site";
   const reached = `iCIMS ${site}: the agent ${result === "created" ? "created your iCIMS account and signed in" : "signed in with the saved account"} and reached iCIMS's application; this capture shows its first page before the walk.`;
-  // Track 114: iCIMS's application sits in its content frame, so its text is kept beside the top document's.
-  const frameText = (await page.icims.contentText?.().catch(() => "")) ?? "";
-  const bodyText = frameText ? `${await page.bodyText().catch(() => "")}\n\n${frameText}` : undefined;
-  await evidence("icims-application", reached, bodyText);
+  await evidence("icims-application", reached, await pageText());
   return result;
 }
 

@@ -29,7 +29,11 @@
  * 2026-12-01 at two iCIMS career sites, names fictional): a bare "I accept" with empty legal text described only by iCIMS's
  * consent-to-processing sentence (in the content frame) is ticked under the data-consent setting and logged with that sentence,
  * held as consent-setting without it, and held as consent-unknown with another description; the framed email step with an
- * hCaptcha after Next holds as a CAPTCHA, not an unrecognized page (the Garmin and IDEMIA path). Jobvite's residence follows the profile country and Accept is clicked,
+ * hCaptcha after Next holds as a CAPTCHA, not an unrecognized page (the Garmin and IDEMIA path). Track 133 (markup captured
+ * 2026-12-02 at three iCIMS career sites, names fictional): Publicis's described box beside a notice and iCIMS's data-retention
+ * preference list is ticked under the data-consent setting with the list answered "this job opportunity only" (held, nothing typed
+ * or chosen, without the setting), TRC's acknowledgement is read past the stray </p>'s empty paragraph, and Keysight's long
+ * statement bundling a promotional-email consent holds as the candidate's choice. Jobvite's residence follows the profile country and Accept is clicked,
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
@@ -72,7 +76,7 @@ const PASSWORD_RULE = /^(?=.*[A-HJ-NP-Z])(?=.*[a-km-z])(?=.*[2-9])(?=.*[!@#$%^&*
 const JOBVITE_POSTING = "https://jobs.jobvite.com/fixturerobotics/job/oFixture2";
 const ATTESTATION_FORM = "https://careers.fixturerobotics.com/jobs/1003/apply";
 
-type FixtureIcims = { gdprChecked: boolean; alertsChecked: boolean; emailSubmits: number; creates: number; signIns: number; typedFirst: string; typedLast: string };
+type FixtureIcims = { gdprChecked: boolean; alertsChecked: boolean; emailSubmits: number; creates: number; signIns: number; typedFirst: string; typedLast: string; consentType?: string };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -355,10 +359,57 @@ async function main(): Promise<void> {
     // paragraph bundles a promo-email sentence stays held as marketing with both settings on, nothing typed.
     const longNoticeHost = "careers-fixture22.icims.com";
     const longNotice = await icims("long notice", longNoticeHost, "long-notice", true, false, true);
-    heldWith("long notice", longNotice, "which is not a data-processing consent the agent may accept");
+    // Track 133: a bundled marketing opt-in holds as the candidate's choice.
+    heldWith("long notice", longNotice, "which bundles a marketing opt-in the agent never accepts");
     check(getIcimsAccount(file, longNoticeHost)?.hold?.kind === "consent-unknown", `long notice: the hold is ${getIcimsAccount(file, longNoticeHost)?.hold?.kind}`);
     check((await inputValue(longNotice.tab, "#email")) === "", "long notice: the email was typed");
     await longNotice.tab.close();
+
+    // Track 133 (markup captured 2026-12-02 at three iCIMS career sites; names fictional). Publicis: a bare "I accept"
+    // described by iCIMS's consent-to-processing sentence beside a notice and iCIMS's data-retention preference list, in the
+    // content frame: ticked under the data-consent setting, the list answered with its this-job-only option, both logged.
+    const SR_TEXT = "You must indicate that you have read the privacy notice and consent to the processing of your personal data before you can continue.";
+    const PUB_NOTICE = "Please review our privacy notice here: Fixture Groupe Global Privacy Notice *Should you wish to be contacted for further positions, your personal data will be kept for a period of 2 years from the end of the recruitment process. You can withdraw your consent any time from the Data Subject Requests page on your candidate dashboard. Please indicate your preference regarding your application.";
+    const consentTypeHost = "careers-fixture23.icims.com";
+    const consentType = await icims("consent type", consentTypeHost, "consent-type", true, true, false);
+    check(consentType.result === "created", `consent type: expected "created", got ${consentType.result ?? consentType.error?.message}`);
+    const consentTypeState = await fixtureState(consentType.tab);
+    check(consentTypeState.gdprChecked && !consentTypeState.alertsChecked, `consent type: gdpr ${consentTypeState.gdprChecked}, alerts ${consentTypeState.alertsChecked}`);
+    check(consentTypeState.consentType === "37002057002", `consent type: the preference is "${consentTypeState.consentType}"`);
+    const consentTypeEvents = events().filter((detail) => detail.includes(`(iCIMS email step at ${consentTypeHost}`));
+    const consentTypeAccepted = `Accepted data consent: '${SR_TEXT}' (iCIMS email step at ${consentTypeHost}; box "I accept", described by iCIMS's screen-reader text under the notice '${PUB_NOTICE}')`;
+    const consentTypeChose = `Chose 'I’m applying for this job opportunity only.' in iCIMS's data-retention preference (iCIMS email step at ${consentTypeHost}); the agent never agrees to be contacted for further positions.`;
+    check(consentTypeEvents.includes(consentTypeAccepted), `consent type: the events are ${JSON.stringify(consentTypeEvents)}`);
+    check(consentTypeEvents.includes(consentTypeChose), `consent type: no preference event in ${JSON.stringify(consentTypeEvents)}`);
+    await consentType.tab.close();
+
+    // The same step without the data-consent setting: held before anything is typed or chosen.
+    const consentTypeOffHost = "careers-fixture24.icims.com";
+    const consentTypeOff = await icims("consent type without data consent", consentTypeOffHost, "consent-type", false, true, true);
+    heldWith("consent type without data consent", consentTypeOff, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, consentTypeOffHost)?.hold?.kind === "consent-setting", `consent type without data consent: the hold is ${getIcimsAccount(file, consentTypeOffHost)?.hold?.kind}`);
+    check((await frameInputValue(consentTypeOff.tab, "#email")) === "", "consent type without data consent: the email was typed");
+    check((await frameInputValue(consentTypeOff.tab, "#gdpr_consent_type")) === "", "consent type without data consent: a preference was chosen");
+    check(((await fixtureState(consentTypeOff.tab)).consentType ?? "") === "", "consent type without data consent: a preference was submitted");
+    await consentTypeOff.tab.close();
+
+    // TRC: the acknowledgement paragraph is read past the empty paragraph iCIMS's stray </p> leaves, under the data-consent setting alone.
+    const trcCapturedHost = "careers-fixture25.icims.com";
+    const trcCaptured = await icims("trc captured", trcCapturedHost, "trc-captured", true, false, false);
+    check(trcCaptured.result === "created", `trc captured: expected "created", got ${trcCaptured.result ?? trcCaptured.error?.message}`);
+    const trcCapturedExpected = `Accepted data consent: 'I have reviewed and agree with the terms and coniditions of the Privacy Notice above. I accept' (iCIMS email step at ${trcCapturedHost})`;
+    check(events().includes(trcCapturedExpected), `trc captured: the events are ${JSON.stringify(events().filter((detail) => detail.includes(trcCapturedHost)))}`);
+    check((await fixtureState(trcCaptured.tab)).gdprChecked, "trc captured: the box was not ticked");
+    await trcCaptured.tab.close();
+
+    // Keysight: a long statement bundling a promotional-email consent holds as the candidate's choice with both settings on, nothing typed.
+    const keysightHost = "careers-fixture26.icims.com";
+    const keysight = await icims("keysight captured", keysightHost, "keysight-captured", true, false, true);
+    heldWith("keysight captured", keysight, "which bundles a marketing opt-in the agent never accepts");
+    check(getIcimsAccount(file, keysightHost)?.hold?.kind === "consent-unknown", `keysight captured: the hold is ${getIcimsAccount(file, keysightHost)?.hold?.kind}`);
+    check((await inputValue(keysight.tab, "#email")) === "", "keysight captured: the email was typed");
+    check(!(await fixtureState(keysight.tab)).gdprChecked, "keysight captured: the box was ticked");
+    await keysight.tab.close();
 
     // Track 119 (Lifeway's email step, markup captured 2026-12-01; names fictional): a bare "I accept" with empty legal text,
     // described only by iCIMS's consent-to-processing sentence, in the content frame.

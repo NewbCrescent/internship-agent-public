@@ -173,8 +173,12 @@ export function normalizeStopReason(detail: string, companyName?: string): { key
 // Track 131: Workday's "Security Check" page shown instead of the application is a site safeguard (never solved or bypassed).
 const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|detection|protection)|verify you are human|are you a robot|cloudflare|security check|safeguard/i;
 
+// Track 133: an iCIMS consent box that bundles a marketing opt-in (never accepted) is the candidate's choice to apply by hand, not a fix.
+const CANDIDATE_STOP = /\bmarketing opt-in the agent never accepts\b/i;
+
 export function stopReasonCategory(label: string): BlockerCategory {
-  return SAFEGUARD.test(label) || RATE_LIMITED.test(label) ? "site-safeguard" : "needs-fix";
+  if (SAFEGUARD.test(label) || RATE_LIMITED.test(label)) return "site-safeguard";
+  return CANDIDATE_STOP.test(label) ? "needs-candidate" : "needs-fix";
 }
 
 /** Track 129: a site that rate-limited the agent's browser (HTTP 429, too many requests) is a site safeguard, never worked around. */

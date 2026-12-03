@@ -1,5 +1,7 @@
 import type { Frame, Locator, Page } from "playwright-core";
 
+import { icimsConsentTypeChoice, type IcimsListOption } from "@internship-agent/domain";
+
 import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
 import { findVisibleChallengeIn, type VisibleChallenge } from "../challenge";
 import { ensureNameShim } from "../handshake-executor";
@@ -17,6 +19,7 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * Track 114: inside a dashboard CAPTCHA session (a session's reads) a solved widget counts as gone, and afterChallenge waits for iCIMS's answer after the candidate's turn without clicking anything.
  * Track 117: each box carries its own label and whether its statement is its whole own block, so the agent can read a bare "I accept" as agreement to the notice in that block.
  * Track 119: at the email step a required box in iCIMS's #gdpr_container also carries its container's visible text and its accessible description (aria-describedby), so the agent can read a bare "I accept" described only by iCIMS's consent-to-processing sentence.
+ * Track 133: such a box may also sit beside iCIMS's notice (#gdpr_legal_text) and its data-retention preference list (#gdpr_consent_type), which the email step answers with its one this-job-only option before submitting; a box's own block over 600 characters is carried as `longBlock` so the agent can veto it; the nearest-text fallback skips empty paragraphs (iCIMS's stray `</p>`).
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
@@ -26,9 +29,11 @@ export type IcimsWaitOptions = { timeoutMs?: number; pollMs?: number };
 /**
  * `accepted` holds the statements of the boxes the step ticked. `message` is
  * the site's own error text (collapsed, at most 300 characters); callers
- * redact it. `detail` is a fixed agent-written phrase.
+ * redact it. `detail` is a fixed agent-written phrase. `declined` holds the
+ * option chosen in iCIMS's data-retention preference list, which declines
+ * being contacted for further positions (Track 133).
  */
-export type IcimsStepResult = { accepted: string[] } & (
+export type IcimsStepResult = { accepted: string[]; declined?: string[] } & (
   | { result: "next"; screen: IcimsAccountScreen }
   | { result: "consent-needed"; statement: string }
   | { result: "error"; kind: WorkdayAccountResult | null; message: string }
@@ -43,9 +48,19 @@ export type IcimsBoxContext = {
   wholeBlock: boolean;
   /** Track 119: set only at the email step, for a required box in iCIMS's #gdpr_container with an accessible description; null otherwise. */
   described?: IcimsDescribedBox | null;
+  /**
+   * Track 133: the box's whole own block when over 600 characters (collapsed, descriptions removed, at most 20,000
+   * characters); read only to veto the box, never as its statement.
+   */
+  longBlock?: string | null;
 };
 /** Track 119: the visible text of a box's #gdpr_container (its descriptions removed) and the box's accessible description. */
-export type IcimsDescribedBox = { blockText: string; description: string };
+export type IcimsDescribedBox = {
+  blockText: string;
+  description: string;
+  /** Track 133: iCIMS's #gdpr_legal_text beside a data-retention preference list. */
+  notice?: string;
+};
 /** Decides one box; this module's steps always pass `box`. */
 export type IcimsAcceptBox = (statement: string, box?: IcimsBoxContext) => boolean;
 
@@ -59,7 +74,16 @@ const OTHER_CAPTCHA = 'iframe[src*="hcaptcha"], iframe[src*="turnstile"]';
 const ERRORS = '[role="alert"], .iCIMS_Error, .iCIMS_ErrorMessage, .error, .errorMessage, .field-error';
 const CHECK_EMAIL = /check your (?:e-?mail|inbox)/i;
 
-type InspectedBox = { ref: string; statement: string; label: string; wholeBlock: boolean; required: boolean; checked: boolean; described: { blockText: string; description: string } | null };
+type InspectedBox = {
+  ref: string;
+  statement: string;
+  label: string;
+  wholeBlock: boolean;
+  longBlock: string | null;
+  required: boolean;
+  checked: boolean;
+  described: { blockText: string; description: string; notice?: string } | null;
+};
 type InspectedField = { ref: string; label: string; tag: string; type: string; required: boolean; value: string };
 type Inspection = {
   email: string | null;
@@ -70,6 +94,8 @@ type Inspection = {
   fields: InspectedField[];
   controls: number;
   text: string;
+  /** Track 133: iCIMS's data-retention preference list in #gdpr_container (#gdpr_consent_type), when shown. */
+  consentType: { ref: string; value: string; options: Array<{ value: string; text: string }> } | null;
 };
 
 /**
@@ -108,9 +134,11 @@ function inspectIcimsIn(mark: string): Inspection {
   const marker = /\s*(?:[*∗✱＊]+|\(required\))\s*$/i;
   const requiredOf = (element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, label: string) =>
     element.required || element.getAttribute("aria-required") === "true" || marker.test(label);
-  const statementOf = (box: HTMLInputElement): { statement: string; wholeBlock: boolean } => {
+  const statementOf = (box: HTMLInputElement): { statement: string; wholeBlock: boolean; longBlock: string | null } => {
     const own = labelOf(box).replace(marker, "");
-    if (own.length >= 40 && !/^(?:i agree|i accept|yes|agree|accept)\.?$/i.test(own)) return { statement: own.slice(0, 600), wholeBlock: false };
+    if (own.length >= 40 && !/^(?:i agree|i accept|yes|agree|accept)\.?$/i.test(own)) return { statement: own.slice(0, 600), wholeBlock: false, longBlock: null };
+    // Track 133: a whole own block over 600 characters is kept only to veto the box, never as its statement.
+    let longBlock: string | null = null;
     // The box's own block: its highest ancestor below the form that holds no other control (iCIMS's
     // #gdpr_container, whose legal text sits beside the box's row). Screen-reader-only descriptions are
     // not the statement the candidate sees, and a block of more than 600 characters is not read as one.
@@ -129,7 +157,8 @@ function inspectIcimsIn(mark: string): Inspection {
         for (const remove of [words, quiet]) if (remove) text = text.split(remove).join(" ");
       }
       text = collapse(text);
-      if (text.length > own.length && text.includes(own) && text.length <= 600) return { statement: text, wholeBlock: true };
+      if (text.length > own.length && text.includes(own) && text.length <= 600) return { statement: text, wholeBlock: true, longBlock: null };
+      if (text.length > 600 && text.includes(own)) longBlock = text.slice(0, 20_000);
     }
     const parts: string[] = [];
     // The text of the box's row's previous siblings (at most 3, stopping at another control).
@@ -153,22 +182,33 @@ function inspectIcimsIn(mark: string): Inspection {
       for (const element of Array.from(scope.querySelectorAll("p, div, span, input, select, textarea"))) {
         if (element === box) break;
         if (element.tagName === "P" || element.tagName === "DIV" || element.tagName === "SPAN") {
-          if (!element.contains(box)) paragraph = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
+          // Track 133: an empty paragraph, such as the one the HTML parser makes from iCIMS's stray `</p>` after
+          // `<p><p>…</p></p>` (TRC and Keysight, captured 2026-12-02), is skipped, not read as the nearest text.
+          if (!element.contains(box)) {
+            const text = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
+            if (text) paragraph = text;
+          }
         } else paragraph = null;
       }
       if (paragraph) parts.push(paragraph);
     }
     parts.push(own);
-    return { statement: collapse(parts.join(" ")).slice(0, 600), wholeBlock: false };
+    return { statement: collapse(parts.join(" ")).slice(0, 600), wholeBlock: false, longBlock };
   };
+  const isConsentType = (element: Element) =>
+    element instanceof HTMLSelectElement && (element.id === "gdpr_consent_type" || element.name === "gdpr_consent_type");
   // Track 119: a required box in iCIMS's #gdpr_container (no other control in it) whose aria-describedby targets all sit
   // inside that container and hold its only screen-reader text: the container's visible text (descriptions removed) and
   // the description. Null otherwise.
-  const describedOf = (box: HTMLInputElement, required: boolean): { blockText: string; description: string } | null => {
+  // Track 133: the container may also hold iCIMS's data-retention preference list (#gdpr_consent_type) and nothing else;
+  // then the box's own block, iCIMS's notice (#gdpr_legal_text), and the list's options must be all the container shows,
+  // and the box carries its own block's text and the notice.
+  const describedOf = (box: HTMLInputElement, required: boolean): { blockText: string; description: string; notice?: string } | null => {
     if (!required) return null;
     const container = box.closest("#gdpr_container");
     if (!container || container === scope || !scope.contains(container)) return null;
-    if (inScope.some((other) => other !== box && container.contains(other))) return null;
+    const others = inScope.filter((other) => other !== box && container.contains(other));
+    if (others.length > 1 || others.some((other) => !isConsentType(other))) return null;
     const ids = (box.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
     if (ids.length === 0) return null;
     const described: Element[] = [];
@@ -182,17 +222,34 @@ function inspectIcimsIn(mark: string): Inspection {
     for (const element of Array.from(container.querySelectorAll(".sr-only, .visually-hidden, .screen-reader-text"))) {
       if (!described.includes(element) && collapse(element.textContent ?? "")) return null;
     }
-    let blockText = collapse((container as HTMLElement).innerText ?? container.textContent ?? "");
-    for (const element of described) {
-      const words = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
-      const quiet = collapse(element.textContent ?? "");
-      for (const remove of [words, quiet]) if (remove) blockText = blockText.split(remove).join(" ");
+    const withoutDescriptions = (raw: string) => {
+      let text = collapse(raw);
+      for (const element of described) {
+        const words = collapse((element as HTMLElement).innerText ?? element.textContent ?? "");
+        const quiet = collapse(element.textContent ?? "");
+        for (const remove of [words, quiet]) if (remove) text = text.split(remove).join(" ");
+      }
+      return collapse(text);
+    };
+    const blockText = withoutDescriptions((container as HTMLElement).innerText ?? container.textContent ?? "");
+    if (others.length === 0) {
+      if (blockText.length > 600) return null;
+      return { blockText, description };
     }
-    blockText = collapse(blockText);
-    if (blockText.length > 600) return null;
-    return { blockText, description };
+    const legal = container.querySelector("#gdpr_legal_text");
+    if (!legal) return null;
+    const notice = collapse((legal as HTMLElement).innerText ?? legal.textContent ?? "");
+    let own: Element = box;
+    while (own.parentElement && own.parentElement !== container && !others.some((other) => own.parentElement!.contains(other))) own = own.parentElement;
+    const ownText = withoutDescriptions((own as HTMLElement).innerText ?? own.textContent ?? "");
+    let rest = blockText;
+    const options = Array.from((others[0] as HTMLSelectElement).options).map((option) => collapse(option.textContent ?? ""));
+    for (const remove of [notice, ...options, ownText]) if (remove) rest = rest.split(remove).join(" ");
+    if (collapse(rest)) return null;
+    if (notice.length > 600) return null;
+    return { blockText: ownText, description, notice };
   };
-  const inspection: Inspection = { email: null, passwords: [], code: false, submits: [], boxes: [], fields: [], controls: 0, text: "" };
+  const inspection: Inspection = { email: null, passwords: [], code: false, submits: [], boxes: [], fields: [], controls: 0, text: "", consentType: null };
   for (const element of inScope) {
     const type = element instanceof HTMLInputElement ? element.type.toLowerCase() : element.tagName.toLowerCase();
     if (element instanceof HTMLInputElement && ["hidden", "submit", "button", "image", "reset"].includes(type)) continue;
@@ -210,6 +267,7 @@ function inspectIcimsIn(mark: string): Inspection {
         statement: read.statement,
         label: label.replace(marker, ""),
         wholeBlock: read.wholeBlock,
+        longBlock: read.longBlock,
         required,
         checked: element.checked,
         described: describedOf(element, required)
@@ -222,6 +280,13 @@ function inspectIcimsIn(mark: string): Inspection {
       inspection.code = true;
     }
     const ref = tag(element, "field");
+    if (inspection.consentType === null && isConsentType(element) && element.closest("#gdpr_container")) {
+      inspection.consentType = {
+        ref,
+        value: element.value,
+        options: Array.from((element as HTMLSelectElement).options).map((option) => ({ value: option.value, text: collapse(option.textContent ?? "") }))
+      };
+    }
     if (isEmail(element) && inspection.email === null) inspection.email = ref;
     inspection.fields.push({ ref, label: label.replace(marker, ""), tag: element.tagName.toLowerCase(), type, required: requiredOf(element, label), value: element.value ?? "" });
   }
@@ -401,7 +466,7 @@ function boxPlan(boxes: InspectedBox[], accept: IcimsAcceptBox, described: boole
   const tick: InspectedBox[] = [];
   for (const box of boxes) {
     if (box.checked) continue;
-    if (accept(box.statement, { label: box.label, wholeBlock: box.wholeBlock, described: described ? box.described : null })) tick.push(box);
+    if (accept(box.statement, { label: box.label, wholeBlock: box.wholeBlock, described: described ? box.described : null, longBlock: box.longBlock })) tick.push(box);
     else if (box.required) return { tick, refused: box };
   }
   return { tick, refused: null };
@@ -463,16 +528,37 @@ export async function submitIcimsEmail(
   if (inspection.submits.length !== 1) return { accepted: [], result: "other", detail: "no single submit control" };
   const { tick, refused } = boxPlan(inspection.boxes, accept, true);
   if (refused) return { accepted: [], result: "consent-needed", statement: refused.statement };
+  // Track 133: iCIMS's data-retention preference list is answered with its one this-job-only option, never an opt-in.
+  let choice: { ref: string; option: IcimsListOption } | null = null;
+  if (inspection.consentType) {
+    const option = icimsConsentTypeChoice(inspection.consentType.options);
+    if (!option) return { accepted: [], result: "other", detail: "the email step asks for a data-retention preference the agent does not recognize" };
+    if (inspection.consentType.value !== option.value) choice = { ref: inspection.consentType.ref, option };
+  }
   await typeInto(byRef(frame, inspection.email), email, "the email field could not be filled");
   const accepted: string[] = [];
   for (const box of tick) {
     await check(frame, box.ref);
     accepted.push(box.statement);
   }
+  if (choice) await chooseOption(frame, choice.ref, choice.option.value);
+  const declined = choice ? [choice.option.text] : undefined;
   if ((await clickSubmit(frame, inspection.submits[0]!, wait, "the email step's submit control could not be clicked")) === "disabled") {
-    return { accepted, result: "submit-disabled" };
+    return declined ? { accepted, declined, result: "submit-disabled" } : { accepted, result: "submit-disabled" };
   }
-  return settle(page, "sign-in", "email", host, accepted, wait, reads);
+  const result = await settle(page, "sign-in", "email", host, accepted, wait, reads);
+  return declined ? { ...result, declined } : result;
+}
+
+/** Track 133: chooses an option of a list by its value and checks the list holds it. */
+async function chooseOption(frame: Frame, ref: string, value: string): Promise<void> {
+  try {
+    const list = byRef(frame, ref);
+    await list.selectOption({ value }, { timeout: 10_000 });
+    if ((await list.inputValue({ timeout: 10_000 })) !== value) throw new Error("mismatch");
+  } catch {
+    throw new IcimsAccountStepError("the data-retention preference could not be chosen");
+  }
 }
 
 /**
