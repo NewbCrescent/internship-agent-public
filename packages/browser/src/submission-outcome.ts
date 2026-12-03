@@ -7,6 +7,7 @@ import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
 import { SubmissionHeld } from "./challenge";
 import { stripRequiredMarker } from "./form-recognition";
 import type { BrowserPage } from "./handshake-executor";
+import type { StopRegion } from "./stop-evidence";
 
 /**
  * What a submit click led to when no confirmation was recognized. Read from
@@ -40,6 +41,9 @@ export type PostSubmitOutcome =
 
 /** A field the page marks invalid: the control's id (else name, else data-ia-control tag), its label, and the site's error text. */
 export type InvalidField = { ref: string | null; label: string; error: string };
+
+/** Redacted field-container DOM captured while a `workday-errors` page is open (Track 137). */
+export type WorkdayFieldRegion = { ref: string; label: string; region: StopRegion | null };
 
 /**
  * What the page showed after an unconfirmed submit click, kept in memory
@@ -78,6 +82,11 @@ export type PostSubmitEvidence = {
    * redacts every text.
    */
   coveringDialogs?: CoveringDialog[] | null;
+  /**
+   * `workday-errors` only (Track 137): redacted field-container DOM read via
+   * `captureStopRegion` while the page is still open.
+   */
+  fieldRegions?: WorkdayFieldRegion[] | null;
 };
 
 const MAX_BODY_TEXT = 20_000;
@@ -382,6 +391,33 @@ export function withoutSecret(evidence: PostSubmitEvidence, secret: string): Pos
         }
       }
       : {}),
+    ...(evidence.fieldRegions
+      ? {
+        fieldRegions: evidence.fieldRegions.map((entry) => ({
+          ref: scrubSecret(entry.ref, secret),
+          label: scrubSecret(entry.label, secret),
+          region: entry.region === null ? null : {
+            ...entry.region,
+            anchor: scrubSecret(entry.region.anchor, secret),
+            html: scrubSecret(entry.region.html, secret),
+            frames: entry.region.frames.map((frame) => ({
+              ...frame,
+              src: scrubSecret(frame.src, secret),
+              title: scrubSecret(frame.title, secret),
+              name: scrubSecret(frame.name, secret)
+            })),
+            applyControls: entry.region.applyControls.map((control) => ({
+              ...control,
+              tag: scrubSecret(control.tag, secret),
+              text: scrubSecret(control.text, secret),
+              href: control.href === null ? null : scrubSecret(control.href, secret),
+              role: control.role === null ? null : scrubSecret(control.role, secret),
+              ariaLabel: scrubSecret(control.ariaLabel, secret)
+            }))
+          }
+        }))
+      }
+      : {}),
     securityCodeEntered: true
   };
 }
@@ -445,6 +481,7 @@ export async function capturePostSubmitEvidence(
     detail?: string | null;
     ashbyNetwork?: AshbySubmitNetwork | null;
     ashbyDiagnostics?: AshbySubmitDiagnostics | null;
+    fieldRegions?: WorkdayFieldRegion[] | null;
   } = {}
 ): Promise<PostSubmitEvidence> {
   let url = "";
@@ -505,7 +542,8 @@ export async function capturePostSubmitEvidence(
     challenge: known.challenge ?? null,
     detail: known.detail ?? null,
     ...(ashbyNetwork ? { ashbyNetwork } : {}),
-    ...(ashbyDiagnostics ? { ashbyDiagnostics } : {})
+    ...(ashbyDiagnostics ? { ashbyDiagnostics } : {}),
+    ...(known.fieldRegions?.length ? { fieldRegions: known.fieldRegions } : {})
   };
 }
 

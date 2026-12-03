@@ -15,7 +15,8 @@ import {
 
 import { recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "../form-recognition";
 import { applyDecisions, createPlaywrightPage, ensureNameShim, FieldUnfillable, unfilledPause, type BrowserPage, type UnfilledField } from "../handshake-executor";
-import { capturePostSubmitEvidence, type InvalidField, type PostSubmitEvidence } from "../submission-outcome";
+import { captureStopRegion } from "../stop-evidence";
+import { capturePostSubmitEvidence, type InvalidField, type PostSubmitEvidence, type WorkdayFieldRegion } from "../submission-outcome";
 import { classifyFieldRole, classifyUploadRole, hasTranscriptField, isSensitiveRole } from "./field-roles";
 import { isHearAboutQuestion, pickHearAboutOption } from "./hear-about";
 import {
@@ -487,6 +488,8 @@ export function workdayErrorPauses(stepName: string, form: RecognizedForm, error
   return pauses;
 }
 
+const MAX_WORKDAY_FIELD_REGIONS = 10;
+
 /**
  * What the page shows at a Workday stop (the account step, a step Workday
  * would not save, or the application did not open), for the run's local
@@ -509,7 +512,31 @@ export async function captureWorkdayEvidence(
   const named = (error: WorkdayPageError) => Boolean(error.fieldId || error.label);
   const invalidFields: InvalidField[] = errors.filter(named).map((error) => ({ ref: error.fieldId, label: error.label ?? "", error: error.text }));
   const alertText = errors.filter((error) => !named(error)).map((error) => error.text).join(" | ").slice(0, 1_000);
-  return capturePostSubmitEvidence(page, outcome, { invalidFields, alertText, detail: known.detail });
+  let fieldRegions: WorkdayFieldRegion[] | undefined;
+  if (outcome === "workday-errors" && page.stopRegion) {
+    const seen = new Set<string>();
+    const targets: Array<{ ref: string; label: string }> = [];
+    for (const error of errors) {
+      const ref = error.fieldId?.trim() ?? "";
+      if (!ref || seen.has(ref)) continue;
+      seen.add(ref);
+      targets.push({ ref, label: error.label ?? "" });
+      if (targets.length >= MAX_WORKDAY_FIELD_REGIONS) break;
+    }
+    if (targets.length > 0) {
+      fieldRegions = [];
+      for (const target of targets) {
+        const region = await captureStopRegion(page, { kind: "field", fieldId: target.ref, label: target.label });
+        fieldRegions.push({ ref: target.ref, label: target.label, region });
+      }
+    }
+  }
+  return capturePostSubmitEvidence(page, outcome, {
+    invalidFields,
+    alertText,
+    detail: known.detail,
+    ...(fieldRegions?.length ? { fieldRegions } : {})
+  });
 }
 
 export const WORKDAY_RESUME_LABEL = "Resume/CV";

@@ -23,12 +23,14 @@ import {
   type PostSubmitEvidence,
   type StopRegion,
   type StopRegionRequest,
+  type WorkdayPage,
   type WorkdayWalkResult
 } from "@internship-agent/browser";
 import {
   describeAshbyDiagnostics,
   describeAshbyNetwork,
   describeCoveringDialogs,
+  describeWorkdayFieldRegions,
   failureStop,
   fillStops,
   logRunTraceQuietly,
@@ -47,6 +49,7 @@ import {
   type StopRequest
 } from "@internship-agent/agent";
 import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { captureWorkdayEvidence } from "../../packages/browser/src/ats/workday";
 import { answerRunPause, continueBrowserRun } from "../../packages/agent/src/browser-orchestrator";
 import { buildAgentPrompt, deliverManagerAudit, readPipelineAudit } from "../../packages/agent/scripts/pipeline-audit";
 
@@ -1018,6 +1021,235 @@ describe("a dialog that covers the form (Track 39)", () => {
     expect(describeCoveringDialogs(null)).toEqual([]);
     expect(describeCoveringDialogs([])).toEqual(["Covering dialogs: none was still shown when the capture was read"]);
     database.close();
+  });
+});
+
+describe("Workday field regions in the evidence (Track 137)", () => {
+  const EMAIL = "jordan@example.test";
+  const QUERY_URL = "https://files.example.test/resume.pdf?signature=abc";
+  const BASE_URL = "https://files.example.test/resume.pdf";
+  const DIGITS = "5550100199";
+  const SECRET = "Fixture-Pass-9876!";
+  const LONG_TRUE = `<div>${"y".repeat(13_000)}</div>`;
+  const LONG_FALSE = `<div>${"z".repeat(13_000)}</div>`;
+
+  function fieldRegionsInput(): NonNullable<PostSubmitEvidence["fieldRegions"]> {
+    return [
+      {
+        ref: "formField-dateSignedOn",
+        label: "Date",
+        region: {
+          anchor: "data-automation-id",
+          html: `<div data-automation-id="formField-dateSignedOn"><label>Date</label><span>${EMAIL}</span><a href="${QUERY_URL}">resume</a><span>${DIGITS}</span><span>${SECRET}</span></div>`,
+          truncated: false,
+          frames: [{
+            src: "https://careers.example.test/frame?token=abc",
+            title: `Application for ${EMAIL} ${DIGITS}`,
+            name: "apply",
+            width: 800,
+            height: 600,
+            visible: true
+          }],
+          applyControls: [{
+            tag: "a",
+            text: `Apply ${DIGITS}`,
+            href: "https://careers.example.test/start?token=abc",
+            role: null,
+            ariaLabel: `Apply as ${EMAIL}`,
+            disabled: false,
+            visible: true
+          }]
+        }
+      },
+      { ref: "formField-fixture-1", label: "Fixture 1", region: null },
+      { ref: "formField-fixture-2", label: "Fixture 2", region: { anchor: "data-automation-id", html: LONG_TRUE, truncated: true, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-3", label: "Fixture 3", region: { anchor: "data-automation-id", html: LONG_FALSE, truncated: false, frames: [], applyControls: [] } },
+      {
+        ref: "formField-fixture-4",
+        label: `Fixture label ${DIGITS}`,
+        region: { anchor: "data-automation-id", html: "<div>ok 4</div>", truncated: false, frames: [], applyControls: [] }
+      },
+      { ref: "formField-fixture-5", label: "Fixture 5", region: { anchor: "data-automation-id", html: "<div>ok 5</div>", truncated: false, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-6", label: "Fixture 6", region: { anchor: "data-automation-id", html: "<div>ok 6</div>", truncated: false, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-7", label: "Fixture 7", region: { anchor: "data-automation-id", html: "<div>ok 7</div>", truncated: false, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-8", label: "Fixture 8", region: { anchor: "data-automation-id", html: "<div>ok 8</div>", truncated: false, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-9", label: "Fixture 9", region: { anchor: "data-automation-id", html: "<div>ok 9</div>", truncated: false, frames: [], applyControls: [] } },
+      { ref: "formField-fixture-10", label: "Fixture 10", region: { anchor: "data-automation-id", html: "<div>dropped by the cap</div>", truncated: false, frames: [], applyControls: [] } }
+    ];
+  }
+
+  function workdayErrorsInput() {
+    return evidence({
+      outcome: "workday-errors",
+      invalidFields: [{ ref: "formField-dateSignedOn", label: "Date", error: "The field Date is required." }],
+      bodyText: [
+        "Apply for Software Engineering Intern",
+        `Email ${EMAIL}`,
+        `Phone ${DIGITS}`,
+        `Resume link ${QUERY_URL}`,
+        `Secret ${SECRET}`
+      ].join("\n"),
+      alertText: `Contact ${EMAIL} ${DIGITS}`,
+      detail: `Workday could not save My Information for ${EMAIL} ${DIGITS} ${QUERY_URL}`,
+      fieldRegions: fieldRegionsInput()
+    });
+  }
+
+  it("stores the regions redacted and capped, and reads older files as null", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-evidence-data-");
+    const run = syntheticRun(database);
+    const saved = await savePostSubmitEvidence({
+      database, dataDir, run, page: stubPage(), evidence: workdayErrorsInput(), secrets: [SECRET]
+    });
+    const raw = readFileSync(join(dataDir, saved.relativeDir, "evidence.json"), "utf8");
+    const stored = submitEvidenceFileSchema.parse(JSON.parse(raw));
+    expect(stored.fieldRegions).toHaveLength(10);
+    expect(stored.fieldRegions!.map((entry) => entry.ref)).toEqual([
+      "formField-dateSignedOn",
+      "formField-fixture-1",
+      "formField-fixture-2",
+      "formField-fixture-3",
+      "formField-fixture-4",
+      "formField-fixture-5",
+      "formField-fixture-6",
+      "formField-fixture-7",
+      "formField-fixture-8",
+      "formField-fixture-9"
+    ]);
+    expect(stored.fieldRegions![0]).toMatchObject({ ref: "formField-dateSignedOn", label: "Date" });
+    const first = stored.fieldRegions![0]!.region!;
+    expect(first.html).toContain("[email]");
+    expect(first.html).toContain(BASE_URL);
+    expect(first.html).toContain(DIGITS);
+    expect(first.html).toContain("[redacted]");
+    expect(first.html).not.toContain(EMAIL);
+    expect(first.html).not.toContain("signature=");
+    expect(first.html).not.toContain(SECRET);
+    expect(first.frames[0]!.src).toBe("https://careers.example.test/frame");
+    expect(first.frames[0]!.title).toBe("Application for [email] [number]");
+    expect(first.applyControls[0]).toMatchObject({ text: "Apply [number]", href: "https://careers.example.test/start", ariaLabel: "Apply as [email]" });
+    expect(stored.fieldRegions!.find((entry) => entry.ref === "formField-fixture-4")!.label).toBe("Fixture label [number]");
+    expect(stored.fieldRegions!.find((entry) => entry.ref === "formField-fixture-1")!.region).toBeNull();
+    for (const entry of stored.fieldRegions!) {
+      if (entry.region !== null) expect(entry.region.html.length).toBeLessThanOrEqual(12_000);
+    }
+    const cappedTrue = stored.fieldRegions!.find((entry) => entry.ref === "formField-fixture-2")!.region!;
+    expect(cappedTrue.truncated).toBe(true);
+    expect(cappedTrue.html.length).toBeLessThanOrEqual(12_000);
+    const cappedFalse = stored.fieldRegions!.find((entry) => entry.ref === "formField-fixture-3")!.region!;
+    expect(cappedFalse.truncated).toBe(false);
+    expect(cappedFalse.html.length).toBeLessThanOrEqual(12_000);
+    expect(raw).not.toContain(EMAIL);
+    expect(raw).not.toContain("signature=");
+    expect(raw).not.toContain(SECRET);
+    expect(raw).toContain(DIGITS);
+    expect(stored.text).not.toContain(EMAIL);
+    expect(stored.text).not.toContain(DIGITS);
+    expect(stored.text).not.toContain("signature=");
+    expect(stored.text).not.toContain(SECRET);
+    expect(stored.text).toContain("[redacted]");
+    expect(stored.alertText).not.toContain(EMAIL);
+    expect(stored.alertText).not.toContain(DIGITS);
+    expect(JSON.stringify(stored.invalidFields)).not.toContain(EMAIL);
+    expect(stored.detail ?? "").not.toContain(EMAIL);
+    expect(stored.detail ?? "").not.toContain(DIGITS);
+    expect(stored.detail ?? "").not.toContain("signature=");
+    const old = submitEvidenceFileSchema.parse({
+      version: 1, runId: run.id, jobId: run.jobId, capturedAt: "2026-11-19T10:00:00.000Z", outcome: "unknown", url: "", invalidFields: [],
+      alertText: "", challenge: null, text: "", screenshot: null
+    });
+    expect(old.fieldRegions).toBeNull();
+    const plain = await savePostSubmitEvidence({
+      database, dataDir, run, page: stubPage(),
+      evidence: evidence({ outcome: "field-errors", fieldRegions: fieldRegionsInput() }),
+      now: new Date("2026-11-25T11:00:00.000Z")
+    });
+    expect(JSON.parse(readFileSync(join(dataDir, plain.relativeDir, "evidence.json"), "utf8")).fieldRegions).toBeNull();
+    database.close();
+  });
+
+  it("prints the regions with pnpm run:evidence, nothing personal", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-evidence-data-");
+    const run = syntheticRun(database);
+    const small: NonNullable<PostSubmitEvidence["fieldRegions"]> = [
+      {
+        ref: "formField-dateSignedOn",
+        label: "Date",
+        region: {
+          anchor: "data-automation-id",
+          html: `<div data-automation-id="formField-dateSignedOn">Date ${EMAIL} <a href="${QUERY_URL}">resume</a></div>`,
+          truncated: false,
+          frames: [],
+          applyControls: []
+        }
+      },
+      { ref: "formField-fixture-1", label: "Fixture 1", region: null }
+    ];
+    const saved = await savePostSubmitEvidence({
+      database, dataDir, run, page: stubPage("throw"), now: new Date("2026-11-25T10:00:00.000Z"),
+      evidence: evidence({ outcome: "workday-errors", invalidFields: [{ ref: "formField-dateSignedOn", label: "Date", error: "The field Date is required." }], fieldRegions: small })
+    });
+    const stored = submitEvidenceFileSchema.parse(JSON.parse(readFileSync(join(dataDir, saved.relativeDir, "evidence.json"), "utf8")));
+    const lines: string[] = [];
+    expect(await runEvidenceCommand(["--run", run.id], { open: () => database, close: () => {}, dataDir: () => dataDir, log: (line) => { lines.push(line); } })).toBe(0);
+    expect(lines).toContain("Field regions: 2");
+    const header = lines.find((line) => line.startsWith("  - formField-dateSignedOn ("));
+    expect(header).toBeDefined();
+    expect(header!.endsWith("):")).toBe(true);
+    expect(lines).toContain(`    ${stored.fieldRegions![0]!.region!.html}`);
+    expect(lines).toContain("  - formField-fixture-1 (Fixture 1): not read");
+    expect(lines.join("\n")).not.toContain(EMAIL);
+    expect(lines.join("\n")).not.toContain("signature=");
+    expect(lines.join("\n")).not.toContain("12345678");
+    expect(describeWorkdayFieldRegions(null)).toEqual([]);
+    expect(describeWorkdayFieldRegions([])).toEqual([]);
+    database.close();
+  });
+
+  it("reads one container per invalid field while the Workday page is open", async () => {
+    const calls: StopRegionRequest[] = [];
+    const pageWithRegion = {
+      ...stubPage(),
+      stopRegion: async (request: StopRegionRequest) => {
+        calls.push(request);
+        if (request.kind === "field" && request.fieldId === "formField-dateSignedOn") {
+          return { anchor: "data-automation-id", html: "<div>ok</div>", truncated: false, frames: [], applyControls: [] };
+        }
+        return null;
+      }
+    } as unknown as WorkdayPage;
+    const errors = [
+      { fieldId: "formField-dateSignedOn", label: "Date", text: "required", source: "field" as const },
+      { fieldId: "formField-dateSignedOn", label: "Date", text: "required again", source: "field" as const },
+      { fieldId: "", label: "", text: "banner text", source: "banner" as const }
+    ];
+    const result = await captureWorkdayEvidence(pageWithRegion, "workday-errors", { detail: "fixture detail", errors });
+    expect(result.fieldRegions).toHaveLength(1);
+    expect(result.fieldRegions![0]).toMatchObject({ ref: "formField-dateSignedOn", label: "Date" });
+    expect(result.fieldRegions![0]!.region).toMatchObject({ anchor: "data-automation-id", html: "<div>ok</div>" });
+    expect(calls).toHaveLength(1);
+    const plain = stubPage() as unknown as WorkdayPage;
+    const skipped = await captureWorkdayEvidence(plain, "workday-errors", { detail: "fixture detail", errors });
+    expect("fieldRegions" in skipped).toBe(false);
+    const many = Array.from({ length: 12 }, (_, index) => ({
+      fieldId: `formField-fixture-${index}`,
+      label: `Fixture ${index}`,
+      text: `error ${index}`,
+      source: "field" as const
+    }));
+    const counted: StopRegionRequest[] = [];
+    const counting = {
+      ...stubPage(),
+      stopRegion: async (request: StopRegionRequest) => {
+        counted.push(request);
+        return { anchor: "data-automation-id", html: "<div>ok</div>", truncated: false, frames: [], applyControls: [] };
+      }
+    } as unknown as WorkdayPage;
+    const capped = await captureWorkdayEvidence(counting, "workday-errors", { detail: "fixture detail", errors: many });
+    expect(capped.fieldRegions).toHaveLength(10);
+    expect(counted).toHaveLength(10);
   });
 });
 

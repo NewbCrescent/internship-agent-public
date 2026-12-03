@@ -30,6 +30,7 @@ import {
   type PostSubmitEvidence,
   type RunTraceResult,
   type StopKind,
+  type StopRegion,
   type StopRegionRequest,
   type UnfilledField,
   type WorkdayPage,
@@ -174,6 +175,28 @@ export const coveringDialogFileSchema = z.object({
   buttons: z.array(z.object({ text: z.string().max(120), ariaLabel: z.string().max(120), title: z.string().max(120), disabled: z.boolean() })).max(20)
 });
 
+export const stopFrameSchema = z.object({
+  src: z.string().max(500), title: z.string().max(200), name: z.string().max(100),
+  width: z.number().int().min(0).max(100_000), height: z.number().int().min(0).max(100_000), visible: z.boolean()
+});
+export const stopControlSchema = z.object({
+  tag: z.string().max(20), text: z.string().max(120), href: z.string().max(500).nullable(), role: z.string().max(40).nullable(),
+  ariaLabel: z.string().max(120), disabled: z.boolean(), visible: z.boolean()
+});
+export const stopRegionSchema = z.object({
+  anchor: z.string().max(40),
+  html: z.string().max(12_000),
+  truncated: z.boolean(),
+  frames: z.array(stopFrameSchema).max(20),
+  applyControls: z.array(stopControlSchema).max(20)
+});
+
+export const workdayFieldRegionFileSchema = z.object({
+  ref: z.string().max(200),
+  label: z.string().max(300),
+  region: stopRegionSchema.nullable()
+});
+
 export const submitEvidenceFileSchema = z.object({
   version: z.literal(1),
   /** Null for a Workday account-step stop: no run was saved yet. */
@@ -198,12 +221,16 @@ export const submitEvidenceFileSchema = z.object({
   /** Ashby only: read-only diagnostics of the submit click (Track 27); null on other sites and older files. */
   ashbyDiagnostics: ashbyDiagnosticsFileSchema.nullable().default(null),
   /** `covering-dialog` only: the dialogs over the form (Track 39); null on other outcomes and older files. */
-  coveringDialogs: z.array(coveringDialogFileSchema).max(5).nullable().default(null)
+  coveringDialogs: z.array(coveringDialogFileSchema).max(5).nullable().default(null),
+  /** `workday-errors` only (Track 137): redacted field-container DOM; null on other outcomes and older files. */
+  fieldRegions: z.array(workdayFieldRegionFileSchema).max(10).nullable().default(null)
 });
 
 export type StoredSubmitEvidence = z.infer<typeof submitEvidenceFileSchema>;
 type StoredAshbyNetwork = z.infer<typeof ashbyNetworkFileSchema>;
 type StoredAshbyDiagnostics = z.infer<typeof ashbyDiagnosticsFileSchema>;
+type StoredStopRegion = z.infer<typeof stopRegionSchema>;
+type StoredWorkdayFieldRegion = z.infer<typeof workdayFieldRegionFileSchema>;
 
 const httpStatus = (status: number | null): number | null =>
   status !== null && Number.isInteger(status) && status >= 0 && status <= 999 ? status : null;
@@ -304,6 +331,68 @@ function storedCoveringDialogs(dialogs: NonNullable<PostSubmitEvidence["covering
       text: text(button.text, 120), ariaLabel: text(button.ariaLabel, 120), title: text(button.title, 120), disabled: button.disabled === true
     }))
   }));
+}
+
+/** Region markup as stored: emails and URL queries redacted again (digit runs were redacted in the page, outside reference attributes). */
+function redactRegionHtml(html: string): string {
+  return html
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
+    .replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/g, "$1");
+}
+
+function sanitizeStopRegion(region: StopRegion | null, scrub: (text: string) => string): StoredStopRegion | null {
+  if (region === null) return null;
+  const text = (value: string, max: number) => clip(redactNoticeText(scrub(value)), max);
+  return {
+    anchor: clip(scrub(String(region.anchor)), 40),
+    html: clip(redactRegionHtml(scrub(String(region.html))), 12_000),
+    truncated: region.truncated === true,
+    frames: region.frames.slice(0, 20).map((frame) => ({
+      src: text(frame.src, 500), title: text(frame.title, 200), name: text(frame.name, 100),
+      width: count(frame.width, 0, 100_000), height: count(frame.height, 0, 100_000), visible: frame.visible === true
+    })),
+    applyControls: region.applyControls.slice(0, 20).map((control) => ({
+      tag: /^[a-z][a-z0-9-]{0,19}$/.test(control.tag) ? control.tag : "element",
+      text: text(control.text, 120),
+      href: control.href === null ? null : text(control.href, 500),
+      role: control.role === null ? null : text(control.role, 40),
+      ariaLabel: text(control.ariaLabel, 120),
+      disabled: control.disabled === true,
+      visible: control.visible === true
+    }))
+  };
+}
+
+function storedFieldRegions(
+  regions: NonNullable<PostSubmitEvidence["fieldRegions"]>,
+  scrub: (text: string) => string
+): StoredWorkdayFieldRegion[] {
+  return regions.slice(0, 10).map((entry) => ({
+    ref: clip(scrub(entry.ref), 200),
+    label: clip(redactNoticeText(scrub(entry.label)), 300),
+    region: sanitizeStopRegion(entry.region, scrub)
+  }));
+}
+
+/** The lines `pnpm run:evidence` prints for Workday invalid-field container regions; [] when none are stored. */
+export function describeWorkdayFieldRegions(regions: StoredSubmitEvidence["fieldRegions"]): string[] {
+  if (regions === null || regions.length === 0) return [];
+  const lines = [`Field regions: ${regions.length}`];
+  for (const entry of regions) {
+    if (entry.region === null) {
+      lines.push(`  - ${entry.ref}${entry.label ? ` (${entry.label})` : ""}: not read`);
+    } else {
+      const summary = [
+        entry.label,
+        entry.region.anchor,
+        `${entry.region.html.length} characters`,
+        entry.region.truncated ? "cut at the cap" : ""
+      ].filter(Boolean).join(", ");
+      lines.push(`  - ${entry.ref} (${summary}):`);
+      lines.push(`    ${entry.region.html || "(empty)"}`);
+    }
+  }
+  return lines;
 }
 
 /** The lines `pnpm run:evidence` prints for the dialogs over the form; [] when the capture has none stored. */
@@ -475,7 +564,10 @@ export async function savePostSubmitEvidence(input: SaveSubmitEvidenceInput): Pr
     detail: typeof evidence.detail === "string" ? clip(redactNoticeText(scrub(evidence.detail)), 500) : null,
     ashbyNetwork: evidence.ashbyNetwork ? storedAshbyNetwork(evidence.ashbyNetwork, scrub) : null,
     ashbyDiagnostics: evidence.ashbyDiagnostics ? storedAshbyDiagnostics(evidence.ashbyDiagnostics, scrub) : null,
-    coveringDialogs: evidence.coveringDialogs ? storedCoveringDialogs(evidence.coveringDialogs, scrub) : null
+    coveringDialogs: evidence.coveringDialogs ? storedCoveringDialogs(evidence.coveringDialogs, scrub) : null,
+    fieldRegions: evidence.outcome === "workday-errors" && evidence.fieldRegions && evidence.fieldRegions.length > 0
+      ? storedFieldRegions(evidence.fieldRegions, scrub)
+      : null
   } satisfies StoredSubmitEvidence);
   writePrivateAtomic(join(dir, "evidence.json"), JSON.stringify(stored, null, 2) + "\n");
 
@@ -624,15 +716,6 @@ const WORKDAY_UNFILLED = /^The agent could not fill "[\s\S]*?": ([\s\S]*?)\. Ans
 const PLAYWRIGHT_ERROR = /^(?:locator|page|frame|elementHandle|keyboard|mouse|browserContext|browser|jsHandle)\.[A-Za-z]+: /;
 const NO_FORM_ERROR = /^No application form was (?:found|reached) at /;
 
-const stopFrameSchema = z.object({
-  src: z.string().max(500), title: z.string().max(200), name: z.string().max(100),
-  width: z.number().int().min(0).max(100_000), height: z.number().int().min(0).max(100_000), visible: z.boolean()
-});
-const stopControlSchema = z.object({
-  tag: z.string().max(20), text: z.string().max(120), href: z.string().max(500).nullable(), role: z.string().max(40).nullable(),
-  ariaLabel: z.string().max(120), disabled: z.boolean(), visible: z.boolean()
-});
-
 /** One stop capture, as stored: every text redacted and clipped, every list cut to its bound. */
 export const stopEvidenceFileSchema = z.object({
   version: z.literal(1),
@@ -648,13 +731,7 @@ export const stopEvidenceFileSchema = z.object({
   alertText: z.string().max(1_000),
   text: z.string().max(MAX_TEXT),
   screenshot: z.string().nullable(),
-  region: z.object({
-    anchor: z.string().max(40),
-    html: z.string().max(12_000),
-    truncated: z.boolean(),
-    frames: z.array(stopFrameSchema).max(20),
-    applyControls: z.array(stopControlSchema).max(20)
-  }).nullable()
+  region: stopRegionSchema.nullable()
 });
 
 export type StoredStopEvidence = z.infer<typeof stopEvidenceFileSchema>;
@@ -759,13 +836,6 @@ export function failureStop(error: unknown): StopRequest | null {
 /** A quoted value ("no suggestion matched "…"", a file name) is never kept: the agent may have typed it. */
 const withoutQuotedValues = (text: string): string => text.replace(/"[^"]*"/g, '"[value]"');
 
-/** Region markup as stored: emails and URL queries redacted again (digit runs were redacted in the page, outside reference attributes). */
-function redactRegionHtml(html: string): string {
-  return html
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
-    .replace(/(https?:\/\/[^\s?#"'<>]+)[?#][^\s"'<>]*/g, "$1");
-}
-
 export type SaveStopEvidenceInput = {
   database: DatabaseSync;
   dataDir: string;
@@ -798,7 +868,6 @@ async function saveOneStop(input: SaveStopEvidenceInput, stop: StopRequest, scru
     rmSync(screenshotPath, { force: true });
   }
   const text = (value: string, max: number) => clip(redactNoticeText(scrub(value)), max);
-  const region = capture.region;
   const stored = stopEvidenceFileSchema.parse({
     version: 1,
     runId: run.id,
@@ -812,24 +881,7 @@ async function saveOneStop(input: SaveStopEvidenceInput, stop: StopRequest, scru
     alertText: text(capture.alertText, 1_000),
     text: redactEvidenceText(scrub(capture.bodyText)),
     screenshot: screenshotSaved ? "screenshot.png" : null,
-    region: region === null ? null : {
-      anchor: clip(String(region.anchor), 40),
-      html: clip(redactRegionHtml(scrub(String(region.html))), 12_000),
-      truncated: region.truncated === true,
-      frames: region.frames.slice(0, 20).map((frame) => ({
-        src: text(frame.src, 500), title: text(frame.title, 200), name: text(frame.name, 100),
-        width: count(frame.width, 0, 100_000), height: count(frame.height, 0, 100_000), visible: frame.visible === true
-      })),
-      applyControls: region.applyControls.slice(0, 20).map((control) => ({
-        tag: /^[a-z][a-z0-9-]{0,19}$/.test(control.tag) ? control.tag : "element",
-        text: text(control.text, 120),
-        href: control.href === null ? null : text(control.href, 500),
-        role: control.role === null ? null : text(control.role, 40),
-        ariaLabel: text(control.ariaLabel, 120),
-        disabled: control.disabled === true,
-        visible: control.visible === true
-      }))
-    }
+    region: sanitizeStopRegion(capture.region, scrub)
   } satisfies StoredStopEvidence);
   writePrivateAtomic(join(dir, "evidence.json"), JSON.stringify(stored, null, 2) + "\n");
   const status = getJobPosting(database, run.jobId)?.status ?? "APPLYING";
@@ -1229,6 +1281,7 @@ export async function runEvidenceCommand(argv: string[], deps: Partial<RunEviden
       if (entry.ashbyNetwork !== null) for (const line of describeAshbyNetwork(entry.ashbyNetwork)) io.log(line);
       if (entry.ashbyDiagnostics !== null) for (const line of describeAshbyDiagnostics(entry.ashbyDiagnostics)) io.log(line);
       if (entry.coveringDialogs !== null) for (const line of describeCoveringDialogs(entry.coveringDialogs)) io.log(line);
+      if (entry.fieldRegions !== null) for (const line of describeWorkdayFieldRegions(entry.fieldRegions)) io.log(line);
       io.log(entry.screenshot ? `Screenshot: ${join(entry.dir, entry.screenshot)}` : "Screenshot: not saved");
       io.log("Visible text (redacted):");
       io.log(entry.text);

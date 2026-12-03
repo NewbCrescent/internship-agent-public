@@ -19,6 +19,7 @@ Fix (Track 135):
 - A Workday error pause on the signature date (`formField-dateSignedOn`) is no longer read as the candidate's question (`isWorkdayRequiredFieldPause`, packages/domain `src/question-answer-memory.ts`): the walk dates that box itself under `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1`, so Workday refusing it is a fault filed under "needs a fix".
 Regressions: scenario (i) of `pnpm test:browser:workday-later-pages`, the Track 135 case in `testing-harness/domain/question-answer-memory.test.ts`, and the Track 135 case in `testing-harness/agent/pipeline-scoreboard.integration.test.ts`.
 Track 136: under the attestation setting the stop re-check settles this pause once per run, so the pass continues the run and the retype is exercised live (bugs/open/a-workday-error-pause-on-the-signature-date-left-an-answered-run-with-no-way-to-continue.md).
+Track 137: `workday-errors` captures now store redacted field-container DOM (`fieldRegions`) on both fill and submit walks so the next eligible Workday visit (for example Littelfuse <run id> or another CC-305 revisit) records the Date container's redacted DOM while the page is open; Samsung <run id> remains held.
 
 fixture: modelled (from run <run id>'s 2026-12-03 workday-errors capture and trace; no DOM was captured; the lost model value and the widget's no-change rule are assumptions)
 

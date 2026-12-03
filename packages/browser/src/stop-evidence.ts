@@ -320,6 +320,14 @@ async function withTimeout<T>(read: () => Promise<T>, ms: number, fallback: T): 
 }
 
 /**
+ * Reads one stop region from the open page via `page.stopRegion`: never throws,
+ * never clicks or types, and is bounded by 5 seconds.
+ */
+export async function captureStopRegion(page: BrowserPage, request: StopRegionRequest): Promise<StopRegion | null> {
+  return page.stopRegion ? withTimeout<StopRegion | null>(() => page.stopRegion!(request), STOP_READ_TIMEOUT_MS, null) : null;
+}
+
+/**
  * Reads one stop capture from the open page: never throws, never clicks or
  * types, and each read is bounded by 5 seconds. The screenshot is taken by
  * the caller, which owns the folder.
@@ -338,6 +346,6 @@ export async function captureStopEvidence(page: BrowserPage, request: StopRegion
   } catch {
     alertText = "";
   }
-  const region = page.stopRegion ? await withTimeout<StopRegion | null>(() => page.stopRegion!(request), STOP_READ_TIMEOUT_MS, null) : null;
+  const region = await captureStopRegion(page, request);
   return { url, bodyText, alertText, region };
 }
