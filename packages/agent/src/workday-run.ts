@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { saveBrowserSession } from "@internship-agent/db";
+import { listApplicationEvents, saveBrowserSession } from "@internship-agent/db";
 import {
   hasTranscriptField,
   planAutofill,
@@ -37,6 +37,13 @@ import type { PauseReviewer } from "./pause-review";
 import { postingLocationNames, postingQuestionContext } from "./saved-answers";
 import type { VoiceDrafter } from "./voice-drafting";
 import { applyVoiceDrafts, draftSourcesFor } from "./voice-drafting";
+
+/** (Track 129) The words every rate-limit wait and stop carry; the count reads them back from the job's wait events. */
+const WORKDAY_RATE_LIMIT_MARK = "rate-limited the agent's browser (HTTP 429, too many requests)";
+const RATE_LIMIT_WAIT_PREFIX = "Automatic browser run waiting: ";
+/** Rate-limited waits in the window after which the next rate-limited entry stops the job for the candidate. */
+const RATE_LIMIT_WAITS = 3;
+const RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1_000;
 
 /** Orchestrator helpers the Workday run reuses, passed in to keep one source of truth. */
 export type WorkdayRunDeps = {
@@ -82,6 +89,22 @@ export type WorkdayRunContext = {
 export { WorkdaySignInRequired };
 
 /**
+ * Workday answered HTTP 429: a wait the next pass retries (SiteUnavailable, like Track 97's maintenance page), until the
+ * job already waited this way RATE_LIMIT_WAITS times in the last 24 hours; then a site-safeguard stop for the candidate.
+ */
+function workdayRateLimitError(context: WorkdayRunContext, company: string, applicationUrl: string): SiteUnavailable | WorkdayEntryStopped {
+  const since = Date.now() - RATE_LIMIT_WINDOW_MS;
+  const waits = listApplicationEvents(context.database, context.jobId).filter((event) => {
+    const detail = event.detail ?? "";
+    return detail.startsWith(RATE_LIMIT_WAIT_PREFIX) && detail.includes(WORKDAY_RATE_LIMIT_MARK) && Date.parse(event.createdAt) >= since;
+  }).length;
+  if (waits >= RATE_LIMIT_WAITS) {
+    return new WorkdayEntryStopped(`${company}'s Workday ${WORKDAY_RATE_LIMIT_MARK} on ${waits + 1} tries in a day instead of opening the application at ${applicationUrl}; the agent never works around a site's rate limit. Open the posting in your own browser to apply.`);
+  }
+  return new SiteUnavailable(`${company}'s Workday ${WORKDAY_RATE_LIMIT_MARK} instead of opening the application at ${applicationUrl}; the agent waits, and the next pass tries again.`);
+}
+
+/**
  * Opens the application and walks it. `fill` stops at Review (or at the first
  * step needing the candidate); `submit` clicks Submit on Review and must only
  * be used with the candidate's recorded approval.
@@ -113,6 +136,7 @@ export async function walkWorkday(
       runtime: context.account.runtime, mode: context.account.mode
     });
     const again = await page.enterApplication();
+    if (again === "rate-limited") throw workdayRateLimitError(context, company, applicationUrl);
     if (again !== "flow" || await page.signInRequired()) {
       throw new WorkdayAccountHeld(`Workday ${location?.host ?? "site"}: the application did not open after signing in.`);
     }
@@ -123,6 +147,7 @@ export async function walkWorkday(
   if (entered === "closed") throw new PostingClosed(`${company}'s Workday says this posting no longer exists at ${applicationUrl}.`);
   // Workday's planned-maintenance page: the site is down for a while, not the posting; the next pass tries again.
   if (entered === "unavailable") throw new SiteUnavailable(`Workday showed its planned-maintenance page ("Workday is currently unavailable") instead of ${company}'s application at ${applicationUrl}; the next pass tries again.`);
+  if (entered === "rate-limited") throw workdayRateLimitError(context, company, applicationUrl);
   if (entered === "challenge") {
     throw new WorkdayEntryStopped(`${company}'s Workday showed a security check instead of the application at ${applicationUrl}; the agent never solves or bypasses CAPTCHAs or bot checks. Open the posting in your own browser to apply.`);
   }

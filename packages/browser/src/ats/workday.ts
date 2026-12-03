@@ -58,9 +58,10 @@ export type WorkdayPage = BrowserPage & {
   /**
    * Opens the application (Apply → Apply Manually, or Continue Application for a saved draft) unless it is already open: `closed` when Workday shows its
    * closed-posting page, `challenge` when a security check shows instead (never solved), `unavailable` when Workday
-   * shows its planned-maintenance page, `missing` when neither the application nor any of those pages appeared.
+   * shows its planned-maintenance page, `missing` when neither the application nor any of those pages appeared,
+   * `rate-limited` when neither appeared and Workday's own host answered HTTP 429 (too many requests) while the page was open (never worked around).
    */
-  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge" | "unavailable">;
+  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge" | "unavailable" | "rate-limited">;
   activeStep(): Promise<WorkdayStep | null>;
   /** A sign-in or create-account form is showing instead of the application. */
   signInRequired(): Promise<boolean>;
@@ -133,6 +134,21 @@ export function isWorkdayMaintenancePage(url: string, text: string): boolean {
     // Not an address: the words alone decide.
   }
   return /\bworkday is (?:currently unavailable|performing planned maintenance)\b/i.test(text.replace(/\s+/g, " "));
+}
+
+/**
+ * (Track 129) Workday's career site answered "Too many requests": one of `answered429` (addresses that answered HTTP 429)
+ * is on the page's own host. Seen live 2026-12-02: employer-a.wd115's job page stayed on its loading dots after its approot
+ * request got 429, and walmart.wd504's application stayed blank after Apply Manually when its job and userprofile
+ * requests got 429. Another host's 429 (a CDN, LinkedIn's widget) never counts. Pure.
+ */
+export function isWorkdayRateLimited(pageUrl: string, answered429: ReadonlyArray<string>): boolean {
+  const hostOf = (address: string): string => {
+    try { return new URL(address).hostname.toLowerCase(); } catch { return ""; }
+  };
+  const host = hostOf(pageUrl);
+  if (!host) return false;
+  return answered429.some((address) => hostOf(address) === host);
 }
 
 /**
@@ -520,6 +536,18 @@ export function createWorkdayPage(page: Page): WorkdayPage {
     : field.kind === "file"
       ? page.locator(`[data-automation-id="${field.id}"]:has(input[type="file"])`).first()
       : page.locator(`[data-automation-id="${field.id}"]`).first();
+  // (Track 129) Addresses Workday answered with HTTP 429 since this adapter was made; earlier ones come from the page's resource timings.
+  const answered429: string[] = [];
+  page.on("response", (response) => {
+    if (response.status() === 429 && answered429.length < 50) answered429.push(response.url());
+  });
+  const rateLimited = async (): Promise<boolean> => {
+    await ensureNameShim(page).catch(() => undefined);
+    const timed = await page.evaluate(() => [...performance.getEntriesByType("navigation"), ...performance.getEntriesByType("resource")]
+      .filter((entry) => (entry as PerformanceEntry & { responseStatus?: number }).responseStatus === 429)
+      .map((entry) => entry.name)).catch((): string[] => []);
+    return isWorkdayRateLimited(page.url(), [...answered429, ...timed]);
+  };
 
   return {
     ...base,
@@ -649,7 +677,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         .or(page.getByRole("link", { name: "Continue Application", exact: true }))
         .filter({ visible: true }).first();
       let entry = apply;
-      // The job page: Apply (or Continue Application for a saved draft), Workday's closed-posting page (read twice in a row), a security check, or Workday's planned-maintenance page, within 15 s.
+      // The job page: Apply (or Continue Application for a saved draft), Workday's closed-posting page (read twice in a row), a security check, or Workday's planned-maintenance page, within 15 s, or, when none appeared, Workday's HTTP 429.
       const landingDeadline = Date.now() + 15_000;
       let closedSightings = 0;
       for (;;) {
@@ -661,7 +689,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
           closedSightings += 1;
           if (closedSightings >= 2) return "closed";
         } else closedSightings = 0;
-        if (Date.now() >= landingDeadline) return "missing";
+        if (Date.now() >= landingDeadline) return (await rateLimited()) ? "rate-limited" : "missing";
         await page.waitForTimeout(500);
       }
       await entry.click();
@@ -691,6 +719,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         securityPage()
       ]).catch(() => "missing" as const);
       settled = true;
+      if (reached === "missing" && await rateLimited()) return "rate-limited";
       if (reached === "flow" && await onAccountStep(page)) { await waitForAccountForm(page); return "sign-in"; }
       return reached;
     },

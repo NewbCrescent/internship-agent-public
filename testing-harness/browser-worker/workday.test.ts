@@ -4,6 +4,7 @@ import {
   classifyWorkdayAccountMessage,
   isWorkdayClosedPostingText,
   isWorkdayMaintenancePage,
+  isWorkdayRateLimited,
   isWorkdayUploadStatus,
   markWorkdayResumeUpload,
   newWorkdayVerifyNotice,
@@ -239,6 +240,17 @@ describe("Workday career sites", () => {
     expect(isWorkdayMaintenancePage("https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Maintenance-Technician-Intern_R2", "Maintenance Technician Intern\nApply")).toBe(false);
     expect(isWorkdayMaintenancePage("https://community.workday.com/s/article/123", "")).toBe(false);
     expect(isWorkdayMaintenancePage("not a url", "The page you are looking for doesn't exist.")).toBe(false);
+  });
+
+  it("reads Workday's HTTP 429 only from the career site's own host (Track 129)", () => {
+    const jobPage = "https://fixture.wd5.myworkdayjobs.com/External/job/Austin-TX/Software-Intern_R1";
+    const approot = "https://fixture.wd5.myworkdayjobs.com/wday/cxs/fixture/External/approot";
+    expect(isWorkdayRateLimited(jobPage, [approot])).toBe(true);
+    expect(isWorkdayRateLimited("https://FIXTURE.wd5.myworkdayjobs.com/External/job/Austin-TX/Software-Intern_R1/apply/applyManually", [approot])).toBe(true);
+    expect(isWorkdayRateLimited(jobPage, ["https://prod-wd5.myworkdaycdn.com/wday/asset/x.js", "https://www.linkedin.com/talentwidgets/x"])).toBe(false);
+    expect(isWorkdayRateLimited(jobPage, [])).toBe(false);
+    expect(isWorkdayRateLimited("not a url", [approot])).toBe(false);
+    expect(isWorkdayRateLimited("file:///tmp/workday-entry.html", ["file:///tmp/x"])).toBe(false);
   });
 });
 

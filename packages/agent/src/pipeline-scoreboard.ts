@@ -174,8 +174,11 @@ export function normalizeStopReason(detail: string, companyName?: string): { key
 const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|detection|protection)|verify you are human|are you a robot|cloudflare|security check|safeguard/i;
 
 export function stopReasonCategory(label: string): BlockerCategory {
-  return SAFEGUARD.test(label) ? "site-safeguard" : "needs-fix";
+  return SAFEGUARD.test(label) || RATE_LIMITED.test(label) ? "site-safeguard" : "needs-fix";
 }
+
+/** Track 129: a site that rate-limited the agent's browser (HTTP 429, too many requests) is a site safeguard, never worked around. */
+const RATE_LIMITED = /rate-limited the agent's browser/i;
 
 export function submitHoldCategory(label: string): BlockerCategory {
   if (/not recognized|no adapter/i.test(label)) return "needs-fix";

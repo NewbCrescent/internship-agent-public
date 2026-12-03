@@ -311,6 +311,8 @@ describe("blocker board", () => {
     expect(result.blockers.find((blocker) => blocker.kind === "fault")!.owner).toEqual(["manager"]);
     expect(stopReasonCategory(normalizeStopReason("Automatic browser run stopped: iCIMS careers-acme.icims.com: the site showed a CAPTCHA before the form.").label)).toBe("site-safeguard");
     expect(stopReasonCategory(normalizeStopReason("Automatic browser run failed: locator.click: Timeout 30000ms exceeded.").label)).toBe("needs-fix");
+    expect(stopReasonCategory(normalizeStopReason("Automatic browser run waiting: Acme's Workday rate-limited the agent's browser (HTTP 429, too many requests) instead of opening the application at https://acme.wd5.myworkdayjobs.com/External/job/x; the agent waits, and the next pass tries again.").label)).toBe("site-safeguard");
+    expect(stopReasonCategory(normalizeStopReason("Automatic browser run needs you: Acme's Workday rate-limited the agent's browser (HTTP 429, too many requests) on 4 tries in a day instead of opening the application at https://acme.wd5.myworkdayjobs.com/External/job/x; the agent never works around a site's rate limit. Open the posting in your own browser to apply.").label)).toBe("site-safeguard");
 
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`Biggest blocker: [${result.blockers[0]!.id}] question: "what is your favorite color" — 2 applications (needs the candidate)`);

@@ -11,7 +11,7 @@
  * Requires a working Chromium for playwright-core (see agent:doctor).
  */
 import { pathToFileURL } from "node:url";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -614,6 +614,28 @@ async function main(): Promise<void> {
     if (entered !== expected) failures.push(`workday entry (${mode}): expected "${expected}", got "${entered}"`);
     // Continue Application opens the draft at its saved step, never step 1.
     if (mode === "continue" && (await entryPage.activeStep())?.index !== 3) failures.push("workday entry (continue): the saved draft did not open at its saved step");
+    await tab.close();
+  }
+
+  // Workday's career site answering HTTP 429 (Track 129, seen live 2026-12-02 on employer-a.wd115 and walmart.wd504): read as
+  // rate-limited, never missing, whether the 429 came before the adapter existed (resource timings) or after Apply Manually
+  // (response events); a 429 the page recovers from still opens the application.
+  const entryHtml = readFileSync(join(process.cwd(), "testing-harness/browser/fixtures/workday-entry.html"), "utf8");
+  const routedEntry = "https://fixture.wd5.myworkdayjobs.com/External/job/Austin-TX/Robotics-Software-Intern_R0000001";
+  for (const [mode, expected, early] of [["rate-limited", "rate-limited", true], ["rate-limited-apply", "rate-limited", false], ["rate-limited-recovers", "flow", false]] as const) {
+    const tab = await launched.newPage();
+    await tab.route("**/*", async (route) => {
+      const address = new URL(route.request().url());
+      if (address.hostname !== "fixture.wd5.myworkdayjobs.com") return route.abort();
+      if (address.pathname.startsWith("/wday/cxs/")) return route.fulfill({ status: 429, contentType: "text/html", body: "<!DOCTYPE html><title>Too Many Requests</title>" });
+      return route.fulfill({ status: 200, contentType: "text/html", body: entryHtml });
+    });
+    const answered = early ? tab.waitForResponse((response) => response.status() === 429) : null;
+    await tab.goto(`${routedEntry}?entry=${mode}`);
+    // The early 429 is over before the adapter exists, so only the page's resource timings can show it.
+    if (answered) await answered;
+    const entered = await createWorkdayPage(tab).enterApplication();
+    if (entered !== expected) failures.push(`workday entry (${mode}): expected "${expected}", got "${entered}"`);
     await tab.close();
   }
 
