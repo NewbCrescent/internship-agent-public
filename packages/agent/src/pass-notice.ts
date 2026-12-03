@@ -10,7 +10,7 @@ import {
 import { workdayRequiredFieldLabel, type WorkspaceProfile } from "@internship-agent/domain";
 
 import {
-  acquireHoldDeliveryGuard, candidateDeliveryRecipient, CHALLENGE_NOT_SENT_NOTICE, classifyOpenPauses
+  acquireHoldDeliveryGuard, candidateDeliveryRecipient, CHALLENGE_NOT_SENT_NOTICE, classifyOpenPauses, FORM_CHANGED_FIELD_ID
 } from "./application-holds";
 
 import { discordFailureStatus, sendDiscordDm, type DiscordSettings, type DiscordTransport } from "./discord-notify";
@@ -167,7 +167,7 @@ function questionLines(pauses: ReadonlyArray<NoticePause>, actionableOnly = fals
   let more = 0;
   let unlabeled = 0;
   classifyOpenPauses(pauses).forEach(({ pause, index, kind }) => {
-    if (pause.fieldId === "site-security-code" || (actionableOnly && kind === "fault")) return;
+    if (pause.fieldId === "site-security-code" || pause.fieldId === FORM_CHANGED_FIELD_ID || (actionableOnly && kind === "fault")) return;
     if (CAPTCHA_TOKEN.test(pause.label.trim())) return;
     if (UNLABELED.test(pause.label.trim())) { unlabeled += 1; return; }
     if (lines.length >= MAX_QUESTIONS) { more += 1; return; }

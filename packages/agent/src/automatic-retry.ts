@@ -29,9 +29,10 @@ import {
   type HoldReason,
   type ReceiptResult
 } from "@internship-agent/db";
-import { isGreenhouseBoardUrl, SECURITY_CODE_FIELD_ID } from "@internship-agent/browser";
+import { FORM_CHANGED_FIELD, isGreenhouseBoardUrl, SECURITY_CODE_FIELD_ID } from "@internship-agent/browser";
 import {
   AUTO_SUBMIT_EVENT,
+  isPossibleSubmissionNote,
   manualOnly,
   mentionsCompany,
   POSSIBLE_SUBMISSION_NOTE,
@@ -54,7 +55,7 @@ import {
   AUTOMATIC_RETRY_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX, pipelineSettings, REOPENED_UNSUBMITTED_PREFIX
 } from "./pipeline-orchestrator";
 import { catchUpSubmissionReceipt, type ReceiptStore } from "./submission-receipts";
-import { readJobEvidence, readSubmitEvidence, type StoredSubmitEvidence } from "./submit-evidence";
+import { readJobEvidence, readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } from "./submit-evidence";
 import {
   CHALLENGE_NOT_SENT_KINDS, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE, showsClosedPosting, solvedInDashboard,
   type CaptureVerdict, type NeverTakenKind
@@ -92,6 +93,10 @@ import { putWorkdayAccount, readWorkdayAccounts, WorkdayAccountsFileError, type 
  * verification-code evidence on a Greenhouse board since the timeline's
  * newest approval): Greenhouse completes nothing until the code is entered,
  * so that shape is the proof and no receipt check is needed.
+ * Since Track 144 it also reopens a run held because answers its approval
+ * covered were no longer on the form at the submit click (the `form-changed`
+ * pause, added before anything is typed or clicked), with no receipt check
+ * and at most FORM_CHANGED_REOPEN_LIMIT times per posting.
  * With `--candidate-verdict not-submitted` (Track 66) the candidate's own
  * verdict replaces that evidence for named possible submissions, after a
  * fresh read-only receipt check; a receipt found is recorded and the run is
@@ -184,12 +189,19 @@ export function retryAutomaticRun(
 
 /** Why a failed submit is known not to have completed on the site (shown in output and the event). */
 export type UnsubmittedEvidence = {
-  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | "never-clicked-evidence" | NeverTakenKind; text: string;
+  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | "form-changed-hold" | "never-clicked-evidence" | NeverTakenKind;
+  text: string;
 };
 
 const SECURITY_CODE_EMAIL_TEXT = "Greenhouse emailed a security code after the submit click";
 const VERIFICATION_EVIDENCE_TEXT = "its post-submit evidence shows the site's emailed security-code step";
 const SECURITY_CODE_HOLD_TEXT = "it is held on Greenhouse's emailed security code, which was never entered, and its post-submit evidence shows that step";
+/** (Track 144) Evidence text for a run held because answers its approval covered were no longer on the form at the submit click. */
+export const FORM_CHANGED_HOLD_TEXT = "its approved answers were no longer on the application form at the submit click, so its submit was never clicked";
+/** (Track 144) How many form-changed reopens a posting may have: a site whose field ids change on every load would otherwise loop. */
+export const FORM_CHANGED_REOPEN_LIMIT = 2;
+/** The paused-run scope of --reopen-unsubmitted, in its refusals. */
+const REOPEN_SCOPE = "--reopen-unsubmitted reopens only a failed submit, a run held on Greenhouse's emailed security code, or a run whose approved answers left the form before the submit click.";
 /** The timeline note of a submit approval: the auto-submit policy's (AUTO_SUBMIT_EVENT) or any other "Submission approved…" note. */
 const APPROVAL_EVENT_PREFIX = "Submission approved";
 /** The Gmail watcher's timeline note (mailEventDetail): `Email received: <label> from <domain>: "<subject>"`. */
@@ -288,7 +300,7 @@ function approvalEventAt(database: DatabaseSync, run: BrowserRun): number | null
 function securityCodeHoldBlocker(database: DatabaseSync, dataDir: string, run: BrowserRun): string | null {
   const open = run.pauses.filter((pause) => pause.status === "open");
   if (!open.some((pause) => pause.fieldId === SECURITY_CODE_FIELD_ID && pause.safeguard)) {
-    return "it is paused-needs-input; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code.";
+    return `it is paused-needs-input; ${REOPEN_SCOPE}`;
   }
   if (open.length > 1) return "it has open pauses besides Greenhouse's emailed security code, so it stays as it is.";
   if (run.submissionApprovedAt) return "its submit approval was not withdrawn, so it may have reached the site.";
@@ -304,9 +316,47 @@ function securityCodeHoldBlocker(database: DatabaseSync, dataDir: string, run: B
   return null;
 }
 
-/** The evidence a reopen names: the security-code hold for a paused run, else unsubmittedEvidence. */
+/** (Track 144) Whether a paused run's open pauses include the submit-time form-changed hold. */
+function heldOnFormChange(run: BrowserRun): boolean {
+  return run.pauses.some((pause) => pause.status === "open" && pause.fieldId === FORM_CHANGED_FIELD && pause.safeguard);
+}
+
+/**
+ * (Track 144) Why a paused run is not held only because answers its approval covered were no longer on the form at
+ * the submit click (formChangedPause: thrown before anything is typed or clicked), or null when it is: that pause its
+ * only open pause, the approval withdrawn, an approval on the timeline since the run began, no post-submit evidence of
+ * the run, no post-submit-evidence or possible-submission note on the timeline since the run began, and fewer than
+ * FORM_CHANGED_REOPEN_LIMIT earlier form-changed reopens of the posting. Nothing was sent, so no receipt check is needed.
+ */
+function formChangedHoldBlocker(database: DatabaseSync, dataDir: string, run: BrowserRun): string | null {
+  const open = run.pauses.filter((pause) => pause.status === "open");
+  if (open.length > 1) return "it has open pauses besides the form-changed hold, so it stays as it is.";
+  if (run.submissionApprovedAt) return "its submit approval was not withdrawn, so it may have reached the site.";
+  if (approvalEventAt(database, run) === null) return "no submit approval is logged for it, so nothing shows the hold came from a submit.";
+  const clicked = readSubmitEvidence(dataDir, run).find((entry) => !PRE_SUBMIT_OUTCOMES.has(entry.outcome));
+  if (clicked) return `its post-submit evidence of ${clicked.capturedAt} records ${clicked.outcome}, so its submit may have been clicked.`;
+  const createdAt = Date.parse(run.createdAt);
+  const events = listApplicationEvents(database, run.jobId);
+  // Deliberately conservative: a pre-submit capture that logged the same note also refuses, the safe direction.
+  const sent = events.some((event) => {
+    const at = Date.parse(event.createdAt);
+    const detail = event.detail ?? "";
+    return !Number.isNaN(at) && at >= createdAt && (detail.startsWith(SUBMIT_EVIDENCE_EVENT) || isPossibleSubmissionNote(detail));
+  });
+  if (sent) return "its timeline records post-submit evidence or a possible submission since it started, so its submit may have been clicked.";
+  const reopened = events.filter((event) => (event.detail ?? "").startsWith(REOPENED_UNSUBMITTED_PREFIX) && event.detail!.includes(FORM_CHANGED_HOLD_TEXT));
+  if (reopened.length >= FORM_CHANGED_REOPEN_LIMIT) {
+    return `it was already reopened ${FORM_CHANGED_REOPEN_LIMIT} times after its approved answers left the form, so it is not reopened again: the site's field ids keep changing between loads, which needs a fix first.`;
+  }
+  return null;
+}
+
+/** The evidence a reopen names: the form-changed or security-code hold for a paused run, else unsubmittedEvidence. */
 function reopenEvidence(database: DatabaseSync, dataDir: string, run: BrowserRun): UnsubmittedEvidence | null {
   if (run.status === "paused-needs-input") {
+    if (heldOnFormChange(run)) {
+      return formChangedHoldBlocker(database, dataDir, run) === null ? { kind: "form-changed-hold", text: FORM_CHANGED_HOLD_TEXT } : null;
+    }
     return securityCodeHoldBlocker(database, dataDir, run) === null ? { kind: "security-code-hold", text: SECURITY_CODE_HOLD_TEXT } : null;
   }
   return unsubmittedEvidence(database, dataDir, run);
@@ -319,7 +369,9 @@ const CAPTCHA_REOPENED_ONCE = "it was already reopened once after a CAPTCHA bloc
  * Why a run may not be reopened as not submitted, or null when it may: a
  * failed submit with positive noncompletion evidence and a fresh absent
  * receipt check, or a run held only on Greenhouse's emailed security code
- * (securityCodeHoldBlocker; no receipt check needed). Since Track 100 a
+ * (securityCodeHoldBlocker; no receipt check needed). Since Track 144 it also
+ * accepts a run held only because its approved answers left the form before
+ * the submit click (formChangedHoldBlocker; no receipt check). Since Track 100 a
  * CAPTCHA-blocked submit (CHALLENGE_NOT_SENT_KINDS, Dover's Turnstile
  * included) is reopened at most once per posting, and a never-clicked submit
  * needs no receipt check. `skipReceiptCheck` leaves out only the receipt
@@ -332,10 +384,10 @@ export function reopenUnsubmittedBlocker(
 ): string | null {
   const held = run.status === "paused-needs-input";
   if (run.status !== "failed" && !held) {
-    return `it is ${run.status}; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code.`;
+    return `it is ${run.status}; ${REOPEN_SCOPE}`;
   }
   if (held) {
-    const blocker = securityCodeHoldBlocker(database, dataDir, run);
+    const blocker = heldOnFormChange(run) ? formChangedHoldBlocker(database, dataDir, run) : securityCodeHoldBlocker(database, dataDir, run);
     if (blocker) return blocker;
   } else if (!run.submissionApprovedAt) {
     return "its submission was never approved, so its submit was never clicked; retry it without --reopen-unsubmitted.";
@@ -352,7 +404,7 @@ export function reopenUnsubmittedBlocker(
   const others = listBrowserRuns(database, run.jobId).filter((other) => other.id !== run.id);
   if (others.some((other) => other.status === "submitted" || other.status === "submitting")) return "the application already has a submitted run.";
   if (others.some((other) => other.status !== "cancelled")) return "another run of this application is open or failed.";
-  // The security-code hold is its own proof: Greenhouse's unfinished code step.
+  // The security-code hold is its own proof (Greenhouse's unfinished code step), and the form-changed hold clicked nothing.
   if (held) return null;
   // Checked above for a failed run; repeated so the type narrows.
   if (!run.submissionApprovedAt) return "its submission was never approved, so its submit was never clicked; retry it without --reopen-unsubmitted.";
@@ -395,7 +447,8 @@ function freshAbsentReceiptCheck(database: DatabaseSync, dataDir: string, run: B
 
 /**
  * Cancels a failed submit the site is known not to have completed (or a run
- * held on Greenhouse's emailed security code), moves its
+ * held on Greenhouse's emailed security code, or since Track 144 one held
+ * because its approved answers left the form before the submit click), moves its
  * job from APPLYING back to READY_FOR_REVIEW, and logs "Automatic run retried
  * after a fix: reopened as not submitted (<evidence>): <reason>". The
  * AUTOMATIC_RETRY_PREFIX keeps the pipeline's retry semantics (stops before

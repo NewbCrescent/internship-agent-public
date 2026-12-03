@@ -40,6 +40,7 @@ import { AUTO_SUBMIT_EVENT, POSSIBLE_SUBMISSION_NOTE, runStartedByPipeline, type
 import {
   ASHBY_BUSY_DETAIL,
   ASHBY_NOT_SENT_DETAIL,
+  FORM_CHANGED_FIELD,
   SubmissionCodeNotFound,
   SubmissionNeedsInput,
   SubmissionUnconfirmed,
@@ -66,8 +67,12 @@ import {
   correctSubmittedBlocker,
   correctSubmittedRun,
   evaluateAndPersistMatch,
+  FORM_CHANGED_HINT,
+  FORM_CHANGED_HOLD_TEXT,
+  FORM_CHANGED_REOPEN_LIMIT,
   getWorkdayAccount,
   listHeldRuns,
+  openPauseRoute,
   prepareApplication,
   putWorkdayAccount,
   readPipelineLock,
@@ -99,7 +104,7 @@ import {
   type VerificationMailboxFactory
 } from "@internship-agent/agent";
 
-import { mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/src/application-holds";
+import { classifyOpenPauses, FORM_CHANGED_FIELD_ID, mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/src/application-holds";
 import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
@@ -1298,7 +1303,7 @@ describe("pnpm pipeline:retry --reopen-unsubmitted", () => {
     const pausedData = disposableDirectory("internship-agent-retry-data-");
     const held = await heldAutomaticRun(paused, pausedData);
     securityCodeEvent(paused, held.jobId, "Northstar Systems");
-    expect(reopenUnsubmittedBlocker(paused, pausedData, held.run)).toBe("it is paused-needs-input; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code.");
+    expect(reopenUnsubmittedBlocker(paused, pausedData, held.run)).toBe("it is paused-needs-input; --reopen-unsubmitted reopens only a failed submit, a run held on Greenhouse's emailed security code, or a run whose approved answers left the form before the submit click.");
     paused.close();
 
     const submitted = disposableDatabase();
@@ -1310,7 +1315,7 @@ describe("pnpm pipeline:retry --reopen-unsubmitted", () => {
     const before = snapshot(submitted);
     const command = commandDeps(submitted, { dataDir: () => submittedData });
     expect(await runRetryCommand(["--run", sent.run.id, "--reopen-unsubmitted", "--reason", REASON], command.deps)).toBe(0);
-    expect(command.lines).toContainEqual(expect.stringMatching(/\(it is submitted; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code\.\)$/));
+    expect(command.lines).toContainEqual(expect.stringMatching(/\(it is submitted; --reopen-unsubmitted reopens only a failed submit, a run held on Greenhouse's emailed security code, or a run whose approved answers left the form before the submit click\.\)$/));
     expect(snapshot(submitted)).toEqual(before);
     submitted.close();
 
@@ -2340,7 +2345,7 @@ describe("daily auto-submit cap", () => {
     it.each([
       ["another open pause", /^it has open pauses besides Greenhouse's emailed security code, so it stays as it is\.$/],
       ["a CAPTCHA safeguard instead of the code pause",
-        /^it is paused-needs-input; --reopen-unsubmitted reopens only a failed submit or a run held on Greenhouse's emailed security code\.$/],
+        /^it is paused-needs-input; --reopen-unsubmitted reopens only a failed submit, a run held on Greenhouse's emailed security code, or a run whose approved answers left the form before the submit click\.$/],
       ["newer evidence that is not verification-code", /^its post-submit evidence of \S+ records unknown, not Greenhouse's security-code step\.$/],
       ["no evidence", /^no post-submit evidence was saved after its approval of \S+, so nothing shows Greenhouse's security-code step\.$/],
       ["newer code-step evidence on another site", /^its post-submit evidence is not on a Greenhouse board, so it stays as it is\.$/],
@@ -2380,6 +2385,150 @@ describe("daily auto-submit cap", () => {
         updateBrowserRun(database, run.id, { submissionApprovedAt: new Date().toISOString() });
       } else {
         database.prepare("DELETE FROM application_events WHERE job_id = ? AND detail LIKE ?").run(jobId, `${AUTO_SUBMIT_EVENT}%`);
+      }
+      const held = current(database, run);
+      expect(reopenUnsubmittedBlocker(database, dataDir, held)).toMatch(refusal);
+      const before = snapshot(database);
+      expect(() => reopenUnsubmittedRun(database, dataDir, run.id, { reason: REASON })).toThrow(AutomaticRetryRefused);
+      const { deps, lines } = commandDeps(database, { dataDir: () => dataDir });
+      expect(await runRetryCommand(["--run", run.id, "--reopen-unsubmitted", "--reason", REASON], deps)).toBe(0);
+      expect(lines[0]).toMatch(/^skipped /);
+      expect(lines.at(-1)).toBe("Reopened 0; skipped 1.");
+      expect(snapshot(database)).toEqual(before);
+      expect(statusOf(database, jobId)).toBe("APPLYING");
+      database.close();
+    });
+  });
+
+  describe("pnpm pipeline:retry --reopen-unsubmitted on a run held because its approved answers left the form (Track 144)", () => {
+    const REASON = "Track 144: the approved answers left the form before the submit click.";
+    const FILL_FORM: RawControl[] = [
+      { tag: "input", type: "text", id: "q1", label: "What is your available start date?", required: true },
+      { tag: "input", type: "email", id: "email", label: "Email", required: true },
+      { tag: "button", label: "Submit application" }
+    ];
+    /** The submit load: the start-date field's generated id changed between loads, as Rippling's and Oracle's did. */
+    const RELOADED_FORM: RawControl[] = FILL_FORM.map((control) => (control.id === "q1" ? { ...control, id: "q1-reloaded" } : control));
+
+    /** The real auto-submit path to the hold, plus an answered single-use pause as on the real runs (so a plain retry refuses). */
+    async function formChangedHeld(database: DatabaseSync, dataDir: string): Promise<{ jobId: string; run: BrowserRun }> {
+      const jobId = qualifiedForAutoSubmit(database);
+      let loads = 0;
+      const flag = { clicked: false };
+      const openPage: PageFactory = async () => {
+        loads += 1;
+        return fakePage({ submitted: flag, controls: loads === 1 ? FILL_FORM : RELOADED_FORM });
+      };
+      const first = await autoPass(database, dataDir, openPage);
+      expect(first.submitted).toEqual([]);
+      expect(flag.clicked).toBe(false);
+      expect(loads).toBe(2);
+      const held = listBrowserRuns(database, jobId)[0]!;
+      const run = updateBrowserRun(database, held.id, { pauses: [answeredPause(), ...held.pauses] });
+      expect(run).toMatchObject({ status: "paused-needs-input", submissionApprovedAt: null, confirmationText: null });
+      expect(run.pauses.filter((pause) => pause.status === "open"))
+        .toEqual([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true })]);
+      expect(readSubmitEvidence(dataDir, run)).toEqual([]);
+      expect(details(database, jobId).filter((detail) => detail.startsWith(AUTO_SUBMIT_EVENT))).toHaveLength(1);
+      expect(details(database, jobId).some((detail) => detail.startsWith(
+        "Automatic submission failed: 1 answer(s) the approval covered are no longer on the application form"
+      ))).toBe(true);
+      return { jobId, run };
+    }
+
+    const approvalAt = (database: DatabaseSync, jobId: string) =>
+      listApplicationEvents(database, jobId).find((event) => (event.detail ?? "").startsWith(AUTO_SUBMIT_EVENT))!.createdAt;
+
+    it("keeps the constant in step with the browser package", () => {
+      expect(FORM_CHANGED_FIELD_ID).toBe(FORM_CHANGED_FIELD);
+    });
+
+    it("holds it for the manager as an automation fault, never as the candidate's CAPTCHA", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-form-changed-");
+      const { jobId, run } = await formChangedHeld(database, dataDir);
+      expect(activeHolds(database, dataDir, jobId)).toEqual([expect.objectContaining({ runId: run.id, owner: "manager", reason: "automation-fault" })]);
+      const formChanged = run.pauses.find((pause) => pause.fieldId === FORM_CHANGED_FIELD)!;
+      expect(classifyOpenPauses(run.pauses).find(({ pause }) => pause.fieldId === FORM_CHANGED_FIELD)!.kind).toBe("fault");
+      expect(await openPauseRoute(formChanged, "fault", null)).toEqual({ answerable: false, hint: FORM_CHANGED_HINT });
+      const captcha: PauseRecord = {
+        fieldId: "captcha-1", label: "CAPTCHA", question: "The page shows a CAPTCHA; complete it on the site.", suggestedKey: null, suggestedScope: null,
+        safeguard: true, sensitive: false, upload: false, status: "open", answer: null, draft: null
+      };
+      expect(classifyOpenPauses([captcha]).map(({ kind }) => kind)).toEqual(["challenge"]);
+      database.close();
+    });
+
+    it("reopens it with no receipt check, and the next pass submits a fresh run under the same policy", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-form-changed-");
+      const { jobId, run } = await formChangedHeld(database, dataDir);
+      expect(automaticRetryBlocker(database, run)).toMatch(/already answered one of its questions/);
+      expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
+      expect(reopenUnsubmittedBlocker(database, dataDir, run)).toBeNull();
+
+      const before = snapshot(database);
+      const dry = commandDeps(database, { dataDir: () => dataDir });
+      expect(await runRetryCommand(["--run", run.id.slice(0, 8), "--reopen-unsubmitted", "--reason", REASON, "--dry-run"], dry.deps)).toBe(0);
+      expect(dry.lines[0]).toMatch(new RegExp(`^would reopen ${run.id.slice(0, 8)} `));
+      expect(dry.lines[0]!.endsWith(`(paused-needs-input) (${FORM_CHANGED_HOLD_TEXT})`)).toBe(true);
+      expect(dry.lines.at(-1)).toBe("Dry run: would reopen 1; skipped 0; nothing written.");
+      expect(dry.lock.taken).toBe(0);
+      expect(snapshot(database)).toEqual(before);
+
+      const { deps, lines, lock } = commandDeps(database, { dataDir: () => dataDir });
+      expect(await runRetryCommand(["--run", run.id.slice(0, 8), "--reopen-unsubmitted", "--reason", REASON], deps)).toBe(0);
+      expect(lines[0]!.endsWith(`: cancelled as not submitted (${FORM_CHANGED_HOLD_TEXT}); the application is back to ready for review.`)).toBe(true);
+      expect(lines.at(-1)).toBe("Reopened 1; skipped 0.");
+      expect(lock).toMatchObject({ taken: 1, released: 1, held: false });
+      expect(current(database, run).status).toBe("cancelled");
+      expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+      expect(details(database, jobId).at(-1)).toBe(`${REOPENED}${FORM_CHANGED_HOLD_TEXT}): ${REASON}`);
+      expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
+
+      const second = await autoPass(database, dataDir, async () => fakePage({ controls: FILL_FORM }));
+      expect(second.held).toEqual([]);
+      expect(second.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("application was received") }]);
+      const fresh = listBrowserRuns(database, jobId).find((entry) => entry.id !== run.id)!;
+      expect(fresh.status).toBe("submitted");
+      expect(fresh.pauses.some((pause) => pause.status === "answered")).toBe(false);
+      expect(activeHolds(database, dataDir, jobId)).toEqual([]);
+      database.close();
+    });
+
+    it.each([
+      ["another open pause", /^it has open pauses besides the form-changed hold, so it stays as it is\.$/],
+      ["an approval that was not withdrawn", /^its submit approval was not withdrawn, so it may have reached the site\.$/],
+      ["no approval on the timeline", /^no submit approval is logged for it, so nothing shows the hold came from a submit\.$/],
+      ["post-submit evidence", /^its post-submit evidence of \S+ records unknown, so its submit may have been clicked\.$/],
+      ["a possible-submission note",
+        /^its timeline records post-submit evidence or a possible submission since it started, so its submit may have been clicked\.$/],
+      ["two earlier form-changed reopens", new RegExp(`^it was already reopened ${FORM_CHANGED_REOPEN_LIMIT} times after its approved answers left the form`)],
+      ["a confirmed receipt", /^a trusted application receipt was found, so it stays as it is\.$/]
+    ] as const)("refuses a form-changed hold with %s", async (variant, refusal) => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-form-changed-");
+      const { jobId, run } = await formChangedHeld(database, dataDir);
+      const later = new Date(Date.now() + 60_000);
+      if (variant === "another open pause") {
+        updateBrowserRun(database, run.id, { pauses: [...run.pauses, {
+          fieldId: "q7", label: "Portfolio URL?", question: "Portfolio URL?", suggestedKey: null, suggestedScope: null, safeguard: false,
+          sensitive: false, upload: false, status: "open", answer: null, draft: null
+        }] });
+      } else if (variant === "an approval that was not withdrawn") {
+        updateBrowserRun(database, run.id, { submissionApprovedAt: new Date().toISOString() });
+      } else if (variant === "no approval on the timeline") {
+        database.prepare("DELETE FROM application_events WHERE job_id = ? AND detail LIKE ?").run(jobId, `${AUTO_SUBMIT_EVENT}%`);
+      } else if (variant === "post-submit evidence") {
+        await capture(database, dataDir, run, { outcome: "unknown", url: "https://boards.greenhouse.io/example/jobs/2", bodyText: "Please fix the errors below.", now: later });
+      } else if (variant === "a possible-submission note") {
+        logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `${POSSIBLE_SUBMISSION_NOTE}fixture.` });
+      } else if (variant === "two earlier form-changed reopens") {
+        for (let index = 0; index < 2; index += 1) {
+          logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `${REOPENED}${FORM_CHANGED_HOLD_TEXT}): earlier.` });
+        }
+      } else {
+        recordApplicationReceipt(database, { jobId, runId: run.id }, "confirmed", "a".repeat(32), approvalAt(database, jobId), new Date().toISOString());
       }
       const held = current(database, run);
       expect(reopenUnsubmittedBlocker(database, dataDir, held)).toMatch(refusal);

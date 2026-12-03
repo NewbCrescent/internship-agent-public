@@ -24,7 +24,7 @@ import type { BrowserPage } from "@internship-agent/browser";
 import { savePostSubmitEvidence } from "@internship-agent/agent";
 
 import { runScoreboardCommand } from "../../packages/agent/scripts/pipeline-scoreboard";
-import { CHALLENGE_NOT_SENT_LABEL, NEVER_CLICKED_LABEL } from "../../packages/agent/src/application-holds";
+import { CHALLENGE_NOT_SENT_LABEL, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL } from "../../packages/agent/src/application-holds";
 import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { ANSWERED_CONTINUE_FAILURE } from "../../packages/agent/src/continued-auto-submit";
 import { yearHoldMessage } from "../../packages/agent/src/company-policy";
@@ -318,6 +318,25 @@ describe("blocker board", () => {
     expect(text).toContain(`Biggest blocker: [${result.blockers[0]!.id}] question: "what is your favorite color" — 2 applications (needs the candidate)`);
     expect(text).toContain(`1. [${result.blockers[0]!.id}] [needs the candidate] question: "what is your favorite color" — 2 applications, 1 held only by this (Answer Co, Question Co)`);
     expect(text).toContain("By category: needs a fix 3, needs the candidate 3, site safeguard 1");
+  });
+
+  it("files a run held because its approved answers left the form as a fault for the manager, and a CAPTCHA still as a site safeguard (Track 144)", async () => {
+    seed((database) => {
+      pausedJob(database, "Drift Co", [
+        pause("Application form", { fieldId: FORM_CHANGED_FIELD_ID, safeguard: true }),
+        pause("Favorite color?", { status: "answered", answer: "Blue" })
+      ]);
+      pausedJob(database, "Captcha Co", [pause("Verify you are human", { safeguard: true })]);
+    });
+    const result = await board();
+    const shown = result.blockers.map(({ label, category, kind, owner, holdReasons }) => ({ label, category, kind, owner, holdReasons }));
+    expect(shown).toHaveLength(2);
+    expect(shown).toEqual(expect.arrayContaining([
+      { label: `greenhouse: ${FORM_CHANGED_LABEL}`, category: "needs-fix", kind: "fault", owner: ["manager"], holdReasons: ["automation-fault"] },
+      { label: 'safeguard challenge: "verify you are human"', category: "site-safeguard", kind: "challenge", owner: ["candidate"], holdReasons: ["manual-challenge"] }
+    ]));
+    expect(blockerId("challenge|application form")).toBe("b393e24a659");
+    expect(result.blockers.map((blocker) => blocker.id)).not.toContain("b393e24a659");
   });
 
   it("files a Workday error report that says a field needs a value under the field's own question, and other Workday errors as fixes (Track 122)", async () => {

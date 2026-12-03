@@ -40,7 +40,7 @@ import {
 import { ZodError } from "zod";
 
 import { openPauseRoute } from "./answer-inbox";
-import { classifyOpenPauses } from "./application-holds";
+import { classifyOpenPauses, FORM_CHANGED_FIELD_ID } from "./application-holds";
 import { targetTerm } from "./application-target";
 import { answerRunPause, continueBrowserRun, recheckPausedRuns, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
 import { answeredContinueBlocker, continuedRunNote } from "./continued-auto-submit";
@@ -111,7 +111,7 @@ function errorText(error: unknown): string {
 /** One question line, exactly as the Discord notice's questionLines writes it (without the indent). */
 function questionLine(pause: PauseRecord, n: number, correction: boolean): string {
   const label = labelOf(pause);
-  if (pause.fieldId === "site-security-code") return `Q${n} agent review: "${label}"`;
+  if (pause.fieldId === "site-security-code" || pause.fieldId === FORM_CHANGED_FIELD_ID) return `Q${n} agent review: "${label}"`;
   if (correction) return `Q${n} fix this field in the browser: "${label}"`;
   if (pause.safeguard) return `Q${n} CAPTCHA or safeguard, the one step the agent never does for you; solve it in the browser: "${label}"`;
   if (pause.upload) return `Q${n} needs a document: "${label}"`;

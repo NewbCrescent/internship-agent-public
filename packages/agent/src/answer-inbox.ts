@@ -17,7 +17,7 @@ import {
 } from "@internship-agent/domain";
 import { ZodError } from "zod";
 
-import { classifyOpenPauses, type ClassifiedPause } from "./application-holds";
+import { classifyOpenPauses, FORM_CHANGED_FIELD_ID, type ClassifiedPause } from "./application-holds";
 import { ATTACHED_RESUME_FIELD, answerRunPause, pauseContext } from "./browser-orchestrator";
 import { answeredContinueBlocker } from "./continued-auto-submit";
 import { redactNoticeText } from "./pass-notice";
@@ -40,6 +40,9 @@ export type OpenPauseRoute =
   | { answerable: false; hint: string }
   | { answerable: true; memory: "confirm" | "fact" | "question" | "once"; factKey: CandidateFactKey | null; hint: string };
 
+/** (Track 144) The hint for the submit-time form-changed hold: the manager reopens it, so the candidate answers nothing. */
+export const FORM_CHANGED_HINT = "no candidate answer requested; the agent starts the application again";
+
 /**
  * How an open pause is answered and the hint `pnpm run:questions` prints for
  * it ("would be saved for reuse", "this run only (…)", "cannot be answered
@@ -53,6 +56,7 @@ export async function openPauseRoute(
 ): Promise<OpenPauseRoute> {
   if (pause.fieldId === ATTACHED_RESUME_FIELD) return { answerable: true, memory: "confirm", factKey: null, hint: "answer yes to keep it" };
   if (pause.fieldId === "site-security-code") return { answerable: false, hint: "no candidate answer requested" };
+  if (pause.fieldId === FORM_CHANGED_FIELD_ID) return { answerable: false, hint: FORM_CHANGED_HINT };
   if (routing === "correction") return { answerable: false, hint: "cannot be answered here; fix the field in the browser" };
   if (pause.safeguard) return { answerable: false, hint: "cannot be answered here; solve it in the browser" };
   if (pause.upload) return { answerable: false, hint: "cannot be answered here; attach it in the browser" };

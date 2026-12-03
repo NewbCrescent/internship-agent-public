@@ -15,7 +15,8 @@ import {
 } from "@internship-agent/domain";
 
 import {
-  awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, NEVER_CLICKED_LABEL, observeApplicationHolds
+  awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL,
+  observeApplicationHolds
 } from "./application-holds";
 import { isYearHoldStop } from "./company-policy";
 import { discoveryTraceDirectory } from "./discovery-trace";
@@ -283,6 +284,7 @@ function faultCause(pause: PauseRecord, atsKind: string, company: string, matche
   const unlabeled = /^Unlabeled (\S+) control \d+$/i.exec(label);
   let detail: string;
   if (history) detail = history;
+  else if (pause.fieldId === FORM_CHANGED_FIELD_ID) detail = FORM_CHANGED_LABEL;
   else if (!label || TOKEN_LABEL.test(label)) detail = "CAPTCHA token field read as a question";
   else if (unlabeled) detail = `unlabeled ${unlabeled[1]!.toLowerCase()} control`;
   else if (pause.fieldId === "site-security-code") detail = "site security code not found";

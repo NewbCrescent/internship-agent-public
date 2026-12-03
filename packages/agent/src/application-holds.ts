@@ -20,6 +20,14 @@ import { challengeNotSent, neverClickedNote } from "./unsubmitted-evidence";
 export const CHALLENGE_NOT_SENT_LABEL = "the site asked for a CAPTCHA after the submit click, so the form was not sent: finish it by hand (the agent never solves CAPTCHAs)";
 export const CHALLENGE_NOT_SENT_NOTICE = "The site asked for a CAPTCHA after the submit click, so the form was not sent. The agent never solves CAPTCHAs: finish this application by hand in your own browser.";
 export const NEVER_CLICKED_LABEL = "the run stopped before the final submit click, so nothing was sent: fix the cause, then reopen it with pnpm pipeline:retry --reopen-unsubmitted";
+/**
+ * (Track 144) FORM_CHANGED_FIELD in packages/browser handshake-executor.ts: the pause the submit-time check adds when
+ * answers the approval covered are no longer on the form; nothing was clicked. Kept local, like "site-security-code",
+ * so the notice stays free of the browser package.
+ */
+export const FORM_CHANGED_FIELD_ID = "form-changed";
+/** (Track 144) The board's label for such a run: an automation fault for the manager, never a site safeguard. */
+export const FORM_CHANGED_LABEL = "the approved answers were no longer on the application form at the submit click, so nothing was clicked: start it again with pnpm pipeline:retry --reopen-unsubmitted";
 
 export function holdIdentity(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -35,9 +43,11 @@ export function classifyOpenPauses<T extends HoldPause>(pauses: ReadonlyArray<T>
     const token = /^(?:g-recaptcha-response|h-captcha-response|cf-turnstile-response)(?:-\d+)?$/i.test(label);
     // (Track 122) A Workday error pause that says its field needs a value is the candidate's question.
     const workdayQuestion = isWorkdayRequiredFieldPause({ fieldId: pause.fieldId ?? "", label, question: pause.question, upload: pause.upload });
-    const fault = !workdayQuestion && (!label || token || /^Unlabeled \S+ control \d+$/i.test(label)
+    // (Track 144) The submit-time form-changed hold is the agent's own check, not a challenge the site showed: an automation fault for the manager.
+    const formChanged = pause.fieldId === FORM_CHANGED_FIELD_ID;
+    const fault = formChanged || (!workdayQuestion && (!label || token || /^Unlabeled \S+ control \d+$/i.test(label)
       || /::workday-error(?:-|::)|^\(workday errors\)$/i.test(pause.fieldId ?? "")
-      || /\(workday errors\)$|Workday did not answer/i.test(label) || pause.fieldId === "site-security-code");
+      || /\(workday errors\)$|Workday did not answer/i.test(label) || pause.fieldId === "site-security-code"));
     const correction = pause.safeguard && /^site-error-\d+$/.test(pause.fieldId ?? "");
     const kind = fault ? "fault" : correction ? "correction" : pause.safeguard ? "challenge" : "question";
     return [{ pause, index, kind }];

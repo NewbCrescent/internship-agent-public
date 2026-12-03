@@ -22,6 +22,9 @@
  * fresh absent receipt check is required (none for a never-clicked submit),
  * and the command runs it itself when the Gmail mailbox is set up (Track
  * 100). A posting is reopened only once after a CAPTCHA blocked its submit.
+ * --reopen-unsubmitted also cancels a run held because the answers its
+ * approval covered were no longer on the form at the submit click (nothing
+ * was clicked; at most twice per posting), so the next pass fills a fresh run.
  * --reopen-unsubmitted --candidate-verdict not-submitted --reason "<the
  * candidate's words>" with named --run references replaces that site
  * evidence with the candidate's own verdict that the run was not submitted.
