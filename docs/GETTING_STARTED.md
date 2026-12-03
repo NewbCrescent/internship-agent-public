@@ -1,3 +1,4 @@
+<!-- The same steps open PUBLIC-README.md (the public GitHub front page); change both together. -->
 # The easy way to use Internship Agent
 
 These steps take you from nothing to applications going out on their own.
