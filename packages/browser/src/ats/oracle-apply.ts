@@ -4,6 +4,7 @@ import { createCandidateReads, stillUnsolved, type CandidateReads } from "../can
 import { findVisibleChallengeIn } from "../challenge";
 import { rejectCookieConsent } from "../cookie-consent";
 import { ensureNameShim } from "../handshake-executor";
+import type { StopPartTarget } from "../stop-evidence";
 
 /**
  * Oracle Cloud HCM Candidate Experience's email and one-time-code (PIN)
@@ -43,6 +44,16 @@ import { ensureNameShim } from "../handshake-executor";
  * reject-first cookie dismissal (`rejectCookieConsent`) so direct-entry or
  * late-rendered cookie banners are rejected before clicking Next or Verify,
  * never clicking Accept.
+ *
+ * Track 142: the live stop capture of 2026-12-02 (Worthington, job <run id>)
+ * showed only the Easy Apply flow's undrawn shell, taken about 10 ms after
+ * the address changed. `easyApplyReady` now waits, without clicking, until
+ * the flow is drawn, and `openStandardApplication` clicks Oracle's own link
+ * from the flow to its standard application once (`a.quick-apply-flow__manually--link`
+ * in the `quick-apply-flow-pagination` and `quick-profile-import` templates
+ * of Oracle's public CE bundle 2607.26, route "apply-flow" at
+ * `/apply/section/1`), chosen by class, never by text. The link step is
+ * modelled until a live run confirms it.
  */
 export type OracleApplyScreen = "email" | "pin" | "identity" | "already-applied" | "captcha" | "loading" | "form" | "easy-apply" | "other";
 
@@ -221,6 +232,9 @@ export type OracleEmailResult =
   | { result: "unexpected" }
   | { result: "stuck"; detail: string; accepted: string | null };
 
+/** Track 142: what following Oracle's link from its Easy Apply flow to its standard application did. */
+export type OracleStandardLinkResult = { result: "form" } | { result: "no-link" } | { result: "not-opened"; screen: OracleApplyScreen };
+
 export type OraclePinResult = { result: "next"; screen: OracleApplyScreen } | { result: "wrong-code" } | { result: "not-entered" } | { result: "stuck" };
 
 export type OracleApplySteps = {
@@ -239,6 +253,19 @@ export type OracleApplySteps = {
    * false on another screen or after the timeout. Never clicks or types.
    */
   formReady(wait?: OracleWaitOptions): Promise<boolean>;
+  /**
+   * Track 142: on the Easy Apply screen, waits until Oracle has drawn it
+   * (countOracleEasyApplyDrawnIn above zero, the same count three reads in a
+   * row): true; false on another screen (not loading) or after the timeout.
+   * Never clicks or types.
+   */
+  easyApplyReady(wait?: OracleWaitOptions): Promise<boolean>;
+  /**
+   * Track 142: on the Easy Apply screen, clicks Oracle's own link to its
+   * standard application once (never anything else, never twice) and waits
+   * for the next screen.
+   */
+  openStandardApplication(wait?: OracleWaitOptions): Promise<OracleStandardLinkResult>;
 };
 
 const EMPTY: OracleInspection = {
@@ -282,6 +309,82 @@ export function countOracleFormControlsIn(root: Element): number {
   if (drawing) return 0;
   return Array.from(scope.querySelectorAll('input:not([type="hidden"]):not([type="file"]), textarea, select, ul.cx-select-pills-container button')).filter(counted).length;
 }
+
+/**
+ * Track 142: how drawn Oracle's Easy Apply flow is. Zero while a busy
+ * indicator with a non-empty box shows in the page's main region; otherwise
+ * the shown controls (inputs other than hidden ones, text areas, lists,
+ * buttons, links) there, outside Oracle Digital Assistant's chatbot and a
+ * cookie notice. Runs in the page; self-contained.
+ */
+export function countOracleEasyApplyDrawnIn(root: Element): number {
+  const scope = root.querySelector("main") ?? root;
+  const visibilityShown = (element: Element): boolean => {
+    const visibility = getComputedStyle(element).visibility;
+    return visibility !== "hidden" && visibility !== "collapse";
+  };
+  const busyShown = (element: Element): boolean => {
+    if (element.getClientRects().length === 0) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && visibilityShown(element);
+  };
+  const busy = Array.from(scope.querySelectorAll(
+    "quick-apply-flow-progress-bar, .indeterminate-progress-bar__container, oj-progress-bar, oj-progress-circle, dot-loader, .quick-apply-flow__resume-parsing-inprogress, .apply-flow-pagination__spinner"
+  )).some(busyShown);
+  if (busy) return 0;
+  const outside = (element: Element) => !element.closest('[id^="oda-"], .oda-chat-wrapper, [id*="cookie" i], [class*="cookie" i], #onetrust-consent-sdk');
+  return Array.from(scope.querySelectorAll('input:not([type="hidden"]), textarea, select, button, a[href], [role="button"]'))
+    .filter((element) => element.getClientRects().length > 0 && visibilityShown(element) && outside(element)).length;
+}
+
+/**
+ * Track 142: tags Oracle's own link from its Easy Apply flow to its standard
+ * application (`data-ia-oracle="standard"`): the one shown
+ * `.quick-apply-flow__manually a.quick-apply-flow__manually--link` in the
+ * page's main region outside the chatbot and a cookie notice, else the one
+ * of those inside `.quick-apply-flow-pagination`. True when one was tagged.
+ * Runs in the page; self-contained.
+ */
+export function tagOracleStandardLinkIn(root: Element): boolean {
+  const mark = "data-ia-oracle";
+  for (const old of Array.from(root.querySelectorAll(`[${mark}="standard"]`))) old.removeAttribute(mark);
+  const scope = root.querySelector("main") ?? root;
+  const shown = (element: Element): boolean => {
+    if (element.getClientRects().length === 0) return false;
+    const visibility = getComputedStyle(element).visibility;
+    return visibility !== "hidden" && visibility !== "collapse";
+  };
+  const links = Array.from(scope.querySelectorAll(".quick-apply-flow__manually a.quick-apply-flow__manually--link"))
+    .filter((link) => shown(link) && !link.closest('[id^="oda-"], .oda-chat-wrapper, [id*="cookie" i], [class*="cookie" i], #onetrust-consent-sdk'));
+  let chosen: Element | undefined;
+  if (links.length === 1) chosen = links[0];
+  else {
+    const inPagination = links.filter((link) => link.closest(".quick-apply-flow-pagination") !== null);
+    if (inPagination.length === 1) chosen = inPagination[0];
+  }
+  if (!chosen) return false;
+  chosen.setAttribute(mark, "standard");
+  return true;
+}
+
+/**
+ * Track 142: the parts of Oracle's Easy Apply flow a stop capture lists
+ * (stop-evidence.ts captureStopParts), selectors from the `quick-apply-flow`,
+ * `quick-profile-import`, `apply-flow-legal-disclaimer`, and
+ * `quick-apply-flow-pagination` templates of Oracle's public CE bundle
+ * 2607.26. The whole flow form comes last: it is kept only when nothing
+ * inside it was listed.
+ */
+export const ORACLE_EASY_APPLY_PARTS: ReadonlyArray<StopPartTarget> = [
+  { selector: ".apply-flow-profile-import", label: "profile import" },
+  { selector: ".apply-flow-full-page-agreement", label: "terms" },
+  { selector: ".quick-apply-flow-block__header", label: "header" },
+  { selector: ".apply-flow-block", label: "block" },
+  { selector: ".quick-apply-flow-pagination", label: "pagination" },
+  { selector: "div.quick-apply-flow__content", label: "summary" },
+  { selector: ".quick-apply-flow-checklist--fullpage", label: "checklist" },
+  { selector: "form.quick-apply-flow__content", label: "flow" }
+];
 
 /** The visible validation or alert text inside the email box's form, collapsed. Runs in the page. */
 function readEmailFormErrorIn(root: Element): string {
@@ -477,6 +580,54 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
         if (Date.now() >= deadline) return false;
         await page.waitForTimeout(pollMs).catch(() => undefined);
       }
+    },
+    async easyApplyReady(wait = {}) {
+      const timeoutMs = wait.timeoutMs ?? 30_000;
+      const pollMs = wait.pollMs ?? 250;
+      const deadline = Date.now() + timeoutMs;
+      let last = -1;
+      let steady = 0;
+      for (;;) {
+        const current = await read(page, reads);
+        if (current.screen !== "easy-apply" && current.screen !== "loading") return false;
+        let count = 0;
+        if (current.screen === "easy-apply") {
+          try {
+            await ensureNameShim(page);
+            count = await page.locator("body").evaluate(countOracleEasyApplyDrawnIn);
+          } catch {
+            count = 0;
+          }
+        }
+        if (current.screen === "easy-apply" && count > 0 && count === last) steady += 1;
+        else steady = current.screen === "easy-apply" && count > 0 ? 1 : 0;
+        last = count;
+        if (steady >= 3) return true;
+        if (Date.now() >= deadline) return false;
+        await page.waitForTimeout(pollMs).catch(() => undefined);
+      }
+    },
+    async openStandardApplication(wait = {}) {
+      const current = await read(page, reads);
+      if (current.screen !== "easy-apply") return { result: "no-link" };
+      // read() clears every data-ia-oracle tag, so the link is tagged right before its one click.
+      let found = false;
+      try {
+        await ensureNameShim(page);
+        found = await page.locator("body").evaluate(tagOracleStandardLinkIn);
+      } catch {
+        found = false;
+      }
+      if (!found) return { result: "no-link" };
+      try {
+        await clickVisible(page, tagged(page, "standard"));
+      } catch {
+        return { result: "not-opened", screen: await screen() };
+      }
+      const settled = await settle("easy-apply", wait);
+      if (!settled) return { result: "not-opened", screen: "easy-apply" };
+      if (settled.screen === "form") return { result: "form" };
+      return { result: "not-opened", screen: settled.screen };
     }
   };
 }

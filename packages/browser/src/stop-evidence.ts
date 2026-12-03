@@ -11,6 +11,7 @@ import { isBenignAlertText, stripUrlQuery } from "./submission-outcome";
  * page-level stop the page's main region with its iframes and Apply-like
  * controls). Every read is read-only: nothing is clicked, focused, typed,
  * tagged, or scrolled, and input values are never read.
+ * Track 142: an `element` request reads the region of one element the page lists by selector and index, and a stop can add up to 12 such parts (`captureStopParts`, listed in the page by `listStopPartsIn`).
  */
 
 export const STOP_KINDS = ["history-row", "unfillable-field", "unanswerable-question", "no-form", "run-failed", "step-transition"] as const;
@@ -19,7 +20,8 @@ export type StopKind = (typeof STOP_KINDS)[number];
 export type StopRegionRequest =
   | { kind: "field"; fieldId: string; label: string }
   | { kind: "section"; label: string }
-  | { kind: "page" };
+  | { kind: "page" }
+  | { kind: "element"; selector: string; index: number };
 
 export type StopFrame = { src: string; title: string; name: string; width: number; height: number; visible: boolean };
 export type StopControl = { tag: string; text: string; href: string | null; role: string | null; ariaLabel: string; disabled: boolean; visible: boolean };
@@ -30,6 +32,15 @@ export type StopCapture = { url: string; bodyText: string; alertText: string; re
 export const STOP_REGION_MAX_HTML = 12_000;
 const STOP_READ_TIMEOUT_MS = 5_000;
 const STOP_MAX_BODY_TEXT = 20_000;
+
+/** Track 142: one kind of part a stop capture lists (a CSS selector and the label its parts get). */
+export type StopPartTarget = { selector: string; label: string };
+/** Track 142: one listed part, by its target's selector and its index among that selector's matches. */
+export type StopPartRef = { selector: string; index: number; label: string };
+/** Track 142: one captured part: its label and its region (null when it could not be read). */
+export type StopPart = { label: string; region: StopRegion | null };
+/** The most parts one stop capture keeps (Track 142). */
+export const STOP_PARTS_MAX = 12;
 
 /**
  * Runs in the page (page.evaluate): self-contained, no outer references.
@@ -162,6 +173,17 @@ export function readStopRegionIn(request: StopRegionRequest): StopRegion {
           break;
         }
       }
+    }
+  } else if (request.kind === "element") {
+    let found: Element | null = null;
+    try {
+      found = document.querySelectorAll(request.selector)[request.index] ?? null;
+    } catch {
+      found = null;
+    }
+    if (found) {
+      anchor = found;
+      anchorKind = "element";
     }
   } else {
     const candidates: Array<[string, Element | null]> = [
@@ -304,6 +326,43 @@ export function readStopRegionIn(request: StopRegionRequest): StopRegion {
   return { anchor: region ? anchorKind : "none", html, truncated, frames, applyControls };
 }
 
+/**
+ * Runs in the page (page.evaluate): self-contained, no outer references.
+ * Track 142: lists the shown elements each target's selector matches, in
+ * target order, skipping one inside or around an element already chosen, at
+ * most 12 in all. Each gets its target's label and its 1-based ordinal among
+ * that target's chosen elements. Reads only.
+ */
+export function listStopPartsIn(targets: StopPartTarget[]): StopPartRef[] {
+  const MAX = 12;
+  const shown = (element: Element): boolean => {
+    if (element.getClientRects().length === 0) return false;
+    const style = getComputedStyle(element);
+    return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse";
+  };
+  const chosen: Element[] = [];
+  const refs: StopPartRef[] = [];
+  for (const target of targets) {
+    if (refs.length >= MAX) break;
+    let matches: Element[] = [];
+    try {
+      matches = Array.from(document.querySelectorAll(target.selector));
+    } catch {
+      continue;
+    }
+    let ordinal = 0;
+    for (const [index, element] of matches.entries()) {
+      if (refs.length >= MAX) break;
+      if (!shown(element)) continue;
+      if (chosen.some((other) => other.contains(element) || element.contains(other))) continue;
+      chosen.push(element);
+      ordinal += 1;
+      refs.push({ selector: target.selector, index, label: `${target.label} ${ordinal}` });
+    }
+  }
+  return refs;
+}
+
 /** A read that gives `fallback` when it rejects or takes longer than `ms`. */
 async function withTimeout<T>(read: () => Promise<T>, ms: number, fallback: T): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -348,4 +407,24 @@ export async function captureStopEvidence(page: BrowserPage, request: StopRegion
   }
   const region = await captureStopRegion(page, request);
   return { url, bodyText, alertText, region };
+}
+
+/**
+ * Track 142: lists the parts the targets name (`page.stopParts`) and reads
+ * each one's region with an `element` request, at most STOP_PARTS_MAX. Never
+ * throws, never clicks or types; [] when the page cannot list or read regions.
+ */
+export async function captureStopParts(page: BrowserPage, targets: ReadonlyArray<StopPartTarget>): Promise<StopPart[]> {
+  const parts: StopPart[] = [];
+  try {
+    if (!page.stopParts || !page.stopRegion) return parts;
+    const refs = await withTimeout<StopPartRef[]>(() => page.stopParts!(targets), STOP_READ_TIMEOUT_MS, []);
+    for (const ref of refs.slice(0, STOP_PARTS_MAX)) {
+      const region = await captureStopRegion(page, { kind: "element", selector: ref.selector, index: ref.index });
+      parts.push({ label: ref.label, region });
+    }
+    return parts;
+  } catch {
+    return parts;
+  }
 }

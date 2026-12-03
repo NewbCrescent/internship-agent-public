@@ -155,6 +155,21 @@ function questionStop(pause: PauseRecord): boolean {
   return !pause.question.startsWith("The agent could not fill");
 }
 
+/** (Track 141) The page-failure question a fill that timed out leaves (unfilledPause, packages/browser/src/handshake-executor.ts). */
+const FILL_TIMEOUT_QUESTION = /^The agent could not fill "[\s\S]*": the field did not respond in time\. Answer it here, or fill it in the browser\.$/;
+
+/**
+ * (Track 141) Whether the stop re-check may settle this page failure from the profile or a saved fact: an open,
+ * non-sensitive question pause with a recorded field kind whose only failure was a fill that timed out. A continue fills
+ * the field again. The AI review never looks at it (stopEligible stays false).
+ */
+export function fillTimeoutStop(pause: PauseRecord): boolean {
+  if (pause.status !== "open" || pause.safeguard || pause.upload || pause.sensitive || !pause.fieldKind) return false;
+  if (pause.fieldId === ATTACHED_RESUME_FIELD_ID || pause.fieldId === "site-security-code" || isWorkdayErrorPauseId(pause.fieldId)) return false;
+  if (classifyOpenPauses([pause])[0]?.kind !== "question") return false;
+  return FILL_TIMEOUT_QUESTION.test(pause.question);
+}
+
 /**
  * Whether the AI review of a pause batch may look at this pause: one the
  * re-check may look at, on a field that is not a demographic one, a contact or

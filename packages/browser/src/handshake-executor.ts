@@ -69,7 +69,7 @@ import {
   type SecurityCodeLookup,
   type SecurityCodeLookupResult
 } from "./submission-outcome";
-import { readStopRegionIn, type StopRegion, type StopRegionRequest } from "./stop-evidence";
+import { listStopPartsIn, readStopRegionIn, type StopPartRef, type StopPartTarget, type StopRegion, type StopRegionRequest } from "./stop-evidence";
 import {
   clickStandingDialogButton,
   readStandingDialogsIn,
@@ -167,6 +167,8 @@ export type BrowserPage = {
   clickDialogButton?(tag: string, name: string): Promise<"hidden" | "still-shown" | "failed">;
   /** Track 42: a bounded, sanitized excerpt of the page region a stop concerns (stop-evidence.ts readStopRegionIn), read without clicking, focusing, or typing; input values are never read. */
   stopRegion?(request: StopRegionRequest): Promise<StopRegion>;
+  /** Track 142: the visible parts the targets name, listed for stop evidence (stop-evidence.ts listStopPartsIn); read-only. */
+  stopParts?(targets: ReadonlyArray<StopPartTarget>): Promise<StopPartRef[]>;
   /** Visible error or alert text, read after a submit that showed no confirmation. */
   alertText?(): Promise<string>;
   /**
@@ -1532,6 +1534,10 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     stopRegion: async (request) => {
       await ensureScopeShim();
       return page.evaluate(readStopRegionIn, request);
+    },
+    stopParts: async (targets) => {
+      await ensureScopeShim();
+      return page.evaluate(listStopPartsIn, [...targets]);
     },
     alertText: async () => {
       try {

@@ -84,13 +84,21 @@ function promptOptionsShown(body: Element, pick: string | null): string[] {
   return texts;
 }
 
-/** Reads until two reads POLL_MS apart agree on a non-empty list; the last read when the time runs out. */
+/** (Track 141) A list's prompt row ("Select One", "Select…", "Please select", "--"), never an option. */
+const PROMPT_ROW = /^(?:select(?: one)?|please select(?: one)?|choose(?: one)?)(?:\s*(?:\.\.\.|…))?$|^-+$/i;
+
+/**
+ * Reads until two reads POLL_MS apart agree on a list with at least one option besides its prompt row ("Select One"),
+ * whose options may load after the click (Track 141: Workday's education Degree list on Philips and Proofpoint); the
+ * last read when the time runs out.
+ */
 export async function settleWorkdayOptions(page: Page, read: () => Promise<string[]>, timeoutMs = LIST_WAIT_MS): Promise<string[]> {
   const deadline = Date.now() + timeoutMs;
   let previous: string[] = [];
   for (;;) {
     const now = await read();
-    if (now.length > 0 && previous.length > 0 && now.join("\n") === previous.join("\n")) return now;
+    const loaded = now.some((text) => !PROMPT_ROW.test(text.trim()));
+    if (loaded && previous.length > 0 && now.join("\n") === previous.join("\n")) return now;
     previous = now;
     if (Date.now() >= deadline) return now;
     await page.waitForTimeout(POLL_MS);

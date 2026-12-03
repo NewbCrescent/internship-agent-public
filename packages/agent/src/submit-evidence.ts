@@ -18,8 +18,10 @@ import {
 import {
   capturePostSubmitEvidence,
   captureStopEvidence,
+  captureStopParts,
   captureWorkdayEvidence,
   COVERING_DIALOG_REASON,
+  ORACLE_EASY_APPLY_PARTS,
   runTracesRoot,
   STOP_KINDS,
   stopEvidenceRoot,
@@ -30,6 +32,8 @@ import {
   type PostSubmitEvidence,
   type RunTraceResult,
   type StopKind,
+  type StopPart,
+  type StopPartTarget,
   type StopRegion,
   type StopRegionRequest,
   type UnfilledField,
@@ -716,6 +720,9 @@ const WORKDAY_UNFILLED = /^The agent could not fill "[\s\S]*?": ([\s\S]*?)\. Ans
 const PLAYWRIGHT_ERROR = /^(?:locator|page|frame|elementHandle|keyboard|mouse|browserContext|browser|jsHandle)\.[A-Za-z]+: /;
 const NO_FORM_ERROR = /^No application form was (?:found|reached) at /;
 
+/** Track 142: one part of a stop capture, as stored: its label and its region. */
+export const stopPartFileSchema = z.object({ label: z.string().max(60), region: stopRegionSchema.nullable() });
+
 /** One stop capture, as stored: every text redacted and clipped, every list cut to its bound. */
 export const stopEvidenceFileSchema = z.object({
   version: z.literal(1),
@@ -731,13 +738,22 @@ export const stopEvidenceFileSchema = z.object({
   alertText: z.string().max(1_000),
   text: z.string().max(MAX_TEXT),
   screenshot: z.string().nullable(),
-  region: stopRegionSchema.nullable()
+  region: stopRegionSchema.nullable(),
+  /** Track 142: parts captured beside the region (Oracle's Easy Apply flow); null on other stops and older files. */
+  parts: z.array(stopPartFileSchema).max(12).nullable().default(null)
 });
 
 export type StoredStopEvidence = z.infer<typeof stopEvidenceFileSchema>;
 
 /** One stop to capture: its kind, the agent's reason, the field's label, and the page region it concerns. */
-export type StopRequest = { kind: StopKind; reason: string; fieldLabel: string | null; region: StopRegionRequest };
+export type StopRequest = {
+  kind: StopKind;
+  reason: string;
+  fieldLabel: string | null;
+  region: StopRegionRequest;
+  /** Track 142: element parts captured beside the region (at most 12). */
+  parts?: ReadonlyArray<StopPartTarget>;
+};
 
 /**
  * The stops a generic fill leaves: each field the page would not take (not a
@@ -812,8 +828,12 @@ export function workdayStops(walk: WorkdayWalkResult): StopRequest[] {
 /**
  * Oracle email-step stops before any code is typed (Track 63): the step's page is captured. Code-entry stops never are.
  * Track 120: Easy Apply stops (after the email step or on opening the flow) are captured too; the page carries no code, and digit runs are redacted anyway.
+ * Track 142: so is a standard-application link from the Easy Apply flow that did not open the form.
  */
-const ORACLE_EMAIL_STEP_STOP = /^Oracle Cloud HCM at \S+(?:: its email step did not show the expected email box| did not move past its email step| showed a step after its email step that the agent does not recognize|: the email step's Next button| opened its Easy Apply application after the email step| shows its Easy Apply application)/;
+const ORACLE_EMAIL_STEP_STOP = /^Oracle Cloud HCM at \S+(?:: its email step did not show the expected email box| did not move past its email step| showed a step after its email step that the agent does not recognize|: the email step's Next button| opened its Easy Apply application after the email step| shows its Easy Apply application|: the link from its Easy Apply application)/;
+
+/** Track 142: the Easy Apply stops, whose capture adds the flow's parts (ORACLE_EASY_APPLY_PARTS). */
+const ORACLE_EASY_APPLY_STOP = /^Oracle Cloud HCM at \S+(?: opened its Easy Apply application after the email step| shows its Easy Apply application|: the link from its Easy Apply application)/;
 
 /**
  * The stop a thrown error is: `no-form` for "No application form was found
@@ -825,7 +845,12 @@ const ORACLE_EMAIL_STEP_STOP = /^Oracle Cloud HCM at \S+(?:: its email step did 
 export function failureStop(error: unknown): StopRequest | null {
   if (!(error instanceof Error)) return null;
   if (NO_FORM_ERROR.test(error.message)) return { kind: "no-form", reason: error.message, fieldLabel: null, region: { kind: "page" } };
-  if (ORACLE_EMAIL_STEP_STOP.test(error.message)) return { kind: "step-transition", reason: error.message, fieldLabel: null, region: { kind: "page" } };
+  if (ORACLE_EMAIL_STEP_STOP.test(error.message)) {
+    return {
+      kind: "step-transition", reason: error.message, fieldLabel: null, region: { kind: "page" },
+      ...(ORACLE_EASY_APPLY_STOP.test(error.message) ? { parts: ORACLE_EASY_APPLY_PARTS } : {})
+    };
+  }
   if (error.name === "TimeoutError" || PLAYWRIGHT_ERROR.test(error.message)) {
     const first = (error.message.replace(/\u001b\[[0-9;]*m/g, "").split(/\n|Call log:/)[0] ?? "").trim();
     return { kind: "run-failed", reason: clip(`${error.name}: ${first}`, 300), fieldLabel: null, region: { kind: "page" } };
@@ -858,6 +883,7 @@ async function saveOneStop(input: SaveStopEvidenceInput, stop: StopRequest, scru
   chmodSync(root, 0o700);
   chmodSync(dir, 0o700);
   const capture = await captureStopEvidence(page, stop.region);
+  const parts: StopPart[] = stop.parts && stop.parts.length > 0 ? await captureStopParts(page, stop.parts) : [];
   const screenshotPath = join(dir, "screenshot.png");
   let screenshotSaved = false;
   try {
@@ -881,7 +907,10 @@ async function saveOneStop(input: SaveStopEvidenceInput, stop: StopRequest, scru
     alertText: text(capture.alertText, 1_000),
     text: redactEvidenceText(scrub(capture.bodyText)),
     screenshot: screenshotSaved ? "screenshot.png" : null,
-    region: sanitizeStopRegion(capture.region, scrub)
+    region: sanitizeStopRegion(capture.region, scrub),
+    parts: parts.length > 0
+      ? parts.slice(0, 12).map((part) => ({ label: clip(redactNoticeText(scrub(part.label)), 60), region: sanitizeStopRegion(part.region, scrub) }))
+      : null
   } satisfies StoredStopEvidence);
   writePrivateAtomic(join(dir, "evidence.json"), JSON.stringify(stored, null, 2) + "\n");
   const status = getJobPosting(database, run.jobId)?.status ?? "APPLYING";
@@ -1027,6 +1056,22 @@ const STOP_TEXT: Record<StopKind, string> = {
   "step-transition": "a Workday or Oracle step did not move on or could not be read"
 };
 
+/** The lines `pnpm run:evidence` prints for a stop capture's parts (Track 142); [] when none are stored. */
+export function describeStopParts(parts: StoredStopEvidence["parts"]): string[] {
+  if (parts === null || parts.length === 0) return [];
+  const lines = [`Parts: ${parts.length}`];
+  for (const part of parts) {
+    if (part.region === null) {
+      lines.push(`  - ${part.label}: not read`);
+    } else {
+      const summary = [part.region.anchor, `${part.region.html.length} characters`, part.region.truncated ? "cut at the cap" : ""].filter(Boolean).join(", ");
+      lines.push(`  - ${part.label} (${summary}):`);
+      lines.push(`    ${part.region.html || "(empty)"}`);
+    }
+  }
+  return lines;
+}
+
 /** The lines `pnpm run:evidence` prints for one stop capture, after its heading and run line. */
 export function describeStopEvidence(entry: StoredStopEvidence & { dir: string }): string[] {
   const lines = [`URL: ${entry.url || "(none)"}`, `Stop: ${entry.kind} — ${entry.reason}`];
@@ -1055,6 +1100,7 @@ export function describeStopEvidence(entry: StoredStopEvidence & { dir: string }
       }
     }
   }
+  lines.push(...describeStopParts(entry.parts));
   lines.push(entry.screenshot ? `Screenshot: ${join(entry.dir, entry.screenshot)}` : "Screenshot: not saved");
   lines.push("Visible text (redacted):");
   lines.push(entry.text);

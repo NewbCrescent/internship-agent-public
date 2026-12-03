@@ -61,7 +61,8 @@ const MAPPER_ROWS: MapperRow[] = [
   ["Still Student?", "UNMAPPED"],
   ["What is your current academic year?", "UNMAPPED"],
   ["What will your current academic standing be at the time this internship begins?", "UNMAPPED"],
-  ["What is your highest level of education completed?", "UNMAPPED"],
+  // (Track 141) The saved highest_education_completed fact now answers it (no saved answer stated it before).
+  ["What is your highest level of education completed?", "highest_education_completed"],
   ["Are you able to work out of Fixture City?", "UNMAPPED"],
   ["Do you require sponsorship?", "AMBIGUOUS"],
   ["Have you completed your junior year of study (i.e., are you entering your senior year) or are you a graduate student?", "UNMAPPED"]

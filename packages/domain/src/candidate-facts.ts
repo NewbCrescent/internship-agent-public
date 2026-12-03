@@ -77,6 +77,24 @@ const skillSetValueSchema = z
     return items.length <= 60 && items.every((item) => item.length >= 1 && item.length <= 200);
   }, "A skill list names 1 to 60 items separated by \";\".");
 
+/** (Track 141) The levels a saved highest_education_completed may hold. */
+export const HIGHEST_EDUCATION_LEVELS = ["High School Diploma", "Associate's Degree", "Bachelor's Degree", "Master's Degree", "Doctorate"] as const;
+
+const HIGHEST_EDUCATION_ASKED = /\bhighest (?:level of )?(?:education(?:al)?(?: level)?|degree(?: or diploma)?|diploma(?: or degree)?)\b/;
+const EDUCATION_COMPLETED = /\b(?:completed|received|earned|attained|obtained|achieved)\b/;
+const EDUCATION_NOT_YET = /\b(?:pursu\w*|in progress|working (?:towards?|on)|enrolled|currently (?:attending|studying)|will (?:have|be|hold|receive|complete|earn)|expect\w*|anticipat\w*|plan(?:ned)? to|upon|once you|by the (?:start|time)|at the (?:start|time) of|after (?:you )?graduat\w*)\b/;
+
+/**
+ * (Track 141) Whether a question asks for the highest level of education the candidate has completed or received
+ * ("What is your highest level of education completed?", "What is the highest level of education you've received?"),
+ * never a degree pursued, expected, or held at a later time.
+ */
+export function isHighestEducationCompletedQuestion(question: string): boolean {
+  const text = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’ʼ]/g, "'").replace(/\s+/g, " ").trim();
+  if (text.length === 0 || text.length > 400) return false;
+  return HIGHEST_EDUCATION_ASKED.test(text) && EDUCATION_COMPLETED.test(text) && !EDUCATION_NOT_YET.test(text);
+}
+
 export const factDefinitions = {
   willing_to_relocate: {
     label: "Willing to relocate",
@@ -600,6 +618,17 @@ export const factDefinitions = {
     reusePolicy: "auto",
     explicitUserSourceRequired: true
   },
+  // (Track 141) The highest level of education completed, saved only from the candidate's own answer (pnpm profile:answers
+  // --promote); a list takes its one option naming it only while the run's graduation date is ahead (fact-options.ts).
+  highest_education_completed: {
+    label: "Highest level of education completed",
+    valueType: "text",
+    valueSchema: z.enum(HIGHEST_EDUCATION_LEVELS),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
   salary_expectation: {
     label: "Salary expectation",
     valueType: "text",
@@ -668,7 +697,8 @@ export const candidateFactKeySchema = z.enum([
   "act_score",
   "act_taken",
   "prior_internships_count",
-  "has_outstanding_offers"
+  "has_outstanding_offers",
+  "highest_education_completed"
 ]);
 
 export type CandidateFactKey = z.infer<typeof candidateFactKeySchema>;
@@ -758,18 +788,29 @@ export function formatFactValue(value: CandidateFactValue): string {
   return value;
 }
 
-/** (Track 79) Keys a saved question-memory answer may be promoted to (pnpm profile:answers --promote). */
-export const PROMOTABLE_FACT_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["sat_score", "act_score"]);
+/**
+ * (Track 79) Keys a saved question-memory answer may be promoted to (pnpm profile:answers --promote); (Track 141) also
+ * highest_education_completed.
+ */
+export const PROMOTABLE_FACT_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["sat_score", "act_score", "highest_education_completed"]);
 
 const PROMOTABLE_SCORE = /^\s*(\d{1,4})\s*(?:\((sat|act)\))?\s*$/i;
 
 /**
  * (Track 79) The canonical fact value a saved question-memory answer gives a promotable key, or why it does not:
  * "1234" or "1234 (SAT)" for sat_score, "30" or "30 (ACT)" for act_score. A tag must name the key's test; without one
- * the saved question must name only that test. The value must pass the key's schema. Reasons never contain the value.
+ * the saved question must name only that test. The value must pass the key's schema. (Track 141) highest_education_completed
+ * takes an answer naming one of HIGHEST_EDUCATION_LEVELS exactly, only when its question asks for the highest level of
+ * education completed or received. Reasons never contain the value.
  */
 export function promotableFactValue(key: CandidateFactKey, question: string, answer: string): { value: string } | { reason: string } {
   if (!PROMOTABLE_FACT_KEYS.has(key)) return { reason: `${key} is not a key a saved answer can be promoted to.` };
+  if (key === "highest_education_completed") {
+    if (!isHighestEducationCompletedQuestion(question)) return { reason: "The saved answer's question does not ask for the highest level of education completed or received." };
+    const wanted = answer.normalize("NFKC").replace(/[‘’ʼ]/g, "'").replace(/\s+/g, " ").trim().replace(/\.$/, "").toLocaleLowerCase("en-US");
+    const level = HIGHEST_EDUCATION_LEVELS.find((entry) => entry.toLocaleLowerCase("en-US") === wanted);
+    return level ? { value: level } : { reason: "The saved answer is not one of the education levels this fact records." };
+  }
   const test = key === "sat_score" ? "sat" : "act";
   const other = test === "sat" ? "act" : "sat";
   const match = PROMOTABLE_SCORE.exec(answer);

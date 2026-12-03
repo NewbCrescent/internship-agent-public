@@ -143,13 +143,15 @@ type Script = {
   at?: { url: string; controls: RawControl[]; body: string };
   /** What `oracle.screen()` reads before the email step (default "email"). */
   screen?: OracleApplyScreen;
+  /** Track 142: the Easy Apply flow's standard-application link opens the section (`form`), does not (`stuck`), or is absent (`none`, the default). */
+  standard?: "form" | "stuck" | "none";
 };
 
 /** An in-memory page at Oracle's email step whose `oracle` steps follow the script and switch to the section form. */
 function oraclePage(script: Script = {}) {
   const filled = new Map<string, string>();
   const state = { url: EMAIL_STEP, controls: EMAIL_CONTROLS, body: "You don't need to have an account\nEmail Address\nNext", submitted: false };
-  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0, attempts: 0 };
+  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0, attempts: 0, easyReady: 0, standard: 0 };
   if (script.lateSection) Object.assign(state, { url: SECTION, controls: [] as RawControl[], body: "Job application form" });
   if (script.at) Object.assign(state, script.at);
   const toForm = () => Object.assign(state, { url: SECTION, controls: script.section ?? SECTION_CONTROLS, body: "Contact Information\nFirst Name\nSubmit" });
@@ -189,6 +191,18 @@ function oraclePage(script: Script = {}) {
       // Oracle draws the section's blocks after the page loads.
       if (script.lateSection) toForm();
       return true;
+    },
+    async easyApplyReady() {
+      calls.easyReady += 1;
+      return true;
+    },
+    async openStandardApplication() {
+      if ((script.standard ?? "none") === "none") return { result: "no-link" };
+      calls.standard += 1;
+      if (script.standard === "stuck") return { result: "not-opened", screen: "easy-apply" };
+      toForm();
+      screen = "form";
+      return { result: "form" };
     }
   };
   const page: BrowserPage & { oracle: OracleApplySteps } = {
@@ -588,6 +602,61 @@ describe("Track 120", () => {
     expect(filled.size).toBe(0);
     expect(getBrowserRuns(jobId, database)).toEqual([]);
     expect(eventDetails(database, jobId).filter((detail) => detail === CONSENT_EVENT)).toHaveLength(1);
+    expect(calls.easyReady).toBe(1);
+    expect(calls.standard).toBe(0);
+    database.close();
+  });
+});
+
+describe("Track 142", () => {
+  const EASY_OPENED_EVENT = `Opened the standard application from Oracle's Easy Apply application (Oracle Cloud HCM at ${HOST})`;
+
+  it("follows the Easy Apply flow's standard-application link after the email step and fills the section", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, filled, calls } = oraclePage({ email: "easy-apply", standard: "form" });
+    const { run } = await start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory));
+    expect(run.status).toBe("awaiting-approval");
+    expect(filled.get("firstName")).toBe("Jordan");
+    expect(filled.get("lastName")).toBe("Rivera");
+    expect(filled.get("email")).toBe(EMAIL);
+    expect(filled.has("phone")).toBe(true);
+    const events = eventDetails(database, jobId);
+    expect(events.filter((detail) => detail === EASY_OPENED_EVENT)).toHaveLength(1);
+    expect(events.filter((detail) => detail === CONSENT_EVENT)).toHaveLength(1);
+    expect(calls.easyReady).toBe(1);
+    expect(calls.standard).toBe(1);
+    database.close();
+  });
+
+  it("stops with a fixed reason when the standard-application link does not open the form, saving no run", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const before = jobStatus(database, jobId);
+    const { page, filled, calls } = oraclePage({ email: "easy-apply", standard: "stuck" });
+    const stopped = start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory));
+    await expect(stopped).rejects.toBeInstanceOf(AutomaticRunStopped);
+    const error = await stopped.catch((caught: unknown) => caught as Error);
+    expect(error.message).toBe(
+      `Oracle Cloud HCM at ${HOST}: the link from its Easy Apply application to its standard application did not open the application form (at /hcmUI/CandidateExperience/en/sites/CX_1/job/10001/easy-apply); nothing was entered. Apply in your own browser.`
+    );
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    expect(filled.size).toBe(0);
+    expect(jobStatus(database, jobId)).toBe(before);
+    expect(calls.standard).toBe(1);
+    database.close();
+  });
+
+  it("follows the standard-application link when the run opens at the Easy Apply flow", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, calls } = oraclePage({
+      at: { url: `${JOB}/easy-apply`, controls: SECTION_CONTROLS, body: "Contact information" }, screen: "easy-apply", standard: "form"
+    });
+    const { run } = await start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory));
+    expect(run.status).toBe("awaiting-approval");
+    expect(calls.submitEmail).toEqual([]);
+    expect(calls.standard).toBe(1);
     database.close();
   });
 });

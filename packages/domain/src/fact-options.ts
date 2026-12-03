@@ -26,8 +26,10 @@ import { startDateSessionOption, type AvailabilityWindow } from "./term-availabi
  * visa-class list), previous employment, relatives, full-time enrollment, and on-site work. (Track 87) The saved
  * number of previous internships picks the one count option holding it, or answers an "at least one previous
  * internship" Yes/No. (Track 89) A bare-year graduation list, own-relocation wording, a "Not applicable" visa kind, the
- * role's own location in a relocation question, and the saved test's own score scale. Each rule returns null rather
- * than guess, so the field pauses.
+ * role's own location in a relocation question, and the saved test's own score scale. (Track 141) A graduation list
+ * whose every term leaves out the saved date takes its one bare "Other", and a saved highest education level picks the
+ * one high-school diploma option only while the run's graduation date is ahead and no partial-college option is offered.
+ * Each rule returns null rather than guess, so the field pauses.
  */
 
 /** Keys whose saved value picks an offered option by a rule (planner: factOptionDecision). */
@@ -44,7 +46,9 @@ export const FACT_OPTION_KEYS: ReadonlySet<string> = new Set([
   "act_taken",
   "county",
   // (Track 87)
-  "prior_internships_count"
+  "prior_internships_count",
+  // (Track 141)
+  "highest_education_completed"
 ]);
 
 /**
@@ -63,6 +67,8 @@ export type FactOptionContext = {
   regionCode?: string;
   /** (Track 124) the saved availability window, for dated session lists */
   window?: AvailabilityWindow;
+  /** (Track 141) the run profile's graduation date is after today, so a saved high-school level is still the highest completed. */
+  graduationAhead?: boolean;
 };
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -611,24 +617,59 @@ export function graduationOptionsMiss(options: readonly string[], date: string):
   const month = Number(match[2]);
   if (month < 1 || month > 12) return false;
   const value = Number(match[1]) * 12 + month - 1;
-  const ranges: { from: number; to: number }[] = [];
-  for (const option of options) {
-    const key = optionKey(option);
-    const months = graduationTermMonths(option) ?? yearMonths(key);
-    if (months) {
-      ranges.push(months);
-      continue;
-    }
-    const range = DATE_RANGE.exec(key);
-    if (!range) continue;
-    const m1 = monthIndex(range[1]!);
-    const m2 = monthIndex(range[3]!);
-    if (m1 < 0 || m2 < 0) continue;
-    const from = Number(range[2]) * 12 + m1;
-    const to = Number(range[4]) * 12 + m2;
-    if (to >= from) ranges.push({ from, to });
-  }
+  const ranges = options.map(graduationOptionMonths).filter((months): months is { from: number; to: number } => months !== null);
   return ranges.length >= 2 && ranges.every(({ from, to }) => value < from || to < value);
+}
+
+/** The months a graduation option covers as graduationOptionsMiss reads it (a term, a bare year, or a month-year range); null otherwise. */
+function graduationOptionMonths(option: string): { from: number; to: number } | null {
+  const key = optionKey(option);
+  const months = graduationTermMonths(option) ?? yearMonths(key);
+  if (months) return months;
+  const range = DATE_RANGE.exec(key);
+  if (!range) return null;
+  const m1 = monthIndex(range[1]!);
+  const m2 = monthIndex(range[3]!);
+  if (m1 < 0 || m2 < 0) return null;
+  const from = Number(range[2]) * 12 + m1;
+  const to = Number(range[4]) * 12 + m2;
+  return to >= from ? { from, to } : null;
+}
+
+const BARE_OTHER = /^other$/;
+const PROMPT_ROW = /^(?:select(?: one)?|please select(?: one)?|choose(?: one)?)(?:\s*(?:\.\.\.|…))?$|^-+$/;
+
+/**
+ * (Track 141) The one bare "Other" of a graduation list whose every other option reads as months (a term, a bare year, or a
+ * month-year range) and leaves out the saved date: Verkada's "Sept - Dec 2027 | … | Sept - Dec 2028 | Other" for a May 2029
+ * graduation. Null when another option does not read, fewer than two read, one holds the date, or there is not exactly one "Other".
+ */
+export function graduationOtherOption(options: readonly string[], date: string): string | null {
+  const rows = options.map((option) => ({ option, key: optionKey(option).replace(/[.:]+$/, "").trim() }))
+    .filter(({ key }) => key !== "" && !PROMPT_ROW.test(key));
+  const others = rows.filter(({ key }) => BARE_OTHER.test(key));
+  if (others.length !== 1) return null;
+  const terms = rows.filter(({ key }) => !BARE_OTHER.test(key)).map(({ option }) => option);
+  if (terms.length < 2 || terms.some((option) => graduationOptionMonths(option) === null)) return null;
+  return graduationOptionsMiss(terms, date) ? others[0]!.option : null;
+}
+
+// (Track 141) A high-school diploma option (also "… / GED", "or equivalency diploma"); never "Some High School", incomplete, or in progress.
+const HIGH_SCHOOL_OPTION = /\b(?:high school|secondary school)\b/;
+const HIGH_SCHOOL_PARTIAL = /\b(?:some|incomplete|no diploma|not (?:yet )?complet\w*|in progress|attending|current\w*|non-?graduate)\b/;
+// An option a current university student could also take as their highest level ("Some College", "College coursework", "Currently enrolled").
+const PARTIAL_COLLEGE = /\bsome (?:college|university|post-?secondary|higher education|undergraduate)\b|\b(?:college|university|undergraduate) (?:coursework|credits?)\b|\bcurrently (?:enrolled|attending)\b|\bin progress\b/;
+
+/**
+ * (Track 141) The one option naming a saved highest education level: today only "High School Diploma", only while the run's
+ * graduation date is ahead, and never on a list that also offers a partial-college option. Null otherwise (the field pauses).
+ */
+export function highestEducationOption(value: string, options: readonly string[], graduationAhead: boolean): string | null {
+  if (value !== "High School Diploma" || !graduationAhead) return null;
+  const rows = options.map((option) => ({ option, key: optionKey(option) }));
+  if (rows.some(({ key }) => PARTIAL_COLLEGE.test(key))) return null;
+  const hits = rows.filter(({ key }) => HIGH_SCHOOL_OPTION.test(key) && !HIGH_SCHOOL_PARTIAL.test(key));
+  return hits.length === 1 ? hits[0]!.option : null;
 }
 
 /** (Track 124) a graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date. */
@@ -723,6 +764,9 @@ export function factOption(key: string, value: boolean | string, options: readon
     if (option) return { option, reason: `Your graduation date falls in "${option}".` };
     const month = context.question && isGraduationMonthQuestion(context.question) ? graduationMonthOption(options, value) : null;
     if (month) return { option: month, reason: `Your graduation month is "${month}".` };
+    // (Track 141) Every offered term leaves out the date and the list offers one bare "Other".
+    const other = graduationOtherOption(options, value);
+    if (other) return { option: other, reason: `None of the offered terms holds your graduation date, so "${other}".` };
     const near = context.closest ? closestGraduationOption(options, value) : null;
     return near ? { option: near, reason: `"${near}" is the closest offered date to your graduation date.` } : null;
   }
@@ -752,6 +796,10 @@ export function factOption(key: string, value: boolean | string, options: readon
     }
     const option = internshipCountOption(count, options);
     return option ? { option, reason: `Your saved number of previous internships falls in "${option}".` } : null;
+  }
+  if (key === "highest_education_completed" && typeof value === "string") {
+    const option = highestEducationOption(value, options, context.graduationAhead === true);
+    return option ? { option, reason: "Your saved highest level of education completed, while your graduation date is still ahead." } : null;
   }
   return null;
 }

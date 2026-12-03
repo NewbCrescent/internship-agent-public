@@ -1,0 +1,232 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { getBrowserRun, getCurrentFact, listApplicationEvents, LOCAL_CANDIDATE_ID, saveBrowserRun, saveCandidateFact, updateBrowserRun, type SaveCandidateFactInput } from "@internship-agent/db";
+import type { BrowserRun, PauseRecord } from "@internship-agent/domain";
+import { answerRunPause, DeterministicQuestionMapper, recheckRunPauses, startBrowserRun } from "@internship-agent/agent";
+
+import { buildScoreboard } from "../../packages/agent/src/pipeline-scoreboard";
+import { approvedJobId, cleanupTemporaryDirectories, disposableWorkspace, fakePage } from "./application-record-fixture";
+
+/**
+ * Track 141 against disposable workspaces: board blockers a saved fact or the profile already settles. Wordings and
+ * option lists modelled on stored pause labels and options (captured 2026-12-03, read-only); every name, place, phone
+ * number, and date is fictional. No browser, no network, no model.
+ */
+
+type Workspace = { database: DatabaseSync; dataDir: string; jobId: string };
+
+const savedManual = process.env.INTERNSHIP_AGENT_MANUAL_ONLY;
+
+beforeEach(() => {
+  delete process.env.INTERNSHIP_AGENT_MANUAL_ONLY;
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    throw new Error("No network in this suite.");
+  }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  if (savedManual === undefined) delete process.env.INTERNSHIP_AGENT_MANUAL_ONLY;
+  else process.env.INTERNSHIP_AGENT_MANUAL_ONLY = savedManual;
+  cleanupTemporaryDirectories();
+});
+
+function saveFact(database: DatabaseSync, input: Pick<SaveCandidateFactInput, "key" | "scope" | "value"> & Partial<SaveCandidateFactInput>) {
+  saveCandidateFact(database, {
+    candidateId: LOCAL_CANDIDATE_ID, source: "user", sourceDetail: { kind: "profile" }, confidence: 1, rememberedAt: "2026-12-03T00:00:00.000Z", ...input
+  });
+}
+
+/** A workspace whose posting is in Fixture City, U.S. (approvedJobId saves authorized_to_work US Yes and requires_sponsorship US No). */
+function workspace(): Workspace {
+  const { database, dataDir } = disposableWorkspace();
+  const jobId = approvedJobId(database);
+  database.prepare("UPDATE job_locations SET city = 'Fixture City', country_code = 'US' WHERE job_id = ?").run(jobId);
+  return { database, dataDir, jobId };
+}
+
+function questionPause(label: string, fieldId: string, overrides: Partial<PauseRecord> = {}): PauseRecord {
+  return {
+    fieldId, label, question: `How should "${label}" be answered?`, suggestedKey: null, suggestedScope: null,
+    safeguard: false, sensitive: false, upload: false, status: "open", answer: null, draft: null,
+    fieldKind: "select", options: ["Select One", "Yes", "No"], ...overrides
+  };
+}
+
+async function heldRun(ws: Workspace, pauses: PauseRecord[], extra: Partial<BrowserRun> = {}): Promise<BrowserRun> {
+  const report = await startBrowserRun(ws.jobId, "https://jobs.lever.co/fixtureco/00000000-0000-4000-8000-000000000141/apply", {
+    database: ws.database,
+    dataDir: ws.dataDir,
+    openPage: async () => fakePage({ controls: [{ tag: "select", id: "python", label: "Do you use Python? *", required: true, options: ["Yes", "No"] }, { tag: "button", label: "Submit application" }] }),
+    voiceDrafter: null,
+    pauseReviewer: null
+  });
+  const now = new Date().toISOString();
+  return saveBrowserRun(ws.database, {
+    ...report.run,
+    id: randomUUID(),
+    status: "paused-needs-input",
+    decisions: pauses.map((pause) => ({
+      fieldId: pause.fieldId, action: "pause" as const, value: null, basis: null, reason: "Needs the candidate.",
+      pause: { question: pause.question, key: pause.suggestedKey, scope: pause.suggestedScope, safeguard: false }
+    })),
+    pauses,
+    submissionApprovedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    ...extra
+  });
+}
+
+const runRows = (ws: Workspace) => ws.database.prepare("SELECT id, updated_at, pauses_json FROM browser_runs ORDER BY id").all();
+const blockerFor = (ws: Workspace, label: RegExp) => buildScoreboard({ database: ws.database, dataDir: ws.dataDir, now: new Date(), days: 7 })
+  .blockers.map(({ label: text, kind, category }) => ({ label: text, kind, category }))
+  .filter((blocker) => label.test(blocker.label));
+
+const EMPLOYER_SUPPORT = "Will you require employer support to obtain or maintain authorization to work in that country? e.g. (work permit)";
+const ENTITLED = "Are you legally entitled to work in the country the job is located in ?";
+const CURRENT_AUTHORIZATION = "Do you have current authorization to work in the United States?";
+const HIGHEST_COMPLETED = "What is your highest level of education completed?";
+const HIGHEST_SHARE = "Please share your highest level of education completed";
+const HIGHEST_RECEIVED = "4. If hired by Fixture Corp, we will verify your most recent graduation date and the highest degree or diploma received. What is the highest level of education you've received?";
+const LAB = ["No formal education completed", "High School Diploma / GED", "Technical Certificate and/or Associate's Degree", "Bachelor's Degree", "Master's Degree", "Doctoral Degree"];
+const MEALS = ["Select...", "Some High School", "High School Diploma/GED", "Some College", "Associate Degree", "Bachelor Degree", "Post Graduate Degree"];
+const TERMS = ["Sept - Dec 2029", "Jan - April 2030", "May - Aug 2030", "Sept - Dec 2030", "Other"];
+const TIMEOUT = (label: string) => `The agent could not fill "${label}": the field did not respond in time. Answer it here, or fill it in the browser.`;
+const PHONE = "+1 555 010 0141";
+
+describe("(Track 141) the mapper reads these wordings", () => {
+  const mapper = new DeterministicQuestionMapper();
+  const us = { postingCountryCode: "US" };
+
+  it("maps employer support for work authorization to sponsorship, and entitlement or current authorization to work authorization", async () => {
+    expect(await mapper.map(EMPLOYER_SUPPORT, us)).toMatchObject({ status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" } });
+    expect(await mapper.map(ENTITLED, us)).toMatchObject({ status: "MAPPED", key: "authorized_to_work", scope: { kind: "country", code: "US" } });
+    expect(await mapper.map("Are you legally entitled to work in the UK?", us)).toMatchObject({ status: "MAPPED", key: "authorized_to_work", scope: { kind: "country", code: "GB" } });
+    expect(await mapper.map(CURRENT_AUTHORIZATION, us)).toMatchObject({ status: "MAPPED", key: "authorized_to_work", scope: { kind: "country", code: "US" } });
+  });
+
+  it("leaves government authorization and clearance support alone", async () => {
+    expect(await mapper.map("Do you have authorization to work on government contracts?", us)).not.toMatchObject({ key: "authorized_to_work" });
+    expect(await mapper.map("Will you require employer support to obtain a security clearance?", us)).not.toMatchObject({ key: "requires_sponsorship" });
+  });
+
+  it("maps the highest level of education completed or received, never the degree pursued", async () => {
+    for (const question of [HIGHEST_COMPLETED, HIGHEST_SHARE, HIGHEST_RECEIVED]) {
+      expect(await mapper.map(question, us)).toMatchObject({ status: "MAPPED", key: "highest_education_completed", scope: { kind: "global" } });
+    }
+    expect(await mapper.map("What is the highest degree you are pursuing?", us)).not.toMatchObject({ key: "highest_education_completed" });
+  });
+});
+
+describe("(Track 141) the stop re-check settles these stops from saved facts", () => {
+  it("answers employer-support, entitlement, and current-authorization stops", async () => {
+    const ws = workspace();
+    const held = await heldRun(ws, [
+      questionPause(EMPLOYER_SUPPORT, "support"),
+      questionPause(ENTITLED, "entitled"),
+      questionPause(CURRENT_AUTHORIZATION, "current")
+    ]);
+    const before = runRows(ws);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["support", "saved_fact"], ["entitled", "saved_fact"], ["current", "saved_fact"]]);
+    expect(runRows(ws)).toEqual(before);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: "No", suggestedKey: "requires_sponsorship", suggestedScope: "country:US" });
+    expect(pauses[1]).toMatchObject({ status: "answered", answer: "Yes", suggestedKey: "authorized_to_work", suggestedScope: "country:US" });
+    expect(pauses[2]).toMatchObject({ status: "answered", answer: "Yes", suggestedKey: "authorized_to_work", suggestedScope: "country:US" });
+    ws.database.close();
+  });
+
+  it("answers Other on a graduation list whose every term leaves out the transcript graduation date", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "graduation_date", scope: { kind: "application_channel", channel: "handshake_internal" }, value: "2031-05-15" });
+    const held = await heldRun(ws, [
+      questionPause("When do you graduate?", "graduate", { options: TERMS, suggestedKey: "graduation_date", suggestedScope: "channel:handshake_internal", heldByRule: true })
+    ], { applicationProfile: "transcript" });
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["graduate", "saved_fact"]]);
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "Other", suggestedKey: "graduation_date" });
+    ws.database.close();
+  });
+
+  it("answers the one high-school diploma option from a saved highest education level and holds a list with Some College", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "graduation_date", scope: { kind: "global" }, value: "2032-05-15" });
+    saveFact(ws.database, {
+      key: "highest_education_completed", scope: { kind: "global" }, value: "High School Diploma",
+      sourceDetail: { kind: "remembered_answer", question: HIGHEST_RECEIVED }
+    });
+    const held = await heldRun(ws, [
+      questionPause(HIGHEST_COMPLETED, "lab", { fieldKind: "radio", options: LAB }),
+      questionPause(HIGHEST_COMPLETED, "meals", { options: MEALS })
+    ]);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["lab", "saved_fact"]]);
+    expect(dry.refreshed).toEqual([{ index: 1, label: HIGHEST_COMPLETED }]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: "High School Diploma / GED", suggestedKey: "highest_education_completed", suggestedScope: "global" });
+    expect(pauses[1]).toMatchObject({ status: "open", answer: null, suggestedKey: "highest_education_completed", suggestedScope: "global", heldByRule: true });
+    expect(blockerFor(ws, /highest_education_completed/)).toEqual([]);
+    expect(blockerFor(ws, /highest level of education completed/)).toEqual([expect.objectContaining({ kind: "question", category: "needs-candidate" })]);
+    ws.database.close();
+  });
+
+  it("uses a typed highest-education answer that is not a saved level for this run only", async () => {
+    const ws = workspace();
+    const held = await heldRun(ws, [
+      questionPause(HIGHEST_COMPLETED, "typed", { fieldKind: "text", options: undefined, suggestedKey: "highest_education_completed", suggestedScope: "global" })
+    ]);
+    const result = await answerRunPause(held.id, "typed", "Some college coursework", true, { database: ws.database });
+    expect(result.outcome).toMatchObject({ saved: false, reason: "not_a_fact_value" });
+    expect(result.run.pauses[0]).toMatchObject({ status: "answered", answer: "Some college coursework" });
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "highest_education_completed", { kind: "global" })).toBeNull();
+    ws.database.close();
+  });
+});
+
+describe("(Track 141) the stop re-check settles a timed-out fill from the profile", () => {
+  it("answers a timed-out phone fill from the profile once, and skips other page failures and unanswered timeouts", async () => {
+    const ws = workspace();
+    ws.database.prepare("UPDATE candidates SET phone = ?").run(PHONE);
+    const held = await heldRun(ws, [
+      questionPause("Phone number", "phone", { fieldKind: "text", options: undefined, question: TIMEOUT("Phone number") }),
+      questionPause("Phone number", "phone-refused", {
+        fieldKind: "text", options: undefined,
+        question: "The agent could not fill \"Phone number\": the page did not accept the value. Answer it here, or fill it in the browser."
+      }),
+      questionPause("Favorite color?", "color", { fieldKind: "text", options: undefined, question: TIMEOUT("Favorite color?") })
+    ]);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["phone", "profile_field"]]);
+    expect(dry.skipped).toBe(2);
+    expect(dry.left).toEqual([]);
+    expect(dry.refreshed).toEqual([]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: PHONE });
+    expect(pauses[1]).toMatchObject({ status: "open" });
+    expect(pauses[2]).toMatchObject({ status: "open", suggestedKey: null });
+    const events = listApplicationEvents(ws.database, ws.jobId).map((event) => event.detail ?? "");
+    const line = events.find((detail) => detail.startsWith("Answer to \"Phone number\""));
+    expect(line).toContain("your profile's phone number");
+    expect(events.join("\n")).not.toContain(PHONE);
+
+    // The field timed out again after the re-check settled it once: it stays with the candidate.
+    updateBrowserRun(ws.database, held.id, { pauses: [questionPause("Phone number", "phone", { fieldKind: "text", options: undefined, question: TIMEOUT("Phone number") })] });
+    const again = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(again.matches).toEqual([]);
+    expect(again.skipped).toBe(1);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "open" });
+    ws.database.close();
+  });
+});

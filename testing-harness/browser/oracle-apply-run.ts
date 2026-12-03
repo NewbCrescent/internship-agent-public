@@ -84,12 +84,10 @@
  * 2607.26): the email step at `/job/<id>/easy-apply/email` is read as the email
  * step, and its Next, whose centre sits under an accept-only cookie notice, is
  * clicked once at a point of it the page shows, never the notice (24, fails on
- * the old code); a start run then stops at the Easy Apply flow with a fixed
- * reason, the consent logged once and a step-transition capture saved,
- * nothing typed into the flow (25); a returning candidate's code is entered
- * once before the same stop (26); a run opened at the flow stops before
- * anything is typed (27); and `/easy-apply/submission-exists` is the
- * already-applied screen (28).
+ * the old code); a start run then reaches the Easy Apply flow (25), a
+ * returning candidate's code is entered once first (26), and a run may open
+ * at the flow (27), as Track 142 below; and `/easy-apply/submission-exists`
+ * is the already-applied screen (28).
  *
  * Track 126 (oracle-ce-email.html: Cantor Fitzgerald's 2026-12-02 capture of
  * the cookie banner's classes and labels, with fixed overlay, dismiss, and
@@ -100,6 +98,19 @@
  * terms toggle so it covers `Next` is rejected via `clickVisible` (`I DECLINE`
  * once, `I CONSENT` 0, `Next` once) and advances to `"form"` (30, fails on
  * the old code).
+ *
+ * Track 142 (oracle-ce-easy-apply.html: the undrawn Easy Apply shell captured
+ * 2026-12-02, the drawn "Import your profile" and contact-information screens
+ * and Oracle's link to its standard application derived from Oracle's public
+ * CE bundle 2607.26, behaviour modelled; each fails on the old code): a start
+ * run waits for the flow drawn 2.5 s late, clicks the standard-application
+ * link once (nothing typed or uploaded in the flow) and fills the section,
+ * with the consent and the link logged once (25); a returning candidate's
+ * code is entered once first, and the code reaches no row, error, or console
+ * line (26); a run opened at the flow takes the link (27); with no link the
+ * run stops with the Track 120 reason and a capture of the drawn flow with
+ * its parts and no typed email (31); and a link that does not open the form
+ * is clicked once and stops with its fixed reason and a capture (32).
  *
  * Usage: pnpm test:browser:oracle-apply
  */
@@ -183,7 +194,10 @@ const EASY_JOB = `https://${HOST}/hcmUI/CandidateExperience/en/sites/CX_1/job/10
 const EASY_EMAIL = `${EASY_JOB}/easy-apply/email`;
 const EASY_PATH = "/hcmUI/CandidateExperience/en/sites/CX_1/job/10003/easy-apply";
 const EASY_AFTER_EMAIL = `Oracle Cloud HCM at ${HOST} opened its Easy Apply application after the email step (at ${EASY_PATH}), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`;
-const EASY_OPENED = `Oracle Cloud HCM at ${HOST} shows its Easy Apply application (at ${EASY_PATH}), which the agent does not fill yet, so nothing was entered. Apply in your own browser.`;
+/** (Track 142) The base section Oracle's standard-application link leads to from the Easy Apply flow. */
+const EASY_SECTION_PATH = "/hcmUI/CandidateExperience/en/sites/CX_1/job/10003/apply/section/1";
+const EASY_LINK_STUCK = `Oracle Cloud HCM at ${HOST}: the link from its Easy Apply application to its standard application did not open the application form (at ${EASY_PATH}); nothing was entered. Apply in your own browser.`;
+const EASY_OPENED_EVENT = `Opened the standard application from Oracle's Easy Apply application (Oracle Cloud HCM at ${HOST})`;
 
 type Scenario = {
   flow: "new" | "pin" | "identity" | "already" | "stuck" | "captcha-after"; terms: string | null; captcha: boolean; pagination: "single" | "multi";
@@ -278,13 +292,18 @@ async function main(): Promise<void> {
     const easyTemplate = fixture("oracle-ce-easy-apply.html");
     /** (Track 120) What the Easy Apply email step's Next leads to: the flow, or the PIN first (a returning candidate). */
     let easyFlow: "new" | "pin" = "new";
+    /** (Track 142) The Easy Apply screen drawn, its standard-application link, and how long after load it is drawn. */
+    let easyView: "import" | "fixer" = "import";
+    let easyLink: "1" | "0" | "stuck" = "1";
+    let easyDrawMs = LATE_MS;
     const EASY_ROUTES = { email: "job-details.quick-email-verification", pin: "job-details.quick-pin-verification", flow: "quick-apply-flow", exists: "job-details.quick-existing-submission" } as const;
     const easyDocument = (page: keyof typeof EASY_ROUTES) => {
       let html = easyTemplate;
       for (const other of Object.keys(EASY_ROUTES)) {
         if (other !== page) html = html.replace(new RegExp(`<!--PAGE:${other}-->[\\s\\S]*?<!--/PAGE:${other}-->`), "");
       }
-      return html.replaceAll("__PAGE__", page).replaceAll("__ROUTE__", EASY_ROUTES[page]).replaceAll("__FLOW__", easyFlow).replaceAll("__CODE__", CODE);
+      return html.replaceAll("__PAGE__", page).replaceAll("__ROUTE__", EASY_ROUTES[page]).replaceAll("__FLOW__", easyFlow).replaceAll("__CODE__", CODE)
+        .replaceAll("__EASYVIEW__", easyView).replaceAll("__EASYLINK__", easyLink).replaceAll("__DRAWMS__", String(easyDrawMs));
     };
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
     const cookieMarkup = (mode: Scenario["cookie"]) => {
@@ -987,7 +1006,11 @@ async function main(): Promise<void> {
 
     // Track 120: oracle-ce-easy-apply.html's records.
     const easyState = (tab: Page) => tab.evaluate(() => JSON.parse(localStorage.getItem("fixture-oracle") || "{}") as EasyFixtureState);
-    const easyTyped = (tab: Page) => tab.evaluate(() => (JSON.parse(localStorage.getItem("fixture-oracle-easy") || "{}") as { typed?: number }).typed ?? 0);
+    /** (Track 142) The Easy Apply page's record: typing, profile imports, and standard-application link clicks. */
+    const easyRecord = (tab: Page) => tab.evaluate(() => {
+      const record = JSON.parse(localStorage.getItem("fixture-oracle-easy") || "{}") as { typed?: number; imports?: number; standardClicks?: number };
+      return { typed: record.typed ?? 0, imports: record.imports ?? 0, standardClicks: record.standardClicks ?? 0 };
+    });
     const openEasy = async (url: string, flow: "new" | "pin" = "new") => {
       easyFlow = flow;
       codeRequestedAt = null;
@@ -995,17 +1018,38 @@ async function main(): Promise<void> {
       await tab.goto(url);
       return tab;
     };
-    /** A start run from `url` in a fresh database (Track 120); the error it stopped with, the events, and its capture folders. */
-    const startEasy = async (name: string, url: string, flow: "new" | "pin") => {
+    /**
+     * A start run from `url` in a fresh database (Track 120); the report or the error it stopped with, the events, and
+     * its capture folders. Track 142: the Easy Apply screen drawn, its link, and its delay; the link's section is the
+     * single-section base form (showing `sessionEmail` in its read-only email box, as a signed-in session does); the
+     * fixture's records are wiped first.
+     */
+    const startEasy = async (
+      name: string, url: string, flow: "new" | "pin", view: "import" | "fixer" = "import", link: "1" | "0" | "stuck" = "1", drawMs = LATE_MS,
+      sessionEmail?: string
+    ) => {
       easyFlow = flow;
+      easyView = view;
+      easyLink = link;
+      easyDrawMs = drawMs;
+      scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single", ...(sessionEmail ? { sessionEmail } : {}) };
       codeRequestedAt = null;
+      const wipe = await context.newPage();
+      await wipe.goto(`${EASY_JOB}/easy-apply/submission-exists`);
+      await wipe.evaluate(() => {
+        localStorage.removeItem("fixture-oracle");
+        localStorage.removeItem("fixture-oracle-easy");
+        localStorage.removeItem("fixture-oracle-section");
+      });
+      await wipe.close();
       const database = createDatabase(join(temp, `${name}.sqlite`));
       const jobId = approvedJob(database);
       const before = occurrences(dumpTables(database), CODE);
       const dataDir = join(temp, `data-${name}`);
       let caught: Error | null = null;
+      let report: Awaited<ReturnType<typeof startBrowserRun>> | null = null;
       try {
-        await startBrowserRun(jobId, url, {
+        report = await startBrowserRun(jobId, url, {
           database, dataDir, openPage, renderPdf, voiceDrafter: null,
           standingConsent: DATA, oracleEmailStep: { mailbox, mailboxAddress: EMAIL, codeWait: { pollMs: 50, timeoutMs: 5_000 }, stepWait: STEP_WAIT }
         });
@@ -1015,7 +1059,7 @@ async function main(): Promise<void> {
       const events = (database.prepare("SELECT detail FROM application_events WHERE job_id = ?").all(jobId) as Array<{ detail: string | null }>).map((row) => row.detail ?? "");
       const root = stopEvidenceRoot(dataDir, jobId);
       const captures = existsSync(root) ? readdirSync(root) : [];
-      return { database, jobId, caught, events, captures, before };
+      return { database, jobId, caught, report, events, captures, root, before };
     };
     const EASY_CONSENT = `Accepted data consent: '${DEFAULT_TERMS}' (Oracle Cloud HCM email step at ${HOST})`;
 
@@ -1041,47 +1085,59 @@ async function main(): Promise<void> {
       await tab.close();
     }
 
-    // (25) Track 120: a start run passes the Easy Apply email step and stops at the flow with a fixed reason and a capture.
+    // (25) Track 142: a start run passes the Easy Apply email step, waits for the flow drawn 2.5 s late, clicks Oracle's
+    // standard-application link once (nothing typed or uploaded in the flow), and fills the section.
     scenarios += 1;
     {
-      const { database, jobId, caught, events, captures } = await startEasy("easy", EASY_EMAIL, "new");
-      check(caught?.message === EASY_AFTER_EMAIL, `easy run: ${caught?.message ?? "no stop"}`);
-      check(getBrowserRuns(jobId, database).length === 0, "easy run: a run was saved");
+      const { database, jobId, caught, report, events, captures } = await startEasy("easy", EASY_EMAIL, "new");
+      check(caught === null, `easy run: stopped: ${caught?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval", `easy run: status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
       check(events.filter((detail) => detail === EASY_CONSENT).length === 1, `easy run: consent events ${JSON.stringify(events.filter((detail) => detail.startsWith("Accepted")))}`);
+      check(events.filter((detail) => detail === EASY_OPENED_EVENT).length === 1, `easy run: link events ${JSON.stringify(events.filter((detail) => detail.startsWith("Opened")))}`);
       const tab = tabs.at(-1);
+      check(tab !== undefined && new URL(tab.url()).pathname === EASY_SECTION_PATH, `easy run: the page is at ${tab?.url()}`);
+      const dom = tab ? await sectionValues(tab) : null;
+      check(dom?.first === "Jordan" && dom.last === "Rivera" && dom.email === EMAIL && dom.resume === 1, `easy run: section values ${JSON.stringify(dom)}`);
+      const record = tab ? await easyRecord(tab) : null;
+      check(record?.typed === 0 && record.imports === 0 && record.standardClicks === 1, `easy run: Easy Apply record ${JSON.stringify(record)}`);
       const after = tab ? await easyState(tab) : null;
       check(after?.nextClicks === 1 && after.cookieClicks === 0, `easy run: fixture state ${JSON.stringify(after)}`);
-      check(tab !== undefined && (await easyTyped(tab)) === 0, "easy run: the Easy Apply flow was typed into");
-      check(captures.some((folder) => folder.endsWith("-job-step-transition")), `easy run: captures ${JSON.stringify(captures)}`);
+      check(!captures.some((folder) => folder.endsWith("-step-transition")), `easy run: captures ${JSON.stringify(captures)}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }
 
-    // (26) Track 120: a returning candidate's emailed code is entered once, then the same stop.
+    // (26) Track 142: a returning candidate's emailed code is entered once, then the link is taken and the run saved.
     scenarios += 1;
     {
-      const { database, jobId, caught, before } = await startEasy("easy-pin", EASY_EMAIL, "pin");
+      const { database, jobId, caught, report, before } = await startEasy("easy-pin", EASY_EMAIL, "pin");
       check(codeRequestedAt !== null, "easy pin run: the fixture never asked for a code");
-      check(caught?.message === EASY_AFTER_EMAIL, `easy pin run: ${caught?.message ?? "no stop"}`);
-      check(getBrowserRuns(jobId, database).length === 0, "easy pin run: a run was saved");
+      check(caught === null, `easy pin run: stopped: ${(caught?.message ?? "").replaceAll(CODE, "[code]")}`);
+      check(report?.run.status === "awaiting-approval", `easy pin run: status ${report?.run.status}`);
+      check(getBrowserRuns(jobId, database).length === 1, "easy pin run: no run was saved");
       const tab = tabs.at(-1);
       const after = tab ? await easyState(tab) : null;
       check(after?.verifyClicks === 1 && after.resendClicks === 0, `easy pin run: fixture state ${JSON.stringify(after)}`);
+      const record = tab ? await easyRecord(tab) : null;
+      check(record?.standardClicks === 1 && record.typed === 0, `easy pin run: Easy Apply record ${JSON.stringify(record)}`);
       for (const each of tabs.splice(0)) await each.close();
       check(occurrences(dumpTables(database), CODE) === before, "easy pin run: the code reached the database");
       check(!(caught?.message ?? "").includes(CODE), "easy pin run: the code reached the error");
       database.close();
     }
 
-    // (27) Track 120: a run opened at the Easy Apply flow (a signed-in session) stops before anything is typed.
+    // (27) Track 142: a run opened at the Easy Apply flow (a signed-in session, whose section shows the session's email)
+    // takes the standard-application link.
     scenarios += 1;
     {
-      const { database, jobId, caught, captures } = await startEasy("easy-direct", `${EASY_JOB}/easy-apply`, "new");
-      check(caught?.message === EASY_OPENED, `easy direct: ${caught?.message ?? "no stop"}`);
-      check(getBrowserRuns(jobId, database).length === 0, "easy direct: a run was saved");
+      const { database, caught, report, events } = await startEasy("easy-direct", `${EASY_JOB}/easy-apply`, "new", "fixer", "1", 0, EMAIL);
+      check(caught === null, `easy direct: stopped: ${caught?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval", `easy direct: status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
       const tab = tabs.at(-1);
-      check(tab !== undefined && (await easyTyped(tab)) === 0, "easy direct: the Easy Apply flow was typed into");
-      check(captures.some((folder) => folder.endsWith("-job-step-transition")), `easy direct: captures ${JSON.stringify(captures)}`);
+      check(tab !== undefined && new URL(tab.url()).pathname === EASY_SECTION_PATH, `easy direct: the page is at ${tab?.url()}`);
+      const record = tab ? await easyRecord(tab) : null;
+      check(record?.standardClicks === 1 && record.typed === 0, `easy direct: Easy Apply record ${JSON.stringify(record)}`);
+      check(events.filter((detail) => detail === EASY_OPENED_EVENT).length === 1, `easy direct: link events ${JSON.stringify(events.filter((detail) => detail.startsWith("Opened")))}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }
@@ -1140,6 +1196,45 @@ async function main(): Promise<void> {
       check(after.consentDeclineClicks === 1 && after.consentAcceptClicks === 0 && after.email === EMAIL && after.nextClicks === 1,
         `cantor late cookie: fixture state ${JSON.stringify(after)}`);
       await tab.close();
+    }
+
+    // (31) Track 142: a drawn flow with no standard-application link stops with the Track 120 reason, and its capture
+    // holds the drawn flow and its parts, never the email Oracle shows in it.
+    scenarios += 1;
+    {
+      const { database, jobId, caught, captures, root } = await startEasy("easy-nolink", EASY_EMAIL, "new", "fixer", "0", LATE_MS);
+      check(caught?.message === EASY_AFTER_EMAIL, `easy no link: ${caught?.message ?? "no stop"}`);
+      check(getBrowserRuns(jobId, database).length === 0, "easy no link: a run was saved");
+      const tab = tabs.at(-1);
+      const record = tab ? await easyRecord(tab) : null;
+      check(record?.typed === 0 && record.standardClicks === 0, `easy no link: Easy Apply record ${JSON.stringify(record)}`);
+      const folders = captures.filter((folder) => folder.endsWith("-job-step-transition"));
+      check(folders.length === 1, `easy no link: captures ${JSON.stringify(captures)}`);
+      if (folders.length === 1) {
+        const raw = readFileSync(join(root, folders[0]!, "evidence.json"), "utf8");
+        const stored = JSON.parse(raw) as { region: { html: string } | null; parts: Array<{ label: string }> | null };
+        check(Boolean(stored.region?.html.includes("apply-flow-block") && stored.region.html.includes("First Name")), `easy no link: region ${stored.region?.html.slice(0, 300) ?? "none"}`);
+        const labels = Array.isArray(stored.parts) ? stored.parts.map((part) => part.label) : [];
+        check(labels.includes("block 1") && labels.includes("pagination 1"), `easy no link: parts ${JSON.stringify(labels)}`);
+        check(!raw.includes(EMAIL), "easy no link: the capture holds the email");
+      }
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (32) Track 142: a standard-application link that does not open the form is clicked once, then the run stops with
+    // its fixed reason and a capture.
+    scenarios += 1;
+    {
+      const { database, jobId, caught, captures } = await startEasy("easy-stuck", EASY_EMAIL, "new", "import", "stuck", LATE_MS);
+      check(caught?.message === EASY_LINK_STUCK, `easy stuck: ${caught?.message ?? "no stop"}`);
+      check(getBrowserRuns(jobId, database).length === 0, "easy stuck: a run was saved");
+      const tab = tabs.at(-1);
+      const record = tab ? await easyRecord(tab) : null;
+      check(record?.standardClicks === 1 && record.typed === 0 && record.imports === 0, `easy stuck: Easy Apply record ${JSON.stringify(record)}`);
+      check(captures.some((folder) => folder.endsWith("-job-step-transition")), `easy stuck: captures ${JSON.stringify(captures)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
     }
 
     if (captured.some((line) => line.includes(CODE))) failures.push("the code reached the console");

@@ -127,8 +127,9 @@ describe("graduation, score, sponsorship, and U.S.-person options (Track 89)", (
       .toBe("May - Aug 2032");
   });
 
-  it("leaves a graduation date no listed term holds unanswered, never picking Other or Already graduated (Track 96)", () => {
-    expect(factOption("graduation_date", "2033-05-15", ["Sept - Dec 2031", "Jan - April 2032", "May - Aug 2032", "Sept - Dec 2032", "Other"], { nearPosting: false })).toBeNull();
+  it("leaves a graduation date no listed term holds unanswered, never picking Already graduated; a bare Other only when every term reads and misses (Track 96, Track 141)", () => {
+    // (Track 141) Every term reads and leaves out the date, and the list offers one bare "Other".
+    expect(factOption("graduation_date", "2033-05-15", ["Sept - Dec 2031", "Jan - April 2032", "May - Aug 2032", "Sept - Dec 2032", "Other"], { nearPosting: false })?.option).toBe("Other");
     expect(factOption("graduation_date", "2033-05-15", ["2031", "2032", "Already graduated"], { nearPosting: false })).toBeNull();
     expect(factOption("graduation_date", "2032-05-15", ["2031", "2032", "Already graduated"], { nearPosting: false })?.option).toBe("2032");
   });

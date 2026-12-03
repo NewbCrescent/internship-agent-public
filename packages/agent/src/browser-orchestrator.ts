@@ -210,10 +210,12 @@ import {
 } from "./question-answers";
 import {
   aliasResolutionFor,
+  fillTimeoutStop,
   logAliasHits,
   matchKindFor,
   pauseReviewEligible,
   savedAnswerEventDetail,
+  savedAnswerEventPrefixes,
   savedAnswerTargetText,
   selfIdentificationEventDetail,
   selfIdentificationStopEligible,
@@ -1477,7 +1479,8 @@ export async function answerRunPause(
       else throw new Error(`That answer did not resolve: ${resolution.reason}`);
     } catch (error) {
       // An offered option the matching fact cannot hold (e.g. "Yes, I am authorized") is used for this run only.
-      if (chosen.offered && (error instanceof ZodError || (error instanceof Error && error.message === "Answer with yes or no."))) outcome = usedOnce("not_a_fact_value");
+      // (Track 141) A typed highest-education answer that is not one of the fact's levels is used for this run only.
+      if ((chosen.offered || plan.key === "highest_education_completed") && (error instanceof ZodError || (error instanceof Error && error.message === "Answer with yes or no."))) outcome = usedOnce("not_a_fact_value");
       else throw error;
     }
   } else if (plan.path === "question") {
@@ -1546,7 +1549,10 @@ export type RecheckRunResult = {
   runId: string;
   /** Open stops a saved answer or the profile answers now (Q<index + 1>): from a saved fact, a saved question-memory answer, or the profile. */
   matches: Array<{ index: number; fieldId: string; label: string; kind: SavedMatchKind }>;
-  /** Open stops the re-check does not look at (safeguards, uploads, sensitive, page failures, faults, pauses without a field kind). */
+  /**
+   * Open stops the re-check does not look at (safeguards, uploads, sensitive, page failures, faults, pauses without a field kind);
+   * (Track 141) also a timed-out fill the profile or a saved fact does not settle, or one it already settled once for the job.
+   */
   skipped: number;
   /** Open stops it looked at that no saved answer answers; `aiEligible` when the AI review may look at them. */
   left: Array<{ index: number; label: string; aiEligible: boolean }>;
@@ -1572,6 +1578,8 @@ export type RecheckRunResult = {
  * (Track 136) Under the attestation setting, an open Workday error pause on the CC-305 signature date is settled with no
  * answer, once per run, so a later continue can enter the current date. The pause and the run-specific timeline marker
  * are written together.
+ * (Track 141) A page failure whose only cause was a fill that timed out (fillTimeoutStop) is planned too, and only a fill,
+ * choice, or check from the profile or a saved fact settles it, at most once per job; otherwise it is skipped.
  */
 export async function recheckRunPauses(
   database: DatabaseSync,
@@ -1639,7 +1647,9 @@ export async function recheckRunPauses(
         }
       }
     }
-    if (!stored.fieldKind || !(stopEligible(stored) || selfIdentificationStopEligible(stored))) {
+    // (Track 141) A fill that timed out on a field the profile or a saved fact answers is planned again.
+    const fillTimeout = fillTimeoutStop(stored);
+    if (!stored.fieldKind || !(stopEligible(stored) || selfIdentificationStopEligible(stored) || fillTimeout)) {
       result.skipped += 1;
       continue;
     }
@@ -1657,6 +1667,19 @@ export async function recheckRunPauses(
       ...(pause.multiple ? { multiple: true } : {})
     };
     const sensitiveRole = isSensitiveRole(classifyFieldRole(field));
+    // (Track 141) A sensitive field is never settled from a timed-out fill.
+    if (fillTimeout && (pause.sensitive || sensitiveRole)) {
+      result.skipped += 1;
+      continue;
+    }
+    // (Track 141) A field that timed out again after the re-check settled it once stays with the candidate.
+    if (fillTimeout) {
+      const prefixes = savedAnswerEventPrefixes(pause.label);
+      if (listApplicationEvents(database, run.jobId).some((event) => prefixes.some((prefix) => event.detail?.startsWith(prefix) === true))) {
+        result.skipped += 1;
+        continue;
+      }
+    }
     if (pause.sensitive || sensitiveRole) {
       // (Track 91) A sensitive stop is settled only through the planner's deterministic self-identification path
       // (resolveFields' SELF_IDENTIFIED resolution, then planAutofill's choice) or, for a pronoun question recorded
@@ -1683,7 +1706,14 @@ export async function recheckRunPauses(
     const basis = decision?.basis;
     const fromProfile = basis?.kind === "profile";
     const accepted = decision !== undefined && ["fill", "choose", "check"].includes(decision.action)
-      && (fromProfile || ((basis?.kind === "fact" || basis?.kind === "question_answer") && hit?.source !== "ai_review"));
+      && (fillTimeout
+        ? fromProfile || (basis?.kind === "fact" && hit === undefined)
+        : fromProfile || ((basis?.kind === "fact" || basis?.kind === "question_answer") && hit?.source !== "ai_review"));
+    // (Track 141) A timed-out fill the profile or a saved fact does not settle stays a page failure: skipped, never refreshed or reviewed.
+    if (fillTimeout && (!accepted || !decision || !basis)) {
+      result.skipped += 1;
+      continue;
+    }
     if (!accepted || !decision || !basis) {
       result.left.push({ index, label: pause.label, aiEligible: pauseReviewEligible(pause, field) });
       // (Track 124) A stop today's rules tie to a different saved fact (or none), or hold by rule, gets its link refreshed.

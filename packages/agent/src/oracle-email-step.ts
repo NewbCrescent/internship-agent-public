@@ -31,7 +31,8 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * (`oracle.formReady`), whether the email step led there or the run opened
  * it (Track 63: Oracle draws its blocks after the page loads).
  * Track 114: in a dashboard CAPTCHA session a CAPTCHA on the email step goes to the candidate and the step continues; Next is never clicked again.
- * Track 120: Oracle's Easy Apply application (`/job/<id>/easy-apply`) is not filled yet: the step stops with a fixed reason after the email (and any code) step, or before anything is typed when the run opens there.
+ * Track 120: Oracle's Easy Apply application (`/job/<id>/easy-apply`) is recognized after the email (and any code) step, or when the run opens there.
+ * Track 142: the flow is awaited until drawn, then Oracle's own link to its standard application is followed once and the standard form returned; with no link, or a link that does not open the form, the step stops with a fixed reason (captured).
  */
 export type OracleEmailStepSettings = {
   mailbox: VerificationMailboxFactory | null;
@@ -62,6 +63,48 @@ function pathOf(url: string): string {
   try { return new URL(url).pathname; } catch { return "an unreadable address"; }
 }
 
+const alreadyAppliedReason = (host: string): string =>
+  `Oracle Cloud HCM at ${host} says you already applied to this job; nothing was submitted. Check the application on the site.`;
+
+/**
+ * Track 142: Oracle's Easy Apply application. Waits (without clicking) until
+ * the flow is drawn, then follows Oracle's own link to its standard
+ * application once and returns the standard form once drawn. Nothing is
+ * typed, uploaded, or accepted inside the flow. With no link the step stops
+ * with `stopReason()`; a link that does not open the form stops with its own
+ * fixed reason; an already-applied screen stops as already applied.
+ */
+async function passOracleEasyApply(
+  database: DatabaseSync,
+  page: BrowserPage,
+  input: { jobId: string; wait: OracleWaitOptions | undefined; stopReason: () => string }
+): Promise<OracleEmailStepOutcome> {
+  if (!hasOracleSteps(page)) return { kind: "stopped", reason: input.stopReason() };
+  const host = hostOf(page.url());
+  const ready = await page.oracle.easyApplyReady(input.wait);
+  if (!ready) {
+    const screen = await page.oracle.screen();
+    if (screen === "already-applied") return { kind: "stopped", reason: alreadyAppliedReason(host) };
+    return { kind: "stopped", reason: input.stopReason() };
+  }
+  const opened = await page.oracle.openStandardApplication(input.wait);
+  if (opened.result === "no-link") return { kind: "stopped", reason: input.stopReason() };
+  if (opened.result === "not-opened") {
+    if (opened.screen === "already-applied") return { kind: "stopped", reason: alreadyAppliedReason(host) };
+    return {
+      kind: "stopped",
+      reason: `Oracle Cloud HCM at ${host}: the link from its Easy Apply application to its standard application did not open the application form (at ${pathOf(page.url())}); nothing was entered. Apply in your own browser.`
+    };
+  }
+  const status = getJobPosting(database, input.jobId)?.status ?? "READY_FOR_REVIEW";
+  logApplicationEvent(database, {
+    jobId: input.jobId, fromStatus: status, toStatus: status,
+    detail: `Opened the standard application from Oracle's Easy Apply application (Oracle Cloud HCM at ${host})`.slice(0, 1_000)
+  });
+  await page.oracle.formReady(input.wait);
+  return { kind: "passed", form: await recognizeCurrentForm(page) };
+}
+
 /**
  * Takes Oracle's email step when the page shows it (siteWallReason) and has
  * Oracle's steps. Resolves not-shown otherwise (the caller's email-step stop
@@ -88,9 +131,13 @@ export async function passOracleEmailStep(
     await page.oracle.formReady(input.settings?.stepWait);
     return { kind: "passed", form: await recognizeCurrentForm(page) };
   }
-  // Track 120: Oracle's Easy Apply application (a signed-in session may open it directly) is not filled yet; stop before anything is typed.
+  // Track 120: Oracle's Easy Apply application (a signed-in session may open it directly); Track 142: its standard-application link is followed, nothing is typed in the flow.
   if (isOracleCandidateExperienceUrl(page.url()) && isOracleEasyApplyFormPath(pathOf(page.url()))) {
-    return { kind: "stopped", reason: `Oracle Cloud HCM at ${hostOf(page.url())} shows its Easy Apply application (at ${pathOf(page.url())}), which the agent does not fill yet, so nothing was entered. Apply in your own browser.` };
+    return passOracleEasyApply(database, page, {
+      jobId: input.jobId,
+      wait: input.settings?.stepWait,
+      stopReason: () => `Oracle Cloud HCM at ${hostOf(page.url())} shows its Easy Apply application (at ${pathOf(page.url())}), which the agent does not fill yet, so nothing was entered. Apply in your own browser.`
+    });
   }
   // Track 120: only on an Oracle Candidate Experience address; siteWallReason also names Paycom's Getting You Started
   // step, which the orchestrator stops on with its own reason.
@@ -178,11 +225,15 @@ export async function passOracleEmailStep(
       case "identity":
         return stopped(`Oracle Cloud HCM at ${host} asks you to confirm your identity for this email (last name, date of birth, email, or phone) before the application; the agent does not answer that step. Apply in your own browser.`);
       case "already-applied":
-        return stopped(`Oracle Cloud HCM at ${host} says you already applied to this job; nothing was submitted. Check the application on the site.`);
+        return stopped(alreadyAppliedReason(host));
       case "captcha":
         return stopped(`Oracle Cloud HCM at ${host} showed a CAPTCHA after its email step; the agent never solves CAPTCHAs. Apply in your own browser.`);
       case "easy-apply":
-        return stopped(`Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at ${pathOf(page.url())}), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`);
+        return passOracleEasyApply(database, page, {
+          jobId: input.jobId,
+          wait: settings.stepWait,
+          stopReason: () => `Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at ${pathOf(page.url())}), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`
+        });
       default:
         return stopped(`Oracle Cloud HCM at ${host} showed a step after its email step that the agent does not recognize (at ${pathOf(page.url())}); nothing else was entered. Apply in your own browser.`);
     }

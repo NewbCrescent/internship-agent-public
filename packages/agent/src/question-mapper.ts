@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { anyEmployerAuthorizationQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { anyEmployerAuthorizationQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion } from "./standard-question-mapper";
@@ -31,17 +31,21 @@ const COURSEWORK = /\b(?:relevant|related|completed|applicable)\s+(?:course\s*wo
 // Grades, GPA, transcripts, credit counts, and non-academic courses are never answered with the course list.
 const NOT_COURSEWORK = /\b(?:gpa|grade|grades|graded|grading|grade\s+point|marks?|scores?|transcripts?|credits?|units|honou?rs|online|certifications?|certificates?|bootcamps?|training)\b/i;
 // "Are you legally eligible for employment in the United States?" (Track 62) is work authorization; eligibility for work-study is not.
-const ELIGIBLE_TO_WORK = /\b(?:legally )?eligible (?:to work|for (?:employment|work(?![- ]?study)))\b|\blegally (?:able|permitted) to work\b/i;
+// (Track 141) "Are you legally entitled to work in the country the job is located in ?" (Member Solutions, Workday).
+const ELIGIBLE_TO_WORK = /\b(?:legally )?eligible (?:to work|for (?:employment|work(?![- ]?study)))\b|\blegally (?:able|permitted) to work\b|\b(?:legally )?entitled to work\b/i;
 // "Eligible to work" also opens government, export-control, and clearance questions, which only their own saved answers decide.
 const NOT_WORK_AUTHORIZATION = /\b(?:government|federal|public sector|dod|department of defense|defen[cs]e|export\w*|itar|ear|citizen\w*|u\.?\s?s\.? (?:person|national)|clearances?|security|contracts?|contractors?|projects?)\b/i;
 const AUTHORIZED_TO_WORK = /\b(?:legally )?authori[sz]ed to work\b|\bwork authori[sz]ation\b/i;
+// (Track 141) "Do you have current authorization to work in the United States?" (Invitation Homes, Workday); read like ELIGIBLE_TO_WORK, only when NOT_WORK_AUTHORIZATION does not veto.
+const AUTHORIZATION_TO_WORK = /\bauthori[sz]ation to work\b/i;
 // An export-control list that also asks for "work authorization" status (Muon Space, 2026-11-26) is the export-control question: the candidate's saved export-control status decides it, never work authorization.
 const EXPORT_CONTROL = /\bexport[- ]?control\w*|\bitar\b|\bu\.?\s?s\.? persons?\b/i;
 // Ashby's short-titled form: "Visa Support: Do you require any visa support to work in the U.S.?" (Track 22).
 // Workday's "… require our company to file a petition or application for employment-based immigration status on your behalf"
 // and "Will you need to be sponsored for a work visa …?" (Track 79).
 // (Track 89) PTC: "… require, or will you in the future require, employment-based immigration sponsorship?"
-const SPONSORSHIP = /\b(?:require|need).{0,30}(?:sponsor|sponsorship|sponsored)\b|\bvisa sponsorship\b|\b(?:require|need)\b.{0,30}\bvisa support\b|\b(?:require|need)\b.{0,60}\b(?:file|submit)\b.{0,30}\bpetition\b|\b(?:require|need)\b.{0,60}\bimmigration sponsorship\b/i;
+// (Track 141) NVIDIA (Workday): "Will you require employer support to obtain or maintain authorization to work in that country? e.g. (work permit)".
+const SPONSORSHIP = /\b(?:require|need).{0,30}(?:sponsor|sponsorship|sponsored)\b|\bvisa sponsorship\b|\b(?:require|need)\b.{0,30}\bvisa support\b|\b(?:require|need)\b.{0,60}\b(?:file|submit)\b.{0,30}\bpetition\b|\b(?:require|need)\b.{0,60}\bimmigration sponsorship\b|\b(?:require|need)\b.{0,40}\b(?:employer|company|employment)[- ](?:support|assistance|help)\b.{0,60}\b(?:work (?:authori[sz]ation|permits?|visas?)|authori[sz]ation to work|visas?)\b/i;
 // Start-date questions in other words ("earliest date you can start", "when can you start", "timeline for starting",
 // "When would you be available if an offer was accepted?" (micron.wd1, 2026-11-25), "When would you be available?");
 // availability for an interview or to work a schedule ("to work weekends"), a full-time or after-graduation start, and
@@ -269,7 +273,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       if (standard?.status === "MAPPED") return standard;
     }
 
-    const authorization = AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? ELIGIBLE_TO_WORK.exec(normalized) : null);
+    const authorization = AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? (ELIGIBLE_TO_WORK.exec(normalized) ?? AUTHORIZATION_TO_WORK.exec(normalized)) : null);
     const sponsorship = SPONSORSHIP.exec(normalized);
     // "Will you require sponsorship … or any immigration work authorization requiring …?" asks about sponsorship:
     // when both appear, the one asked first decides (an authorization question "… without the need for sponsorship" stays authorization).
@@ -385,6 +389,20 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         method: "deterministic",
         explanation: "(Track 83) Full-time work availability for the internship window.",
         ...(dated ? { broader: true } : {})
+      };
+    }
+
+    // (Track 141) "What is your highest level of education completed?" (Idaho National Laboratory, Mom's Meals), "Please share
+    // your highest level of education completed" (Amplify), "What is the highest level of education you've received?" (Granite):
+    // the saved highest_education_completed fact, never the degree in progress.
+    if (isHighestEducationCompletedQuestion(trimmed)) {
+      return {
+        status: "MAPPED",
+        key: "highest_education_completed",
+        scope: { kind: "global" },
+        confidence: 0.92,
+        method: "deterministic",
+        explanation: "(Track 141) Highest level of education completed or received."
       };
     }
 

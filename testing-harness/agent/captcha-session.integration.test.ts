@@ -1437,7 +1437,9 @@ describe("steps before the form in a session", { timeout: 30_000 }, () => {
       screen: async () => screens.shift() ?? "form",
       submitEmail: async () => { calls.submitEmail += 1; return emailResults.shift()!; },
       enterCode: async () => ({ result: "not-entered" }),
-      formReady: async () => { calls.formReady += 1; return true; }
+      formReady: async () => { calls.formReady += 1; return true; },
+      easyApplyReady: async () => false,
+      openStandardApplication: async () => ({ result: "no-link" })
     };
     return { steps, calls };
   }

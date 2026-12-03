@@ -25,4 +25,5 @@ A list that asks for "Other" when the school is not listed takes its one "Other"
 GPA labels also read "Please indicate your overall GPA.", "What is your overall college/university GPA?", "For your most recent degree, what is/was your GPA (normalized to a 4.0 scale)?", and "If you are … within the past 24 months, what is your current or final GPA?".
 A GPA scale list ("Please select the corresponding GPA scale:") takes its one 4.0-scale option for a profile GPA of at most 4.0.
 A SAT list stating both the 1600 and the 2400 scale is read on the 1600 scale only (the ACT on its 36 scale).
-Clearance history (ever denied, revoked, expired, most recent, or a prescreen questionnaire), the highest level of education completed, class standing, an acknowledgment-only option, and clipped labels stay paused: no saved answer states them.
+Clearance history (ever denied, revoked, expired, most recent, or a prescreen questionnaire), class standing, an acknowledgment-only option, and clipped labels stay paused: no saved answer states them.
+(Track 141) The highest level of education completed now has its own saved fact, `highest_education_completed` (see 127).

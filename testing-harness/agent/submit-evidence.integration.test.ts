@@ -15,12 +15,15 @@ import {
   COVERING_DIALOG_REASON,
   createAshbyDiagnosticsRecorder,
   createAshbyNetworkRecorder,
+  ORACLE_EASY_APPLY_PARTS,
   runTracesRoot,
   scrubValuesFrom,
   stopEvidenceRoot,
   submitEvidenceRoot,
   type BrowserPage,
   type PostSubmitEvidence,
+  type StopPartRef,
+  type StopPartTarget,
   type StopRegion,
   type StopRegionRequest,
   type WorkdayPage,
@@ -1270,13 +1273,19 @@ describe("stop evidence (Track 42)", () => {
     applyControls: [{ tag: "a", text: "Apply now", href: "https://careers.example.test/start", role: null, ariaLabel: "Apply as jordan@example.test", disabled: false, visible: true }]
   };
 
-  function stopPage(options: { region?: StopRegion | null; failing?: boolean } = {}): BrowserPage & { shots: string[]; reads: StopRegionRequest[] } {
+  function stopPage(
+    options: { region?: StopRegion | null; failing?: boolean; parts?: StopPartRef[] } = {}
+  ): BrowserPage & { shots: string[]; reads: StopRegionRequest[]; partLists: Array<ReadonlyArray<StopPartTarget>> } {
     const shots: string[] = [];
     const reads: StopRegionRequest[] = [];
+    const partLists: Array<ReadonlyArray<StopPartTarget>> = [];
     const fail = async (): Promise<never> => { throw new Error("Target page, context or browser has been closed"); };
     return {
       shots,
       reads,
+      partLists,
+      // Track 142: the page lists the parts it was given.
+      ...(options.parts ? { stopParts: async (targets: ReadonlyArray<StopPartTarget>) => { partLists.push(targets); return options.parts!; } } : {}),
       url: () => {
         if (options.failing) throw new Error("closed");
         return "https://careers.example.test/apply?token=T1#step";
@@ -1350,6 +1359,49 @@ describe("stop evidence (Track 42)", () => {
     expect(stored!.region!.html).toContain('href="https://x.example/b"');
     expect(stored!.region!.frames).toEqual([{ src: "https://careers.example.test/frame", title: "Application for [email]", name: "apply", width: 800, height: 600, visible: true }]);
     expect(stored!.region!.applyControls[0]).toMatchObject({ tag: "a", text: "Apply now", ariaLabel: "Apply as [email]" });
+    database.close();
+  });
+
+  it("stores each listed Easy Apply part's redacted region, prints the parts, and stores null without parts (Track 142)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-stop-data-");
+    const run = syntheticRun(database);
+    const page = stopPage({
+      parts: [
+        { selector: ".apply-flow-block", index: 0, label: "block 1" },
+        { selector: ".quick-apply-flow-pagination", index: 0, label: "pagination 1" }
+      ]
+    });
+    const now = clock();
+    await saveStopEvidenceQuietly({
+      database, dataDir, run, page, secrets: [SECRET], now,
+      stops: [
+        stop("step-transition", { parts: ORACLE_EASY_APPLY_PARTS }),
+        stop("no-form")
+      ]
+    });
+    expect(page.reads).toEqual([
+      { kind: "page" },
+      { kind: "element", selector: ".apply-flow-block", index: 0 },
+      { kind: "element", selector: ".quick-apply-flow-pagination", index: 0 },
+      { kind: "page" }
+    ]);
+    expect(page.partLists).toEqual([ORACLE_EASY_APPLY_PARTS]);
+    const stored = readStopEvidence(dataDir, run.jobId);
+    const easy = stored.find((entry) => entry.kind === "step-transition")!;
+    const plain = stored.find((entry) => entry.kind === "no-form")!;
+    expect(plain.parts).toBeNull();
+    expect(easy.parts!.map((part) => part.label)).toEqual(["block 1", "pagination 1"]);
+    for (const part of easy.parts!) {
+      expect(part.region!.html).toContain("[email]");
+      for (const value of ["jordan@example.test", SECRET, "q=1"]) expect(part.region!.html).not.toContain(value);
+    }
+    const lines: string[] = [];
+    expect(await runEvidenceCommand(["--run", run.id.slice(0, 8), "--all"], io(database, dataDir, lines))).toBe(0);
+    expect(lines).toContain("Parts: 2");
+    expect(lines).toContain(`  - block 1 (id, ${easy.parts![0]!.region!.html.length} characters):`);
+    expect(lines).toContain(`  - pagination 1 (id, ${easy.parts![1]!.region!.html.length} characters):`);
+    expect(lines.filter((line) => line.startsWith("Parts: "))).toHaveLength(1);
     database.close();
   });
 
@@ -1617,12 +1669,17 @@ describe("stop evidence (Track 42)", () => {
         `Oracle Cloud HCM at ${host}: its email step did not show the expected email box and Next button, so nothing was typed. Apply in your own browser.`,
         `Oracle Cloud HCM at ${host} did not move past its email step after Next; nothing else was entered. Apply in your own browser.`,
         `Oracle Cloud HCM at ${host} showed a step after its email step that the agent does not recognize (at /x); nothing else was entered. Apply in your own browser.`,
-        `Oracle Cloud HCM at ${host}: the email step's Next button did not become clickable; nothing was submitted. Apply in your own browser.`,
-        // Track 120: Easy Apply stops.
-        `Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at /x), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`,
-        `Oracle Cloud HCM at ${host} shows its Easy Apply application (at /x), which the agent does not fill yet, so nothing was entered. Apply in your own browser.`
+        `Oracle Cloud HCM at ${host}: the email step's Next button did not become clickable; nothing was submitted. Apply in your own browser.`
       ]) {
         expect(failureStop(new Error(message))).toEqual({ kind: "step-transition", reason: message, fieldLabel: null, region: { kind: "page" } });
+      }
+      for (const message of [
+        // Track 120: Easy Apply stops; Track 142: they carry the flow's parts, and so does a standard-application link that did not open the form.
+        `Oracle Cloud HCM at ${host} opened its Easy Apply application after the email step (at /x), which the agent does not fill yet; nothing else was entered. Apply in your own browser.`,
+        `Oracle Cloud HCM at ${host} shows its Easy Apply application (at /x), which the agent does not fill yet, so nothing was entered. Apply in your own browser.`,
+        `Oracle Cloud HCM at ${host}: the link from its Easy Apply application to its standard application did not open the application form (at /x); nothing was entered. Apply in your own browser.`
+      ]) {
+        expect(failureStop(new Error(message))).toEqual({ kind: "step-transition", reason: message, fieldLabel: null, region: { kind: "page" }, parts: ORACLE_EASY_APPLY_PARTS });
       }
       expect(failureStop(new Error(`Oracle Cloud HCM at ${host}: its code boxes did not take the emailed code, so nothing was verified. Apply in your own browser.`))).toBeNull();
       expect(failureStop(new Error(`Oracle Cloud HCM at ${host} did not accept the emailed code. The agent does not try again (Oracle locks the email after repeated wrong codes); apply in your own browser.`))).toBeNull();

@@ -59,17 +59,19 @@ describe("(Track 124) graduation date lists", () => {
     expect(optional.decision.action).toBe("skip");
   });
 
-  it("holds by rule when every offered term leaves out the saved date", () => {
+  it("holds by rule when every offered term leaves out the saved date (no bare Other)", () => {
     const later = resolved("graduation_date", "2033-05-15");
     for (const field of [
-      radio("years", "What is your expected graduation year?", ["2031", "2032", "Already graduated"]),
-      select("spans", "When is your expected graduation term?", ["Sept - Dec 2031", "Jan - April 2032", "May - Aug 2032", "Sept - Dec 2032", "Other"])
+      radio("years", "What is your expected graduation year?", ["2031", "2032", "Already graduated"])
     ]) {
       const { decision, pauses } = decide(field, later);
       expect(decision.action).toBe("pause");
       expect(decision.pause?.heldByRule).toBe(true);
       expect(pauses[0]?.heldByRule).toBe(true);
     }
+    // (Track 141) Every term reads and leaves out the date, and the list offers one bare "Other": it takes "Other".
+    const spans = decide(select("spans", "When is your expected graduation term?", ["Sept - Dec 2031", "Jan - April 2032", "May - Aug 2032", "Sept - Dec 2032", "Other"]), later);
+    expect(spans.decision).toMatchObject({ action: "choose", value: "Other", basis: { kind: "fact", key: "graduation_date" } });
   });
 
   it("keeps an unread option list a possible reuse gap (no heldByRule)", () => {

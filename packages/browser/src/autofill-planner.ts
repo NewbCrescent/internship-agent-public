@@ -501,6 +501,9 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     if (resolution?.status === "RESOLVED" && typeof resolution.value === "string") {
       const year = graduationYearDecision(field, resolution) ?? graduationTextDecision(field, resolution);
       if (year) return year;
+      // (Track 141) A saved highest education level is never typed into a type-ahead; it waits by its rule.
+      const highest = resolution.key === "highest_education_completed" ? factOptionDecision(field, resolution, inputs) : null;
+      if (highest) return highest;
       return suggest(field, resolution.display, { kind: "fact", key: resolution.key, scope: resolution.scope });
     }
     if (resolution?.status === "REMEMBERED_ANSWER") return rememberedSuggestion(field, resolution);
@@ -566,8 +569,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     if (resolution?.status === "RESOLVED") {
       const wanted = resolution.display.toLocaleLowerCase("en-US");
       const matches = field.options!.filter((option) => option.toLocaleLowerCase("en-US") === wanted);
-      // (Track 83) a saved ACT "not taken" never picks a literal "No" option.
-      if (matches.length === 1 && resolution.key !== "act_taken") {
+      // (Track 83) a saved ACT "not taken" never picks a literal "No" option; (Track 141) a saved highest education level answers only by its rule.
+      if (matches.length === 1 && resolution.key !== "act_taken" && resolution.key !== "highest_education_completed") {
         return {
           fieldId: field.id,
           action: "choose",
@@ -858,7 +861,10 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
   const relocation = resolution.key === "willing_to_relocate_at_own_expense";
   // (Track 83) A saved "did not take the ACT" picks only a "did not take" option; its "No" is never chosen or typed.
   const actTaken = resolution.key === "act_taken";
-  const exact = !relocation && !actTaken && listed?.some((option) => option.toLocaleLowerCase("en-US") === resolution.display.toLocaleLowerCase("en-US"));
+  // (Track 141) A saved highest education level answers only through its rule (fact-options.ts highestEducationOption).
+  const highestEducation = resolution.key === "highest_education_completed";
+  const graduationAhead = Boolean(inputs.education?.graduation?.date && inputs.standing?.today && inputs.education.graduation.date > inputs.standing.today);
+  const exact = !relocation && !actTaken && !highestEducation && listed?.some((option) => option.toLocaleLowerCase("en-US") === resolution.display.toLocaleLowerCase("en-US"));
   const picked = listed && !exact ? factOption(resolution.key, resolution.value, listed, {
     today: inputs.standing?.today,
     nearPosting: samePlace(contactField("currentLocation", inputs.profile), inputs.postingLocations),
@@ -867,9 +873,24 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     closest: /\b(?:closest|nearest)\b/.test(normalizedLabel(field.label)),
     regionCode: profileRegionCode(inputs.profile.addressRegion),
     window: inputs.availability,
-    citizen: resolution.usCitizen === true
+    citizen: resolution.usCitizen === true,
+    graduationAhead
   }) : null;
   if (picked) return { fieldId: field.id, action: "choose", value: picked.option, basis, reason: picked.reason, pause: null };
+  // (Track 141) A saved highest education level answers only through its rule: a list's one option naming it while the run's
+  // graduation date is ahead, or a text box then; anything else waits for the candidate with heldByRule, never echoing the level.
+  if (highestEducation) {
+    if (graduationAhead && !listed && (TEXT_KINDS.has(field.kind) || field.kind === "textarea") && field.widget !== "autocomplete") {
+      return fill(field, resolution.display, basis, "Your saved highest level of education completed.");
+    }
+    return pauseDecision(field, {
+      question: `Your saved highest level of education does not settle "${field.label}" (another offered option may also fit, or your graduation date has passed). How should it be answered?`,
+      key: resolution.key,
+      scope: resolution.scope,
+      safeguard: false,
+      heldByRule: true
+    });
+  }
   // (Track 87) An "at least one previous internship" Yes/No takes Yes or No from the saved count, never the count itself:
   // a text box gets the word, and a list or other control without its one Yes or No option pauses.
   const threshold = resolution.key === "prior_internships_count" ? priorInternshipThreshold(field.label) : null;

@@ -49,8 +49,17 @@
     __CODE__ (the code the PIN page accepts). Every page records its clicks in localStorage "fixture-oracle" (reset
     on the email page only); the Easy Apply page records any typing in "fixture-oracle-easy" (cleared on the email
     page).
+    Track 142: the Easy Apply page (/easy-apply) is now the undrawn flow shell CAPTURED 2026-12-02 from a tenant's
+    /easy-apply stop capture, drawn after a delay with one of two screens DERIVED from Oracle's public CE bundle
+    2607.26 templates (quick-profile-import, quick-apply-flow, quick-apply-flow-pagination; English strings assumed,
+    behaviour modelled): an "Import your profile" screen or a contact-information block, each with or without
+    Oracle's link to its standard application (a.quick-apply-flow__manually--link), which leads to /apply/section/1.
+    More placeholders: __EASYVIEW__ (import | fixer: the screen drawn), __EASYLINK__ (1: the link opens the section
+    300 ms after its click; 0: no link; stuck: the link opens nothing), and __DRAWMS__ (how long after load the
+    screen is drawn; 0 draws it at once). "fixture-oracle-easy" also counts profile imports and link clicks
+    ({ typed, imports, standardClicks }).
   -->
-  <div id="fixture" data-flow="__FLOW__" data-code="__CODE__"></div>
+  <div id="fixture" data-flow="__FLOW__" data-code="__CODE__" data-view="__EASYVIEW__" data-link="__EASYLINK__" data-draw="__DRAWMS__"></div>
   <div class="app__viewport">
     <div class="quick-apply-flow background-quick-apply-flow">
       <header class="app-header apply-flow-header">
@@ -138,32 +147,70 @@
         </div>
         <!--/PAGE:pin-->
         <!--PAGE:flow-->
-        <form class="quick-apply-flow__content" novalidate method="post" id="easy-form">
-          <div class="apply-flow-page">
-            <div class="quick-apply-flow-summary-wrapper">
-              <h1 class="quick-apply-flow-dialog__header">Contact information</h1>
-              <div class="quick-apply-flow-fixer-container">
-                <quick-apply-flow-section class="quick-apply-flow-section" id="section-1">
-                  <div class="input-row input-row--text">
-                    <label class="input-row__label input-row__label--required" for="firstName-11"><span>First Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
-                    <input class="input-row__control" id="firstName-11" name="firstName" type="text" aria-required="true">
-                  </div>
-                  <div class="input-row input-row--text">
-                    <label class="input-row__label input-row__label--required" for="lastName-12"><span>Last Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
-                    <input class="input-row__control" id="lastName-12" name="lastName" type="text" aria-required="true">
-                  </div>
-                  <div class="input-row input-row--text">
-                    <label class="input-row__label input-row__label--required" for="phoneNumber-13"><span>Phone Number</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
-                    <input class="input-row__control" id="phoneNumber-13" name="phoneNumber" type="tel" aria-required="true">
-                  </div>
-                </quick-apply-flow-section>
-                <quick-apply-flow-pagination>
-                  <button type="button" class="apply-flow-pagination__button" aria-label="Next" title="Next"><span class="quick-apply-flow__next-button"></span></button>
-                </quick-apply-flow-pagination>
-              </div>
+        <!-- The undrawn Easy Apply shell: captured 2026-12-02 from a tenant's /easy-apply stop capture. -->
+        <form class="quick-apply-flow__content" novalidate method="post" id="easy-form"><div class="apply-flow-page" id="easy-page"></div></form><quick-apply-flow-submission-checklist></quick-apply-flow-submission-checklist><awli-confirm></awli-confirm><captcha class="apply-flow-summary-captcha"></captcha>
+        <!-- The drawn screens: DERIVED from Oracle's public CE bundle 2607.26 templates (quick-profile-import,
+             quick-apply-flow, quick-apply-flow-pagination); their English strings are assumed. -->
+        <template id="easy-import">
+          <div class="apply-flow-profile-import">
+            <div class="quick-apply-flow-block__header">
+              <h1 class="quick-apply-flow-dialog__header">Import your profile</h1>
+            </div>
+            <p class="quick-apply-flow-profile-import__instructions">Upload your resume to fill in your application.</p>
+            <div class="quick-apply-flow-profile-import__awli-wrapper">
+              <input id="quickProfileImport" type="file" accept=".doc,.docx,.odt,.pdf,.txt,.rtf,.htm,.html">
+              <button type="button" class="quick-apply-flow-profile-import-awli__button">Upload Resume</button>
+            </div>
+            <div class="quick-apply-flow__manually quick-apply-flow__manually--bottom">
+              <i18n>Prefer to fill in the application yourself? <a class="quick-apply-flow__manually--link" href="#" data-i18n-token="standard_flow_link">Apply manually</a></i18n>
             </div>
           </div>
-        </form>
+        </template>
+        <template id="easy-fixer">
+          <div class="quick-apply-flow-summary-wrapper">
+            <div class="quick-apply-flow-block__header">
+              <header><h1 class="quick-apply-flow-dialog__header">Contact information</h1></header>
+            </div>
+            <div class="quick-apply-flow-fixer-container">
+              <quick-apply-flow-section class="quick-apply-flow-section" id="section-1">
+                <div class="apply-flow-section">
+                  <ul class="apply-flow-page-list">
+                    <li>
+                      <quick-apply-flow-block>
+                        <div class="apply-flow-block apply-flow-block--contact-information">
+                          <div class="apply-flow-block__form-list" role="region">
+                            <div class="input-row input-row--text">
+                              <label class="input-row__label input-row__label--required" for="firstName-11"><span>First Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                              <input class="input-row__control" id="firstName-11" name="firstName" type="text" aria-required="true">
+                            </div>
+                            <div class="input-row input-row--text">
+                              <label class="input-row__label input-row__label--required" for="lastName-12"><span>Last Name</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                              <input class="input-row__control" id="lastName-12" name="lastName" type="text" aria-required="true">
+                            </div>
+                            <div class="input-row input-row--text">
+                              <label class="input-row__label input-row__label--required" for="primary-email-13"><span>Email</span><span class="input-row__label--required-star" aria-hidden="true"></span></label>
+                              <input class="input-row__control" id="primary-email-13" name="email" type="email" aria-required="true">
+                            </div>
+                          </div>
+                        </div>
+                      </quick-apply-flow-block>
+                    </li>
+                  </ul>
+                </div>
+              </quick-apply-flow-section>
+              <quick-apply-flow-pagination class="quick-apply-flow-pagination-container">
+                <div class="quick-apply-flow-pagination">
+                  <div class="quick-apply-flow-pagination__buttons">
+                    <button type="button" class="apply-flow-pagination__button" data-qa="applyFlowPaginationNextButton" aria-label="Next" title="Next"><span class="quick-apply-flow__next-button"></span></button>
+                  </div>
+                  <div class="quick-apply-flow__manually quick-apply-flow__manually--bottom">
+                    <i18n>Prefer to fill in the application yourself? <a class="quick-apply-flow__manually--link" href="#" data-i18n-token="standard_flow_link">Apply manually</a></i18n>
+                  </div>
+                </div>
+              </quick-apply-flow-pagination>
+            </div>
+          </div>
+        </template>
         <!--/PAGE:flow-->
         <!--PAGE:exists-->
         <div class="quick-apply-flow-already-applied">
@@ -253,14 +300,38 @@
         });
       } else if (page === "flow") {
         const EASY = "fixture-oracle-easy";
-        if (localStorage.getItem(EASY) === null) localStorage.setItem(EASY, JSON.stringify({ typed: 0 }));
-        for (const input of Array.from(document.querySelectorAll("#easy-form input"))) {
-          input.addEventListener("input", () => {
-            const record = JSON.parse(localStorage.getItem(EASY) || "{\"typed\":0}");
-            record.typed += 1;
-            localStorage.setItem(EASY, JSON.stringify(record));
-          });
-        }
+        const easyBlank = { typed: 0, imports: 0, standardClicks: 0 };
+        if (localStorage.getItem(EASY) === null) localStorage.setItem(EASY, JSON.stringify(easyBlank));
+        const record = (change) => {
+          const easy = { ...easyBlank, ...JSON.parse(localStorage.getItem(EASY) || "{}") };
+          change(easy);
+          localStorage.setItem(EASY, JSON.stringify(easy));
+        };
+        const view = fixture.dataset.view === "fixer" ? "fixer" : "import";
+        const link = fixture.dataset.link;
+        const easyForm = document.getElementById("easy-form");
+        easyForm.addEventListener("input", () => record((easy) => { easy.typed += 1; }));
+        easyForm.addEventListener("change", (event) => {
+          if (event.target && event.target.id === "quickProfileImport") record((easy) => { easy.imports += 1; });
+        });
+        easyForm.addEventListener("click", (event) => {
+          const anchor = event.target instanceof Element ? event.target.closest("a.quick-apply-flow__manually--link") : null;
+          if (!anchor) return;
+          event.preventDefault();
+          record((easy) => { easy.standardClicks += 1; });
+          if (link === "1") setTimeout(() => location.assign(`${job}/apply/section/1`), 300);
+        });
+        const draw = () => {
+          const target = document.getElementById("easy-page");
+          target.append(document.getElementById(view === "fixer" ? "easy-fixer" : "easy-import").content.cloneNode(true));
+          if (link === "0") for (const manual of Array.from(target.querySelectorAll(".quick-apply-flow__manually"))) manual.remove();
+          const emailBox = document.getElementById("primary-email-13");
+          // Oracle fills the email the candidate gave on the email step (a property, never an attribute).
+          if (emailBox) emailBox.value = load().email;
+        };
+        const drawMs = Number(fixture.dataset.draw) || 0;
+        if (drawMs > 0) setTimeout(draw, drawMs);
+        else draw();
       }
     })();
   </script>
