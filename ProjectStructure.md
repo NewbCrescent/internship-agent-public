@@ -116,6 +116,8 @@ Manifest-driven agent verification. Pure tests, temporary-SQLite integration, br
 
 The technical guide, split so parallel runs edit different lines: one folder per topic (`NN-<topic>/`, listed with its title in `TECHNICAL.md`), one file per paragraph (`NNN-<slug>.md`, read in name order), and one sentence per line. New material goes in a new file numbered between its neighbours, or in a new sentence beside the sentences about the same feature; only a new topic folder edits `TECHNICAL.md`.
 
+`docs/GETTING_STARTED.md` is the plain-language, step-by-step guide for using the agent, from install to automatic applications, with Muse Spark 1.3 contributor as the default model.
+
 ## `bugs`
 
 Confirmed defects, one file per bug: `open/<slug>.md` until it is fixed, then moved with `git mv` to `resolved/<slug>.md`. The slug is the title in lower-case words joined by hyphens, and the file starts with `# <title>`. Bugs are not numbered, and `BUGS.md` only describes this layout, so filing or resolving a bug never edits a shared line. A bug file may end with a `## Refuted causes` section, one `- <theory>. Evidence: <...>` entry per disproved theory, and states how its fixture was made on a `fixture: modelled` or `fixture: captured <date>` line.
