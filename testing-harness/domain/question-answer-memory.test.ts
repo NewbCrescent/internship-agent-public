@@ -242,6 +242,21 @@ describe("Workday required-field error pauses (Track 122)", () => {
     expect(isWorkdayRequiredFieldPause({ fieldId: "My Information::workday-error::formField-phoneType", label: "Phone Device Type: Select a value." })).toBe(false);
   });
 
+  it("never reads the CC-305 signature date's Workday error pause as the candidate's question (Track 135)", () => {
+    const dateError = {
+      fieldId: "Self Identify::workday-error::formField-dateSignedOn", label: "Date",
+      question: `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field Date is required and must have a value.`
+    };
+    expect(isWorkdayRequiredFieldPause(dateError)).toBe(false);
+    expect(isWorkdayRequiredFieldPause({ fieldId: "Self Identify::workday-error::formField-dateSignedOn", label: "Date: Value required in field" })).toBe(false);
+    expect(workdayRequiredFieldLabel(dateError)).toBe("Date");
+    expect(isWorkdayRequiredFieldPause({ fieldId: "Self Identify::formField-dateSignedOn", label: "Date", question: "Date" })).toBe(false);
+    expect(isWorkdayRequiredFieldPause({
+      fieldId: "My Information::workday-error::formField-phoneExtension", label: "Phone Extension",
+      question: `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field Phone Extension is required and must have a value.`
+    })).toBe(true);
+  });
+
   it("keys an unattributed pause's answer by its step and the field's normalized label", () => {
     expect(workdayErrorLabelAnswerKey("Application Questions 1 of 2", "What locations are you open to relocating to?*"))
       .toBe(`Application Questions 1 of 2::workday-error-label::${normalizeQuestionText("what locations are you open to relocating to")}`);

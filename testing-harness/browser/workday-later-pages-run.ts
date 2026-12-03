@@ -34,6 +34,14 @@
  *   (h) without the attestation setting, the Date skipped as optional is
  *       refused ("Value required in field"), planned again as required, and
  *       paused on with its own label.
+ * And (Track 135; fixture: modelled from Samsung <run id>'s 2026-12-03
+ * workday-errors capture and trace, and Danaher <run id>'s trace):
+ *   (i) in a submit walk, a revisited CC-305 Date that Workday's model lost
+ *       while the boxes still show it is emptied and left, then typed again,
+ *       by the recovery round; the step saves on the second Save and Continue
+ *       and the walk submits;
+ *   (j) a Review step drawn before its footer (the button reads "Next" for a
+ *       moment) is submitted once the footer says Submit, with no click before.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -76,7 +84,10 @@ const RELOCATION: FieldResolution = { status: "RESOLVED", key: "willing_to_reloc
 const PROFILE = { legalFirstName: "Jordan", legalLastName: "Rivera", email: "jordan@example.test" };
 
 type FixtureState = { step: number; saves: number; values: Record<string, string>; checked: string[] };
-type ErrorsState = { step: number; saves: number; stepSaves: Record<string, number>; sgeClicks: number; model: Record<string, string | string[] | undefined> };
+type ErrorsState = {
+  step: number; saves: number; stepSaves: Record<string, number>; sgeClicks: number; model: Record<string, string | string[] | undefined>;
+  submits?: number; earlyClicks?: number;
+};
 const COMP_ID = "formField-desiredCompensation";
 const SGE_ID = "formField-specialGovernmentEmployee";
 const DATE_ID = "formField-dateSignedOn";
@@ -278,6 +289,45 @@ async function main(): Promise<void> {
       check(JSON.stringify(afterH.model.disability) === JSON.stringify([NO_DISABILITY]), "(h) the disability box was not checked");
       await tab.close();
     }
+    // (Track 135) Submit-mode walks with the attestation setting and a fictional saved disability answer.
+    errorAnswers.clear();
+    disability = { eeo_disability_status: "no_disability" };
+    standing = { acceptDataConsent: false, signAttestations: true, today: "2026-12-01" };
+    {
+      // (i) A revisited CC-305 step whose Date Workday's model lost: the recovery round empties and leaves the box, then retypes it.
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1&start=self&revisit=1`);
+      const walkI = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "submit" }).catch((error: unknown) => error);
+      const afterI = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      if (walkI instanceof Error) {
+        check(false, `(i) the walk threw: ${walkI.message}`);
+      } else {
+        const walk = walkI as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(walk.outcome === "submitted", `(i) outcome: ${walk.outcome} (${walk.errors.join(" | ")} ${openIds(walk).join(" | ")})`);
+        check(openIds(walk).length === 0, `(i) open pauses: ${openIds(walk).join(" | ")}`);
+      }
+      check(afterI.stepSaves["Self Identify"] === 2, `(i) Self Identify saved after ${afterI.stepSaves["Self Identify"]} click(s)`);
+      check(afterI.model.date === "12/01/2026", `(i) the Date in the model: ${String(afterI.model.date)}`);
+      check(afterI.submits === 1, `(i) Submit clicks: ${afterI.submits}`);
+      await tab.close();
+    }
+    {
+      // (j) Review drawn before its footer: the submit reads the footer until it says Submit, and clicks only that.
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}?errors=1&start=self&slowreview=1`);
+      const walkJ = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "submit" }).catch((error: unknown) => error);
+      const afterJ = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      if (walkJ instanceof Error) {
+        check(false, `(j) the walk threw: ${walkJ.message}`);
+      } else {
+        const walk = walkJ as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(walk.outcome === "submitted", `(j) outcome: ${walk.outcome} (${walk.errors.join(" | ")} ${openIds(walk).join(" | ")})`);
+      }
+      check(afterJ.submits === 1, `(j) Submit clicks: ${afterJ.submits}`);
+      check(afterJ.earlyClicks === 0, `(j) footer clicks before Submit was drawn: ${afterJ.earlyClicks}`);
+      check(afterJ.stepSaves["Self Identify"] === 1, `(j) Self Identify saved after ${afterJ.stepSaves["Self Identify"]} click(s)`);
+      await tab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -287,7 +337,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":8}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":10}`);
 }
 
 main().catch((error) => {

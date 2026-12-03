@@ -358,6 +358,20 @@ describe("blocker board", () => {
       .toEqual([[expect.stringMatching(/^saved answer not used: "have you ever served as a /), "needs-fix"]]);
   });
 
+  it("files a Workday error report on the CC-305 signature date as a fix, not the candidate's question (Track 135)", async () => {
+    // The question text is Samsung's 2026-12-03 workday-errors text; the company is fictional.
+    seed((database) => {
+      candidate(database);
+      pausedJob(database, "Foxtrot Co", [pause("Date", {
+        fieldId: "Self Identify::workday-error::formField-dateSignedOn", fieldKind: "date",
+        question: "Workday says this field needs an answer: The field Date is required and must have a value."
+      })], { atsKind: "workday" });
+    });
+    const result = await board();
+    expect(result.blockers.filter((blocker) => blocker.companies.includes("Foxtrot Co")).map(({ label, category }) => [label, category]))
+      .toEqual([[expect.stringMatching(/^workday: Workday error report: /), "needs-fix"]]);
+  });
+
   it("files a saved fact the rules leave to the candidate (heldByRule) as that question, not as a saved fact left unused (Track 124)", async () => {
     seed((database) => {
       candidate(database);

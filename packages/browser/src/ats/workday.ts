@@ -364,6 +364,9 @@ const UPLOAD_WAIT_MS = 60_000;
 export const WORKDAY_TEXT_NOT_KEPT_REASON = "the box did not keep the text (it may take only numbers)";
 /** (Track 122) How long a Workday text box is given, after it is left, before it is read back. */
 const KEPT_WAIT_MS = 300;
+/** (Track 135) How long the submit waits for the Review step's footer button to say Submit: Workday draws the Review step's progress marker before the page and its footer (danaher.wd1 <run id>, 2026-12-03). */
+const REVIEW_SUBMIT_WAIT_MS = 20_000;
+const REVIEW_SUBMIT_POLL_MS = 250;
 const UPLOAD_POLL_MS = 500;
 
 /**
@@ -592,10 +595,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value.trim());
         const parts = iso ? { Month: iso[2]!, Day: iso[3]!, Year: iso[1]! } : us ? { Month: us[1]!.padStart(2, "0"), Day: us[2]!.padStart(2, "0"), Year: us[3]! } : null;
         if (!parts) throw new FieldUnfillable(`"${field.label}" takes a date (YYYY-MM-DD or MM/DD/YYYY)`);
-        for (const part of ["Month", "Day", "Year"] as const) {
-          const input = box.locator(`[data-automation-id="dateSection${part}-input"]`).first();
-          if (await input.count()) await typeIntoDateSection(page, input, parts[part]);
-        }
+        await typeWorkdayDate(page, box, parts);
         return;
       }
       const input = box.locator('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), textarea').first();
@@ -661,9 +661,17 @@ export function createWorkdayPage(page: Page): WorkdayPage {
       if ((await input.getAttribute("data-automation-id")) === "file-upload-input-ref") await waitForWorkdayUpload(page, container(field), basename(path));
     },
     clickSubmit: async () => {
-      // Only the Review step's footer button submits; it must say so.
+      // Only the Review step's footer button submits; it must say so. (Track 135) It is read until it does, for up to 20 s,
+      // because Workday draws the Review step's progress marker before the page and its footer (danaher.wd1 <run id> read
+      // "Next" 2 ms after "Review"). No other button is ever clicked.
       const button = page.locator(NEXT).first();
-      if (!/^\s*submit\s*$/i.test(await button.innerText())) throw new Error("The Workday footer button is not Submit; the run is not on the Review step.");
+      const deadline = Date.now() + REVIEW_SUBMIT_WAIT_MS;
+      for (;;) {
+        const text = await button.innerText({ timeout: 1_000 }).catch(() => "");
+        if (/^\s*submit\s*$/i.test(text) && await button.isVisible().catch(() => false)) break;
+        if (Date.now() >= deadline) throw new Error("The Workday footer button is not Submit; the run is not on the Review step.");
+        await page.waitForTimeout(REVIEW_SUBMIT_POLL_MS);
+      }
       await button.click();
     },
     enterApplication: async () => {
@@ -825,6 +833,40 @@ async function chooseWorkdayRadio(page: Page, box: Locator, option: string): Pro
     await page.waitForTimeout(200);
   }
   throw new FieldUnfillable("the site did not keep the choice");
+}
+
+const DATE_SECTIONS = ["Month", "Day", "Year"] as const;
+
+/**
+ * (Track 135) Types a Workday split date (Month, Day, Year sections). A box that already shows digits (a recovery round
+ * after Workday refused the step: Samsung <run id>'s revisited CC-305 Date, 2026-12-03, refused twice while showing the
+ * typed date) is emptied section by section and left first, so Workday's widget registers an empty date before the date
+ * is typed again; the box is left after typing too.
+ */
+async function typeWorkdayDate(page: Page, box: Locator, parts: Record<(typeof DATE_SECTIONS)[number], string>): Promise<void> {
+  const present: { part: (typeof DATE_SECTIONS)[number]; input: Locator }[] = [];
+  for (const part of DATE_SECTIONS) {
+    const input = box.locator(`[data-automation-id="dateSection${part}-input"]`).first();
+    if (await input.count()) present.push({ part, input });
+  }
+  const last = present[present.length - 1];
+  if (!last) return;
+  const values: string[] = [];
+  for (const { input } of present) values.push(await input.inputValue({ timeout: 5_000 }).catch(() => ""));
+  if (values.some((value) => value !== "")) {
+    for (const [index, { input }] of present.entries()) {
+      await input.focus();
+      if (values[index] !== "") {
+        await page.keyboard.press("ControlOrMeta+A");
+        await page.keyboard.press("Backspace");
+      }
+    }
+    await last.input.blur().catch(() => undefined);
+    await page.waitForTimeout(KEPT_WAIT_MS);
+  }
+  for (const { part, input } of present) await typeIntoDateSection(page, input, parts[part]);
+  await last.input.blur().catch(() => undefined);
+  await page.waitForTimeout(KEPT_WAIT_MS);
 }
 
 /**

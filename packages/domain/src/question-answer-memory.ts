@@ -3,6 +3,7 @@ import { z } from "zod";
 import { browserFieldKindSchema, type BrowserFieldKind } from "./browser";
 import { scopeKey } from "./candidate-facts";
 import { mentionsCompany } from "./company-name";
+import { isWorkdayDateSignedField } from "./standing-consent";
 import { isInternshipTermQuestion } from "./term-availability";
 import { isDraftableQuestion } from "./voice";
 
@@ -227,8 +228,13 @@ export function workdayRequiredFieldLabel(pause: WorkdayErrorPauseLike): string 
   return null;
 }
 
-/** (Track 122) A Workday error pause that is the candidate's question (the field needs a value), not a fault. */
+/**
+ * (Track 122) A Workday error pause that is the candidate's question (the field needs a value), not a fault.
+ * (Track 135) Never the CC-305 signature date (`formField-dateSignedOn`): the walk dates it itself under the attestation
+ * setting, so Workday refusing it is a fault filed under "needs a fix".
+ */
 export function isWorkdayRequiredFieldPause(pause: WorkdayErrorPauseLike): boolean {
+  if (/::workday-error::/.test(pause.fieldId) && isWorkdayDateSignedField(pause.fieldId)) return false;
   return workdayRequiredFieldLabel(pause) !== null;
 }
 

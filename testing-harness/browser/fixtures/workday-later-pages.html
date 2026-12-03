@@ -30,7 +30,19 @@
       marker is an <abbr>* outside the label or legend, so the walker reads them as optional (the undetected marker).
       A missing Date shows "Value required in field" (Littelfuse's text); the others Workday's usual text.
     window.fixture (errors mode): { step, saves, stepSaves (per step), sgeClicks (option clicks), model (the values
-    recorded on each Save) }.
+    recorded on each Save), submits (Submit clicks on Review), earlyClicks (footer clicks on Review before it says
+    Submit), lostOnce }.
+
+    Track 135 flags for the errors mode. fixture: modelled, from Samsung <run id>'s 2026-12-03 workday-errors capture and
+    trace and Danaher <run id>'s 2026-12-03 trace; no DOM was captured.
+    - &revisit=1 (Samsung): the Date commits to the model only when focus leaves the Date container: three filled
+      sections commit Month/Day/Year, and only when that differs from the widget's last committed date (retyping the same
+      digits registers no change); three empty sections clear the model; a partly filled box commits nothing. The first
+      Save and Continue on Self Identify drops the model's Date while the boxes still show it (Workday's model lost the
+      date on a revisited step); the Save reads the Date from the model, and a missing Date shows Samsung's text "The field
+      Date is required and must have a value.".
+    - &slowreview=1 (Danaher): Review is first drawn with an empty loading placeholder and the footer button reading
+      "Next" for 1500 ms (the progress bar already shows Review), then with its page and "Submit".
   -->
   <main id="app"></main>
   <script>
@@ -38,10 +50,16 @@
     window.ERRORS_MODE = new URLSearchParams(location.search).has("errors");
     if (window.ERRORS_MODE) {
       const steps = ["Application Questions", "Self Identify", "Review"];
+      const query = new URLSearchParams(location.search);
+      const REVISIT = query.has("revisit");
+      const SLOW_REVIEW = query.has("slowreview");
       const state = {
-        step: new URLSearchParams(location.search).get("start") === "self" ? 1 : 0,
-        saves: 0, stepSaves: {}, sgeClicks: 0, model: {}
+        step: query.get("start") === "self" ? 1 : 0,
+        saves: 0, stepSaves: {}, sgeClicks: 0, model: {}, submits: 0, earlyClicks: 0, lostOnce: false
       };
+      // (Track 135) The date widget's last committed date (revisit mode) and whether Review is still loading (slowreview mode).
+      let lastDate = null;
+      let reviewLoading = false;
       window.fixture = state;
       const COMP = "What is your desired compensation?";
       const SGE = "Have you ever served as a Special Government Employee?";
@@ -77,8 +95,9 @@
             <legend>Please check one of the boxes below:</legend><abbr title="required">*</abbr>
             ${BOXES.map((text, index) => `<div><input type="checkbox" id="disability-${index}"><label for="disability-${index}">${text}</label></div>`).join("")}
           </fieldset>`,
-        () => `<p>Review your application</p>`
+        () => reviewLoading ? `<div data-automation-id="reviewLoading"></div>` : `<p>Review your application</p>`
       ];
+      const footerText = () => state.step === steps.length - 1 ? (reviewLoading ? "Next" : "Submit") : "Save and Continue";
       const render = () => {
         document.getElementById("sge-list")?.remove();
         document.getElementById("app").innerHTML = `
@@ -86,9 +105,24 @@
             <ol data-automation-id="progressBar">${progressItems()}</ol>
             <div id="errors"></div>
             <div id="fields">${pages[state.step]()}</div>
-            <div data-automation-id="pageFooter"><button type="button" data-automation-id="pageFooterNextButton">${state.step === steps.length - 1 ? "Submit" : "Save and Continue"}</button></div>
+            <div data-automation-id="pageFooter"><button type="button" data-automation-id="pageFooterNextButton">${footerText()}</button></div>
           </div>`;
       };
+      // (Track 135, revisit mode) The Date commits only when focus leaves its container, and only a changed date registers.
+      document.addEventListener("focusout", (event) => {
+        if (!REVISIT) return;
+        const box = document.querySelector('[data-automation-id="formField-dateSignedOn"]');
+        if (!box || !(event.target instanceof Node) || !box.contains(event.target)) return;
+        if (event.relatedTarget instanceof Node && box.contains(event.relatedTarget)) return;
+        const parts = ["Month", "Day", "Year"].map((which) => box.querySelector(`[data-automation-id="dateSection${which}-input"]`).value.trim());
+        if (parts.every(Boolean)) {
+          const date = parts.join("/");
+          if (date !== lastDate) { state.model.date = date; lastDate = date; }
+        } else if (parts.every((part) => !part) && lastDate !== null) {
+          state.model.date = "";
+          lastDate = null;
+        }
+      });
       // The compensation box keeps only digits, "." and "," (a numbers-only Workday box).
       document.addEventListener("input", (event) => {
         const target = event.target;
@@ -119,7 +153,13 @@
           closeList();
           return;
         }
-        if (!target.matches('[data-automation-id="pageFooterNextButton"]') || state.step === steps.length - 1) return;
+        if (!target.matches('[data-automation-id="pageFooterNextButton"]')) return;
+        if (state.step === steps.length - 1) {
+          // (Track 135) Only a click on the drawn Submit counts; one on the loading Review's "Next" does nothing.
+          if (target.textContent.trim() === "Submit") state.submits += 1;
+          else state.earlyClicks += 1;
+          return;
+        }
         state.saves += 1;
         const name = steps[state.step];
         state.stepSaves[name] = (state.stepSaves[name] ?? 0) + 1;
@@ -132,13 +172,19 @@
           if (!state.model.specialGovernmentEmployee) missing.push({ id: "formField-specialGovernmentEmployee", label: SGE, text: required(SGE) });
         } else {
           state.model.name = document.getElementById("cc305-name").value;
-          const part = (which) => document.querySelector(`[data-automation-id="dateSection${which}-input"]`).value.trim();
-          const date = [part("Month"), part("Day"), part("Year")];
-          state.model.date = date.every(Boolean) ? date.join("/") : "";
+          if (REVISIT) {
+            // (Track 135) Workday's model drops the Date on the first Save of the revisited step; the boxes keep showing it.
+            if (state.model.date && !state.lostOnce) { state.model.date = ""; state.lostOnce = true; }
+            state.model.date = state.model.date ?? "";
+          } else {
+            const part = (which) => document.querySelector(`[data-automation-id="dateSection${which}-input"]`).value.trim();
+            const date = [part("Month"), part("Day"), part("Year")];
+            state.model.date = date.every(Boolean) ? date.join("/") : "";
+          }
           state.model.disability = [...document.querySelectorAll('[data-automation-id="formField-disabilityStatus"] input[type=checkbox]')]
             .filter((box) => box.checked).map((box) => document.querySelector(`label[for="${box.id}"]`).textContent);
           if (!state.model.name.trim()) missing.push({ id: "formField-name", label: "Name", text: required("Name") });
-          if (!state.model.date) missing.push({ id: "formField-dateSignedOn", label: "Date", text: "Value required in field" });
+          if (!state.model.date) missing.push({ id: "formField-dateSignedOn", label: "Date", text: REVISIT ? required("Date") : "Value required in field" });
           if (state.model.disability.length === 0) missing.push({ id: "formField-disabilityStatus", label: "Please check one of the boxes below:", text: required("Please check one of the boxes below:") });
         }
         if (missing.length) {
@@ -153,6 +199,11 @@
           return;
         }
         state.step += 1;
+        // (Track 135, slowreview mode) Review's progress marker is drawn before its page and footer.
+        if (SLOW_REVIEW && state.step === steps.length - 1) {
+          reviewLoading = true;
+          setTimeout(() => { reviewLoading = false; render(); }, 1500);
+        }
         render();
       });
       render();

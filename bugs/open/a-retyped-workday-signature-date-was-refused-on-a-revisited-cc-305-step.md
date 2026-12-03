@@ -1,0 +1,31 @@
+# A retyped Workday signature date was refused on a revisited CC-305 step
+
+Found 2026-12-03 (Track 135, Samsung <run id>, board blocker ba7bbae400f).
+Run ids are the runs' first eight characters; no saved answer, disability value, or candidate detail is recorded here.
+
+Evidence:
+- The submit walk dated the signature ("Dated the signature: 'Date' as 2026-12-02", 05:38:17Z), was approved by the auto-submit policy (05:38:58Z), and failed with "Automatic submission failed: Workday asked for more before Review." (05:39:56Z).
+- The workday-errors capture (2026-12-03T05:39:53Z) names one invalid field, `formField-dateSignedOn` ("Date"), with "The field Date is required and must have a value.", while the same page text shows the box holding the date ("current value is 12/2/2026", sections 12 / 02 / 2026).
+- The submit walk's trace: on the revisited Self Identify step it read the Language list, filled the Name, focused and typed the three empty date sections "12", "02", "2026", checked the disability box through its label, and Save and Continue was refused naming the Date; the Track 122 recovery round retyped the same digits section by section (select all, Backspace, type, with no blur in between and focus left in Year) and Save was refused again.
+- The same run's fill walk about 90 seconds earlier typed the same date the same way and saved Self Identify (the run reached Review and awaiting approval), and Littelfuse <run id> (2026-12-02) saved its typed signature date.
+- On the submit walk's revisit, Self Identify was drawn blank (disability boxes unchecked, date empty), whereas earlier saved steps showed their saved values.
+
+Working theory (unconfirmed): on the revisit, Workday's model lost the date after it was typed (a late redraw of the CC-305 body) while the boxes kept showing the digits, and retyping the same digits section by section, without the box ever being left empty, did not register a change with Workday's widget, so the model stayed empty.
+
+Fix (Track 135):
+- A split date box that already shows digits is emptied section by section and left (blur) before the date is typed again, and every split date box is left after it is typed (`typeWorkdayDate`, packages/browser `src/ats/workday.ts`).
+- A Workday error pause on the signature date (`formField-dateSignedOn`) is no longer read as the candidate's question (`isWorkdayRequiredFieldPause`, packages/domain `src/question-answer-memory.ts`): the walk dates that box itself under `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1`, so Workday refusing it is a fault filed under "needs a fix".
+Regressions: scenario (i) of `pnpm test:browser:workday-later-pages`, the Track 135 case in `testing-harness/domain/question-answer-memory.test.ts`, and the Track 135 case in `testing-harness/agent/pipeline-scoreboard.integration.test.ts`.
+
+fixture: modelled (from run <run id>'s 2026-12-03 workday-errors capture and trace; no DOM was captured; the lost model value and the widget's no-change rule are assumptions)
+
+Resolved once a live continue or submit saves Samsung's Self Identify step.
+
+Not fixed here: Littelfuse <run id> (awaiting approval) will revisit its CC-305 step on its submit walk; if the Date is refused again with the new recovery, the theory is refuted: capture the Date container's DOM for a captured fixture.
+
+## Refuted causes
+- A wrong date format. Evidence: the <run id> workday-errors capture shows the sections 12 / 02 / 2026 and "current value is 12/2/2026".
+- The PST date versus the UTC date. Evidence: the <run id> fill walk saved the same 2026-12-02 about 90 seconds earlier on the same site, no time zone has a date boundary between 05:38Z and 05:39Z, and Littelfuse <run id> saved its local date.
+- The wrong field. Evidence: the capture's invalid field ref is `formField-dateSignedOn`, the container the <run id> trace typed into.
+- Workday's date box not taking typed text. Evidence: the <run id> fill walk and Littelfuse <run id> saved typed dates, and the <run id> boxes displayed the typed digits.
+- The Date skipped as optional (Track 122's cause). Evidence: the <run id> decisions hold `fill 2026-12-02` for the Date and its trace shows the keystrokes in each section.
