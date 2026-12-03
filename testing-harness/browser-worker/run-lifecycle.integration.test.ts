@@ -2987,6 +2987,8 @@ describe("retrying a browser run", () => {
       const first = await advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: async () => fakeWorkday({ signIn: true }) });
       expect(first.stopped).toHaveLength(1);
       expect(first.stopped[0]!.reason).toContain("Workday accounts page");
+      // (Track 136) The sign-in message promises no retry: the pass waits on its own, and run:answer says who continues the run.
+      expect(first.stopped[0]!.reason).not.toContain("the pipeline retries");
       expect(getWorkdaySession(siteKey, database)?.status).toBe("signed_out");
       const second = await advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: async () => { throw new Error("must wait for sign-in"); } });
       expect(second.waiting).toEqual([{ jobId, siteKey, reason: "workday-sign-in" }]);

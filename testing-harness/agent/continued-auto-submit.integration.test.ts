@@ -28,7 +28,7 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, companyCapReason, QUICK_SKIP_REASONS, type BrowserRun } from "@internship-agent/domain";
+import { AUTO_SUBMIT_EVENT, companyCapReason, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import type { BrowserPage, RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
@@ -53,7 +53,9 @@ import {
 } from "@internship-agent/agent";
 
 import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
-import { runAnswerCommand, type RunCommandDeps } from "../../packages/agent/src/run-answer";
+import { recheckRunPauses } from "../../packages/agent/src/browser-orchestrator";
+import { runAnswerCommand, runQuestionsRecheckCommand, type RunCommandDeps } from "../../packages/agent/src/run-answer";
+import { WorkdaySignInRequired } from "../../packages/agent/src/run-errors";
 
 /**
  * Answered automatic runs under the auto-submit policy (candidate decision
@@ -411,6 +413,31 @@ describe("answered automatic runs under the auto-submit policy", () => {
     database.close();
   });
 
+  it("keeps an earlier Workday approval out of the sweep after a pre-Review failure (Track 136)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { run } = await answeredRun(database, dataDir, flag);
+    database.prepare("UPDATE browser_runs SET application_url = ? WHERE id = ?")
+      .run("https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply", run.id);
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `${AUTO_SUBMIT_EVENT}: earlier.` });
+    logApplicationEvent(database, {
+      jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+      detail: "Automatic submission failed: Workday asked for more before Review. Answer the new questions, continue the run, and approve again."
+    });
+
+    const current = getBrowserRun(database, run.id)!;
+    expect(current.status).toBe("awaiting-approval");
+    expect(continuedAutoSubmitBlocker(database, dataDir, current))
+      .toBe("its submission was already approved or attempted, so it is never submitted again automatically.");
+    expect(continuedAutoSubmitRuns(database, dataDir)).toEqual([]);
+    const report = await pass(database, dataDir, formPage(flag));
+    expect(report.submitted).toEqual([]);
+    expect(autoSubmitEvents(database, run.jobId)).toHaveLength(1);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
   describe("re-checks the target, AI fit, company cap, and graduation profile on the later pass", () => {
     it("holds the run when the AI fit no longer says apply", async () => {
       const database = disposableDatabase();
@@ -691,6 +718,231 @@ describe("answered held runs (Track 78)", () => {
     const details = listApplicationEvents(database, jobId).map((event) => event.detail ?? "");
     expect(details).toContain('Answer to "Gender" settled by your saved voluntary self-identification answer; it no longer waits for you.');
     expect(details.join("\n")).not.toMatch(/\bfemale\b/i);
+    database.close();
+  });
+
+  describe("a Workday error pause on the CC-305 signature date (Track 136)", () => {
+    const WORKDAY_URL = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply";
+    const DATE_ERROR_ID = "Self Identify::workday-error::formField-dateSignedOn";
+    const SETTLEMENT_REASON = "settled by your standing attestation setting";
+    const settledLine = (runId: string) =>
+      `Workday CC-305 signature date (formField-dateSignedOn) ${SETTLEMENT_REASON} on run ${runId}. A later continue can enter the current date again.`;
+
+    /** Shaped like a Workday error pause on the CC-305 signature date (synthetic; no saved answer involved). */
+    function dateErrorPause(overrides: Partial<PauseRecord> = {}): PauseRecord {
+      return {
+        fieldId: DATE_ERROR_ID, label: "Date",
+        question: "Workday says this field needs an answer: The field Date is required and must have a value.",
+        suggestedKey: null, suggestedScope: null, safeguard: false, sensitive: false, upload: false, status: "open", answer: null,
+        draft: null, fieldKind: "date", ...overrides
+      };
+    }
+
+    /** An answered pipeline-started run (Track 78 setup) whose Workday walk then stopped on `pause`. */
+    async function heldOnPause(database: DatabaseSync, dataDir: string, pause: PauseRecord, workday = true) {
+      const flag = { clicked: false };
+      const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+      if (workday) database.prepare("UPDATE browser_runs SET application_url = ? WHERE id = ?").run(WORKDAY_URL, run.id);
+      updateBrowserRun(database, run.id, { pauses: [...run.pauses, pause] });
+      return { jobId, run: getBrowserRun(database, run.id)!, index: run.pauses.length, flag };
+    }
+
+    const settledLines = (database: DatabaseSync, jobId: string) =>
+      listApplicationEvents(database, jobId).flatMap((event) => event.detail?.includes(SETTLEMENT_REASON) ? [event.detail] : []);
+
+    it("settles it under the attestation setting, once per run, so the pass lists the run to continue", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      // Stubbed only after the setup, so the setup pass plans the fake form exactly as in the other tests.
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+      expect(index).toBe(1);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBe("it still has open questions.");
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+
+      // The dry run (pnpm questions:recheck) names the question and writes nothing.
+      const output: string[] = [];
+      expect(await runQuestionsRecheckCommand(["--profile", "demo"], {
+        openReadOnly: () => database, closeReadOnly: () => {}, open: () => database, close: () => {},
+        dataDir: () => dataDir, acquireLock: (directory) => acquirePipelineLock(directory), log: (line) => output.push(line)
+      })).toBe(0);
+      expect(output.some((line) => line.endsWith(`: Q${index + 1} signature_date`))).toBe(true);
+      expect(output.some((line) => line.startsWith("Signature dates that would be settled by your standing attestation setting: 1"))).toBe(true);
+      expect(getBrowserRun(database, run.id)).toEqual(run);
+      expect(settledLines(database, jobId)).toEqual([]);
+
+      const applied = (await recheckPausedRuns(database, { apply: true })).find((result) => result.runId === run.id)!;
+      expect(applied.signed).toEqual([{ index, fieldId: DATE_ERROR_ID, label: "Date" }]);
+      expect(applied.matches).toEqual([]);
+      const settled = getBrowserRun(database, run.id)!;
+      expect(settled.pauses[index]).toMatchObject({ fieldId: DATE_ERROR_ID, status: "answered", answer: null });
+      const lines = settledLines(database, jobId);
+      expect(lines).toEqual([settledLine(run.id)]);
+      expect(lines[0]).not.toMatch(/\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4}/);
+      expect(answeredContinueBlocker(database, dataDir, settled)).toBeNull();
+      expect(answeredHeldRuns(database, dataDir).map((entry) => entry.id)).toEqual([run.id]);
+      database.close();
+    });
+
+    it("rolls back the pause if the date settlement event cannot be written", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+      database.exec(`
+        CREATE TEMP TRIGGER reject_date_settlement BEFORE INSERT ON application_events
+        WHEN instr(NEW.detail, '${SETTLEMENT_REASON}') > 0
+        BEGIN
+          SELECT RAISE(ABORT, 'fixture rejected date settlement');
+        END
+      `);
+
+      const failed = (await recheckPausedRuns(database, { apply: true })).find((result) => result.runId === run.id)!;
+      expect(failed.error).toBeDefined();
+      expect(getBrowserRun(database, run.id)).toEqual(run);
+      expect(getBrowserRun(database, run.id)!.pauses[index]?.status).toBe("open");
+      expect(settledLines(database, jobId)).toEqual([]);
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+
+      database.exec("DROP TRIGGER reject_date_settlement");
+      const applied = await recheckRunPauses(database, run.id, { apply: true });
+      expect(applied.signed).toEqual([{ index, fieldId: DATE_ERROR_ID, label: "Date" }]);
+      expect(settledLines(database, jobId)).toEqual([settledLine(run.id)]);
+      database.close();
+    });
+
+    it("settles the same field independently for two runs on one posting", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+      const newerCreatedAt = new Date(Date.parse(run.createdAt) + 1).toISOString();
+      const newer = saveBrowserRun(database, { ...run, id: randomUUID(), createdAt: newerCreatedAt, updatedAt: newerCreatedAt });
+
+      const expected = [{ index, fieldId: DATE_ERROR_ID, label: "Date" }];
+      expect((await recheckRunPauses(database, newer.id, { apply: true })).signed).toEqual(expected);
+      expect((await recheckRunPauses(database, run.id, { apply: true })).signed).toEqual(expected);
+      expect(settledLines(database, jobId)).toHaveLength(2);
+      expect(settledLines(database, jobId)).toEqual(expect.arrayContaining([settledLine(newer.id), settledLine(run.id)]));
+      database.close();
+    });
+
+    it("leaves a renewed refusal open even when Workday changes the date label", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      const renamedPause = dateErrorPause({
+        label: "Date Signed",
+        question: "Workday says this field needs an answer: The field Date Signed is required and must have a value."
+      });
+      const otherDatabase = disposableDatabase();
+      const otherDataDir = disposableDirectory("internship-agent-continued-data-");
+      const other = await heldOnPause(otherDatabase, otherDataDir, renamedPause);
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+
+      expect((await recheckRunPauses(otherDatabase, other.run.id, { apply: false })).signed)
+        .toEqual([{ index: other.index, fieldId: DATE_ERROR_ID, label: "Date Signed" }]);
+      otherDatabase.close();
+      expect((await recheckRunPauses(database, run.id, { apply: true })).signed).toHaveLength(1);
+      const settled = getBrowserRun(database, run.id)!;
+
+      updateBrowserRun(database, run.id, { pauses: settled.pauses.map((pause, at) => at === index ? renamedPause : pause) });
+      expect((await recheckRunPauses(database, run.id, { apply: true })).signed).toEqual([]);
+      expect(getBrowserRun(database, run.id)!.pauses[index]?.status).toBe("open");
+      expect(settledLines(database, jobId)).toEqual([settledLine(run.id)]);
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it("keeps a safeguard pause with the same field ID open", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      const safeguard = dateErrorPause({ safeguard: true });
+      updateBrowserRun(database, run.id, { pauses: [...run.pauses, safeguard] });
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+
+      const applied = await recheckRunPauses(database, run.id, { apply: true });
+      expect(applied.signed).toEqual([{ index, fieldId: DATE_ERROR_ID, label: "Date" }]);
+      const after = getBrowserRun(database, run.id)!;
+      expect(after.pauses[index]).toMatchObject({ status: "answered", answer: null });
+      expect(after.pauses[index + 1]).toEqual(safeguard);
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+      expect(settledLines(database, jobId)).toEqual([settledLine(run.id)]);
+      database.close();
+    });
+
+    it("leaves it open with the attestation setting off", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause());
+      const applied = (await recheckPausedRuns(database, { apply: true })).find((result) => result.runId === run.id)!;
+      expect(applied.signed).toEqual([]);
+      expect(applied.skipped).toBeGreaterThanOrEqual(1);
+      expect(getBrowserRun(database, run.id)!.pauses[index]?.status).toBe("open");
+      expect(settledLines(database, jobId)).toEqual([]);
+      expect(answeredHeldRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it.each([
+      ["another Workday error", { fieldId: "Self Identify::workday-error::formField-phoneType", label: "Phone Device Type: Select a value.", question: "Phone Device Type: Select a value.", fieldKind: "select" }, true],
+      ["the date error with another Workday text", { label: "Date: Select a value.", question: "Date: Select a value." }, true],
+      ["a sensitive date error", { sensitive: true }, true],
+      ["a safeguard date error", { safeguard: true }, true],
+      ["an upload date error", { upload: true }, true],
+      ["the planner's own date pause", { fieldId: "Self Identify::formField-dateSignedOn", question: "Date" }, true],
+      ["the date error on a non-Workday run", {}, false]
+    ] as const)("never settles %s", async (_name, overrides, workday) => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run, index } = await heldOnPause(database, dataDir, dateErrorPause(overrides as Partial<PauseRecord>), workday);
+      vi.stubEnv("INTERNSHIP_AGENT_SIGN_ATTESTATIONS", "1");
+      const applied = (await recheckPausedRuns(database, { apply: true })).find((result) => result.runId === run.id)!;
+      expect(applied.signed).toEqual([]);
+      expect(getBrowserRun(database, run.id)!.pauses[index]?.status).toBe("open");
+      expect(settledLines(database, jobId)).toEqual([]);
+      database.close();
+    });
+  });
+
+  it("says who continues the run after a Workday sign-in stop (Track 136)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const jobId = seededJob(database);
+    const first = await pass(database, dataDir, formPage(flag));
+    expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+    const run = listBrowserRuns(database, jobId)[0]!;
+    const open = run.pauses.filter((pause) => pause.status === "open");
+    expect(open.map((pause) => pause.label)).toEqual(["Favorite color?"]);
+    const signInStop = async (): Promise<never> => {
+      throw new WorkdaySignInRequired("Acme's Workday asks you to sign in. Use Open sign-in on the Workday accounts page.");
+    };
+
+    const output: string[] = [];
+    expect(await runAnswerCommand(["--run", run.id, "--continue"], { ...answerDeps(database, dataDir, output), continueRun: signInStop })).toBe(1);
+    expect(output).toContain("The run did not continue: Acme's Workday asks you to sign in. Use Open sign-in on the Workday accounts page.");
+    expect(output).toContain(`The pipeline does not continue it by itself (it still has open questions); after you use Open sign-in on the Workday accounts page, continue it with pnpm run:answer --run ${run.id.slice(0, 8)} --continue.`);
+
+    await answerRunPause(run.id, open[0]!.fieldId, "Blue", false, { database });
+    const answered: string[] = [];
+    expect(await runAnswerCommand(["--run", run.id, "--continue"], { ...answerDeps(database, dataDir, answered), continueRun: signInStop })).toBe(1);
+    vi.stubEnv("INTERNSHIP_AGENT_AUTO_APPLY", undefined);
+    const disabled: string[] = [];
+    expect(await runAnswerCommand(["--run", run.id, "--continue"], { ...answerDeps(database, dataDir, disabled), continueRun: signInStop })).toBe(1);
+    expect(disabled).toContain(`The pipeline does not continue it by itself (auto-apply is off); after you use Open sign-in on the Workday accounts page, continue it with pnpm run:answer --run ${run.id.slice(0, 8)} --continue.`);
+    expect(answered).toContain("A later pipeline pass can continue it when the site is signed in or the configured Workday account can sign in.");
+    expect([...output, ...answered, ...disabled]).not.toContainEqual(expect.stringMatching(/the next pipeline pass continues/i));
+    expect(flag.clicked).toBe(false);
     database.close();
   });
 });

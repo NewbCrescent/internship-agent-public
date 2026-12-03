@@ -128,7 +128,8 @@ const ATTACHED_RESUME_FIELD_ID = "handshake-attached-resume";
  * with a recorded field kind; never a safeguard, upload, sensitive pause (see
  * selfIdentificationStopEligible), the attached-resume confirmation, the
  * security-code step, a Workday error report other than a required-field one (Track 122), a fault, or a page failure
- * ("The agent could not fill …").
+ * ("The agent could not fill …"). (Track 136: a Workday error pause on the CC-305 signature date is settled separately,
+ * see recheckRunPauses.)
  */
 export function stopEligible(pause: PauseRecord): boolean {
   return !pause.sensitive && questionStop(pause);
@@ -295,6 +296,11 @@ export function sensitiveStopSettlement(
 export function selfIdentificationEventDetail(label: string, settlement: SensitiveSettlement): string {
   const source = settlement === "pronouns" ? "your saved pronouns answer" : "your saved voluntary self-identification answer";
   return `Answer to "${clip(label, 150)}" settled by ${source}; it no longer waits for you.`.slice(0, 1000);
+}
+
+/** The run-specific settlement marker carries no signature date or saved answer. */
+export function signatureDateEventDetail(runId: string): string {
+  return `Workday CC-305 signature date (formField-dateSignedOn) settled by your standing attestation setting on run ${runId}. A later continue can enter the current date again.`;
 }
 
 /** The timeline line for a field a recorded wording answered; never the answer. */

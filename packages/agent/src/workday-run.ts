@@ -128,7 +128,7 @@ export async function walkWorkday(
           detail: `A browser run found ${company}'s Workday signed out. Open sign-in on the Workday accounts page.`
         });
       }
-      throw new WorkdaySignInRequired(`${company}'s Workday asks you to sign in. Use Open sign-in on the Workday accounts page; the pipeline retries this application afterwards.`);
+      throw new WorkdaySignInRequired(`${company}'s Workday asks you to sign in. Use Open sign-in on the Workday accounts page.`);
     }
     // Automatic runs with the account opt-in sign in (or create the account) themselves.
     await ensureWorkdayAccount(page, {

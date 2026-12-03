@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ import {
   getJobPosting,
   getResumeVariantDocument,
   getResumeVariantMarkdown,
+  listApplicationEvents,
   listBrowserRunIdsByStatus,
   listBrowserRuns,
   listResumeEntries,
@@ -31,6 +33,7 @@ import {
   saveQuestionAnswer,
   setJobStatus,
   updateBrowserRun,
+  withApplicationHoldTransaction,
   type CurrentPackage
 } from "@internship-agent/db";
 import {
@@ -127,6 +130,7 @@ import {
   isMultiSelectField,
   isSteppedRun,
   isWorkdayErrorPauseId,
+  isWorkdaySignatureDateErrorPause,
   manualOnly,
   normalizeQuestionText,
   parseWorkdayUrl,
@@ -215,6 +219,7 @@ import {
   selfIdentificationStopEligible,
   sensitiveStopSettlement,
   settleAliasHits,
+  signatureDateEventDetail,
   stopEligible,
   type AliasHit,
   type SavedMatchKind,
@@ -1547,6 +1552,8 @@ export type RecheckRunResult = {
   left: Array<{ index: number; label: string; aiEligible: boolean }>;
   /** (Track 124) Open stops whose saved-fact link today's plan changed (suggested key or scope, or the heldByRule flag); written only with apply. */
   refreshed: Array<{ index: number; label: string }>;
+  /** (Track 136) Open Workday error pauses on the CC-305 signature date the attestation setting settles (no answer kept; a later continue can enter the current date). */
+  signed: Array<{ index: number; fieldId: string; label: string }>;
   /** Set when the run could not be read or re-checked; nothing was written for it. */
   error?: string;
 };
@@ -1562,6 +1569,9 @@ export type RecheckRunResult = {
  * the saved answer or profile field used (never its value), and the stop's
  * exact wording is recorded against a saved answer (never a profile field).
  * Without `apply` nothing is written.
+ * (Track 136) Under the attestation setting, an open Workday error pause on the CC-305 signature date is settled with no
+ * answer, once per run, so a later continue can enter the current date. The pause and the run-specific timeline marker
+ * are written together.
  */
 export async function recheckRunPauses(
   database: DatabaseSync,
@@ -1569,7 +1579,7 @@ export async function recheckRunPauses(
   options: { apply: boolean; candidateId?: string }
 ): Promise<RecheckRunResult> {
   const candidateId = options.candidateId ?? LOCAL_CANDIDATE_ID;
-  const result: RecheckRunResult = { runId, matches: [], skipped: 0, left: [], refreshed: [] };
+  const result: RecheckRunResult = { runId, matches: [], skipped: 0, left: [], refreshed: [], signed: [] };
   const run = getBrowserRun(database, runId);
   if (!run || run.status !== "paused-needs-input") return result;
   const posting = getJobPosting(database, run.jobId);
@@ -1587,6 +1597,10 @@ export async function recheckRunPauses(
   // (Track 124) Open stops left open whose saved-fact link today's plan changed.
   type Refresh = { index: number; pause: PauseRecord; key: string | null; scope: string | null; held: boolean };
   const refreshes: Refresh[] = [];
+  // (Track 136) Open Workday error pauses on the CC-305 signature date the attestation setting settles.
+  const signatureDateMarker = signatureDateEventDetail(runId);
+  const hasSignatureDateMarker = () => listApplicationEvents(database, run.jobId).some((event) => event.detail === signatureDateMarker);
+  let alreadySettledDate: boolean | undefined;
   // (Track 88) A prefixed address stop on a form that also asked the city or ZIP gets the street line, never the whole address.
   const addressSplit = run.decisions.some((entry) => entry.basis?.kind === "profile" && (entry.basis.field === "addressCity" || entry.basis.field === "addressPostalCode")) ||
     run.pauses.some((entry) => isCityOrPostalLabel(entry.label));
@@ -1610,6 +1624,21 @@ export async function recheckRunPauses(
   };
   for (const [index, stored] of run.pauses.entries()) {
     if (stored.status !== "open") continue;
+    // (Track 136) Workday refused the CC-305 signature date the walk typed. Under the attestation setting the walk dates that
+    // box itself (standingFieldDecision). Settle with no answer so a later continue can enter the current date.
+    // A second refusal on the same run stays open for investigation.
+    if (isWorkdaySignatureDateErrorPause(stored) && workday && standing.signAttestations && !stored.safeguard && !stored.upload
+      && !stored.sensitive && (stored.fieldKind === "date" || stored.fieldKind === "text")) {
+      const own = workdayRequiredFieldLabel(stored);
+      if (own && !(alreadySettledDate ??= hasSignatureDateMarker())) {
+        const planned = await planField({ id: stored.fieldId.replace("::workday-error::", "::"), label: own, kind: stored.fieldKind, required: true }, stored);
+        const basis = planned.decision?.basis;
+        if (planned.decision?.action === "fill" && basis?.kind === "standing_consent" && basis.setting === "sign_attestations" && basis.group === "signature-date") {
+          result.signed.push({ index, fieldId: stored.fieldId, label: own });
+          continue;
+        }
+      }
+    }
     if (!stored.fieldKind || !(stopEligible(stored) || selfIdentificationStopEligible(stored))) {
       result.skipped += 1;
       continue;
@@ -1692,32 +1721,45 @@ export async function recheckRunPauses(
     found.push({ index, pause, kind, answer, basis, hit, savedQuestion });
     result.matches.push({ index, fieldId: pause.fieldId, label: pause.label, kind });
   }
-  if (!options.apply || (found.length === 0 && refreshes.length === 0)) return result;
+  if (!options.apply || (found.length === 0 && refreshes.length === 0 && result.signed.length === 0)) return result;
 
-  // The run must not have moved while it was planned (a continue, an answer, a cancel); otherwise nothing is written.
-  const now = getBrowserRun(database, runId);
-  if (!now || now.status !== "paused-needs-input" || now.updatedAt !== run.updatedAt) return { ...result, matches: [], refreshed: [] };
   const byField = new Map(found.map((match) => [match.pause.fieldId, match]));
   const refreshByField = new Map(refreshes.map((refresh) => [refresh.pause.fieldId, refresh]));
-  updateBrowserRun(database, runId, {
-    pauses: run.pauses.map((pause) => {
-      const match = byField.get(pause.fieldId);
-      const refresh = refreshByField.get(pause.fieldId);
-      if (!match && refresh && pause.status === "open") {
-        // No timeline line and no recorded wording: only the stop's saved-fact link changes.
-        const { heldByRule: _previous, ...rest } = pause;
-        return { ...rest, suggestedKey: refresh.key, suggestedScope: refresh.scope, ...(refresh.held ? { heldByRule: true as const } : {}) };
-      }
-      if (!match || pause.status !== "open") return pause;
-      // A protected option is never copied into the pause record.
-      if (match.kind === "self_identification") return { ...pause, sensitive: true, status: "answered" as const, answer: null };
-      return {
-        ...pause, status: "answered" as const, answer: match.answer,
-        ...(match.basis.kind === "fact" ? { suggestedKey: match.basis.key, suggestedScope: match.basis.scope } : {})
-      };
-    })
+  const signedIndexes = new Set(result.signed.map((entry) => entry.index));
+  const pauses = run.pauses.map((pause, index) => {
+    // A later continue plans the current date, so keep no answer.
+    if (signedIndexes.has(index)) return { ...pause, status: "answered" as const, answer: null };
+    const match = byField.get(pause.fieldId);
+    const refresh = refreshByField.get(pause.fieldId);
+    if (!match && refresh && pause.status === "open") {
+      // No timeline line and no recorded wording: only the stop's saved-fact link changes.
+      const { heldByRule: _previous, ...rest } = pause;
+      return { ...rest, suggestedKey: refresh.key, suggestedScope: refresh.scope, ...(refresh.held ? { heldByRule: true as const } : {}) };
+    }
+    if (!match || pause.status !== "open") return pause;
+    // A protected option is never copied into the pause record.
+    if (match.kind === "self_identification") return { ...pause, sensitive: true, status: "answered" as const, answer: null };
+    return {
+      ...pause, status: "answered" as const, answer: match.answer,
+      ...(match.basis.kind === "fact" ? { suggestedKey: match.basis.key, suggestedScope: match.basis.scope } : {})
+    };
   });
   const status = posting?.status ?? "APPLYING";
+  const writePauses = (settleDate: boolean) => {
+    // A continue, answer, or cancellation can change the run while planning.
+    const now = getBrowserRun(database, runId);
+    if (!now || now.status !== "paused-needs-input" || now.updatedAt !== run.updatedAt) return false;
+    if (settleDate && (!isDeepStrictEqual(now, run) || hasSignatureDateMarker())) return false;
+    updateBrowserRun(database, runId, { pauses });
+    if (settleDate) {
+      logApplicationEvent(database, { jobId: run.jobId, fromStatus: status, toStatus: status, detail: signatureDateMarker });
+    }
+    return true;
+  };
+  const wrote = signedIndexes.size > 0
+    ? withApplicationHoldTransaction(database, () => writePauses(true))
+    : writePauses(false);
+  if (!wrote) return { ...result, matches: [], refreshed: [], signed: [] };
   const aliases = questionAliasStoreAvailable(database);
   for (const match of found) {
     if (match.kind === "self_identification") {
@@ -1763,7 +1805,7 @@ export async function recheckPausedRuns(database: DatabaseSync, options: { apply
     try {
       results.push(await recheckRunPauses(database, runId, options));
     } catch (error) {
-      results.push({ runId, matches: [], skipped: 0, left: [], refreshed: [], error: error instanceof Error ? error.name : "Error" });
+      results.push({ runId, matches: [], skipped: 0, left: [], refreshed: [], signed: [], error: error instanceof Error ? error.name : "Error" });
     }
   }
   return results;

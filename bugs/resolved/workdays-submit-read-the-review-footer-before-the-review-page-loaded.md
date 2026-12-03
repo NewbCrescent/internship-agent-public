@@ -17,6 +17,7 @@ Regression: scenario (j) of `pnpm test:browser:workday-later-pages`.
 fixture: modelled (from run <run id>'s trace action log and screencast, 2026-12-03; no DOM was captured)
 
 Resolved once a live retry submits on danaher.wd1 (or another Workday tenant reaches Submit after a loading Review).
+Confirmed live 2026-12-03: Danaher <run id> submitted on danaher.wd1 at 08:40:42Z with Workday's confirmation (fresh run after the reopen of <run id>).
 
 ## Refuted causes
 - The run was not on the Review step. Evidence: trace <run id> read the progress bar as "current step 5 of 5 Review" 2 ms before the footer read "Next", and its last screencast frame shows the Review step loading.

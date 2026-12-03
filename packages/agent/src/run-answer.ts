@@ -43,11 +43,13 @@ import { openPauseRoute } from "./answer-inbox";
 import { classifyOpenPauses } from "./application-holds";
 import { targetTerm } from "./application-target";
 import { answerRunPause, continueBrowserRun, recheckPausedRuns, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
-import { continuedRunNote } from "./continued-auto-submit";
+import { answeredContinueBlocker, continuedRunNote } from "./continued-auto-submit";
 import { readDigestState } from "./daily-digest";
 import { redactNoticeText } from "./pass-notice";
 import { acquirePipelineLock } from "./pipeline-lock";
+import { pipelineSettings } from "./pipeline-orchestrator";
 import { SAVED_MATCH_KINDS, type SavedMatchKind } from "./pause-recheck";
+import { WorkdaySignInRequired } from "./run-errors";
 
 /**
  * `pnpm run:questions`, `pnpm run:answer`, and `pnpm profile:answers`: answer
@@ -341,6 +343,14 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
         report = await io.continueRun(run.id, { database, dataDir, voiceDrafter: null, pauseReviewer: null });
       } catch (error) {
         io.log(`The run did not continue: ${errorText(error)}`);
+        if (error instanceof WorkdaySignInRequired) {
+          const blocker = pipelineSettings().autoApply
+            ? answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id) ?? run)
+            : "auto-apply is off";
+          io.log(blocker === null
+            ? "A later pipeline pass can continue it when the site is signed in or the configured Workday account can sign in."
+            : `The pipeline does not continue it by itself (${blocker.replace(/\.$/, "")}); after you use Open sign-in on the Workday accounts page, continue it with pnpm run:answer --run ${ref(run.id)} --continue.`);
+        }
         return 1;
       }
       io.log(`Run ${ref(run.id)} continued: ${report.run.status}.`);
@@ -540,6 +550,8 @@ export type QuestionsRecheckDeps = {
  * `--apply` marks the matched questions answered under the pipeline lock.
  * (Track 124) It also refreshes the saved-fact link of open questions today's
  * rules tie to a different saved fact (or none) or hold by rule, and counts them.
+ * (Track 136) Under the attestation setting it settles a Workday error pause on the CC-305 signature date once per run
+ * (`Q<n> signature_date`, with its own count line), keeping no date.
  * Prints counts and question labels only, never an answer.
  */
 export async function runQuestionsRecheckCommand(argv: string[], deps: Partial<QuestionsRecheckDeps> = {}): Promise<number> {
@@ -597,6 +609,7 @@ function printRecheck(log: (line: string) => void, database: DatabaseSync, resul
   let toReview = 0;
   let unread = 0;
   let refreshed = 0;
+  let signed = 0;
   for (const result of results) {
     if (result.error) unread += 1;
     skipped += result.skipped;
@@ -607,17 +620,21 @@ function printRecheck(log: (line: string) => void, database: DatabaseSync, resul
     // (Track 124) Open questions whose saved-fact link the re-check refreshed.
     const reclassified = result.refreshed;
     refreshed += reclassified.length;
-    if (result.matches.length === 0 && reclassified.length === 0) continue;
+    // (Track 136) Workday error pauses on the CC-305 signature date the attestation setting settles.
+    signed += result.signed.length;
+    if (result.matches.length === 0 && reclassified.length === 0 && result.signed.length === 0) continue;
     const run = getBrowserRun(database, result.runId);
     const posting = run ? getJobPosting(database, run.jobId) : null;
     const name = posting ? `${clip(posting.companyName, 120)} — ${clip(posting.title, 120)}` : "Unknown posting";
     if (result.matches.length > 0) log(`Run ${ref(result.runId)}: ${name}: ${result.matches.map((match) => `Q${match.index + 1} ${match.kind}`).join(", ")}`);
     // Indices only, never a value.
     if (reclassified.length > 0) log(`Run ${ref(result.runId)}: ${name}: ${reclassified.map((entry) => `Q${entry.index + 1} reclassified`).join(", ")}`);
+    if (result.signed.length > 0) log(`Run ${ref(result.runId)}: ${name}: ${result.signed.map((entry) => `Q${entry.index + 1} signature_date`).join(", ")}`);
   }
   const perKind = SAVED_MATCH_KINDS.map((kind) => `${kind} ${kinds.get(kind) ?? 0}`).join(", ");
-  const open = matched + skipped + left;
+  const open = matched + skipped + left + signed;
   log(`open pauses: ${open}; ${applied ? "answered" : "would be answered"} by saved answers: ${matched} (${perKind}); skipped (safeguard, upload, sensitive, page failures, faults, older runs): ${skipped}; still open: ${left}, of which would reach AI review: ${toReview}`);
+  if (signed > 0) log(`Signature dates ${applied ? "settled" : "that would be settled"} by your standing attestation setting: ${signed} (once per run). A later continue can enter the current date again.`);
   if (refreshed > 0) log(`Stale question classifications ${applied ? "refreshed" : "that would be refreshed"}: ${refreshed} (today's rules tie them to a different saved fact, or none, or say the saved fact does not settle them).`);
   if (unread > 0) log(`${unread} held run(s) could not be read and were left as they are.`);
 }

@@ -228,13 +228,18 @@ export function workdayRequiredFieldLabel(pause: WorkdayErrorPauseLike): string 
   return null;
 }
 
+/** (Track 135/136) A Workday error pause on the CC-305 signature date box (`<step>::workday-error::formField-dateSignedOn`). */
+export function isWorkdaySignatureDateErrorPause(pause: { fieldId: string }): boolean {
+  return /::workday-error::/.test(pause.fieldId) && isWorkdayDateSignedField(pause.fieldId);
+}
+
 /**
  * (Track 122) A Workday error pause that is the candidate's question (the field needs a value), not a fault.
  * (Track 135) Never the CC-305 signature date (`formField-dateSignedOn`): the walk dates it itself under the attestation
  * setting, so Workday refusing it is a fault filed under "needs a fix".
  */
 export function isWorkdayRequiredFieldPause(pause: WorkdayErrorPauseLike): boolean {
-  if (/::workday-error::/.test(pause.fieldId) && isWorkdayDateSignedField(pause.fieldId)) return false;
+  if (isWorkdaySignatureDateErrorPause(pause)) return false;
   return workdayRequiredFieldLabel(pause) !== null;
 }
 

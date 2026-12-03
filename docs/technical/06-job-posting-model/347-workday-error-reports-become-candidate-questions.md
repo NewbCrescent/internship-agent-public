@@ -7,6 +7,10 @@ A Workday text box is left and read back after it is typed into; an empty box is
 A Workday error pause whose text says the field needs a value ("The field X is required and must have a value.", "Value required in field", "This field is required.") is now made with the field's own label and Workday's text in its question, prefixed "Workday says this field needs an answer: ".
 Such pauses, new or already stored as "<field label>: <Workday's text>" (a clipped one included) or as an unattributed `workday-error-<n>` pause naming its field, are the candidate's questions (`workdayRequiredFieldLabel`, packages/domain `src/question-answer-memory.ts`): the hold is a candidate question, the board files them under "needs the candidate" by the field's own label (or "saved answer not used" when a saved answer has that label), and the answer inbox, `pnpm run:questions`, the pass notice, and the daily digest show the field's own label.
 The CC-305 signature date (`formField-dateSignedOn`) is the exception: the walk dates it itself, so its error pause stays a fault (Track 135).
+Since Track 136, under `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1`, `pnpm questions:recheck --apply` records the settlement of an open signature-date error pause and its run-specific timeline marker together, once per run and with no answer saved.
+A later eligible continue can enter the current date through the existing attestation planner.
+A second refusal on the same run, or a refusal with the setting off, remains an open fault.
+The automatic-submission sweep still blocks a run with a prior automatic approval.
 Any other Workday error (for example "Select a value.") stays a fault filed under "needs a fix".
 The stop re-check (`pnpm questions:recheck`) may settle a required-field error pause from the saved answers, planned and logged by the field's own label under the field's own id; the AI pause review never sees a Workday error pause.
 An answered unattributed error pause that names its field (UMB's relocation locations) answers that field by its label on the next walk (`workdayErrorLabelAnswerKey`).

@@ -11,6 +11,7 @@ import {
   questionAnswerNotSavedReasonSchema,
   isWorkdayRequiredErrorText,
   isWorkdayRequiredFieldPause,
+  isWorkdaySignatureDateErrorPause,
   questionReuseBlocked,
   questionSaveBlocker,
   WORKDAY_REQUIRED_QUESTION_PREFIX,
@@ -255,6 +256,15 @@ describe("Workday required-field error pauses (Track 122)", () => {
       fieldId: "My Information::workday-error::formField-phoneExtension", label: "Phone Extension",
       question: `${WORKDAY_REQUIRED_QUESTION_PREFIX}The field Phone Extension is required and must have a value.`
     })).toBe(true);
+  });
+
+  it("names only the CC-305 signature date's Workday error pause (Track 136)", () => {
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "Self Identify::workday-error::formField-dateSignedOn" })).toBe(true);
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "Self Identify::formField-dateSignedOn" })).toBe(false);
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "My Information::workday-error::formField-phoneType" })).toBe(false);
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "Self Identify::workday-error-1" })).toBe(false);
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "Self Identify::workday-error::formField-dateSignedOnExtra" })).toBe(false);
+    expect(isWorkdaySignatureDateErrorPause({ fieldId: "Self Identify::workday-errors" })).toBe(false);
   });
 
   it("keys an unattributed pause's answer by its step and the field's normalized label", () => {
