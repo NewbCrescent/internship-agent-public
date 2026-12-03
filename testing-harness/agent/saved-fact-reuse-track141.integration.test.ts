@@ -122,6 +122,38 @@ describe("(Track 141) the mapper reads these wordings", () => {
   });
 });
 
+// (Track 145) Oracle Candidate Experience's label, captured from a live pause on 2026-12-03 (read-only), and the label as clipped by the form's aria-label.
+const USCIS_PETITION = "Will you now or at any time in the future be filing a petition or application for employment authorizations with USCIS that could require employer support? (This is sometimes called \"sponsorship\" for an employment-based visa status).";
+const USCIS_PETITION_CLIPPED = "Will you now or at any time in the future be filing a petition or application for employment authorizations with USCIS that could require employer support? (Thi";
+
+describe("(Track 145) a USCIS petition that could require employer support is a sponsorship question", () => {
+  const mapper = new DeterministicQuestionMapper();
+
+  it("maps the petition wording to United States sponsorship, with or without the posting's country", async () => {
+    for (const context of [{}, { postingCountryCode: "US" }, { postingCountryCode: "CA" }]) {
+      expect(await mapper.map(USCIS_PETITION, context)).toMatchObject({ status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" } });
+      expect(await mapper.map(USCIS_PETITION_CLIPPED, context)).toMatchObject({ status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" } });
+    }
+    expect(await mapper.map(`How should "${USCIS_PETITION}" be answered?`)).toMatchObject({ status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" } });
+  });
+
+  it("leaves a petition without employer support and clearance support alone", async () => {
+    const us = { postingCountryCode: "US" };
+    expect(await mapper.map("Have you ever filed a petition or application for employment authorization with USCIS?", us)).not.toMatchObject({ key: "requires_sponsorship" });
+    expect(await mapper.map("Will you require employer support to obtain a security clearance?", us)).not.toMatchObject({ key: "requires_sponsorship" });
+  });
+
+  it("answers the stop from the saved United States sponsorship answer", async () => {
+    const ws = workspace();
+    const held = await heldRun(ws, [questionPause(USCIS_PETITION, "uscis", { fieldKind: "radio", options: ["Yes", "No"] })]);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["uscis", "saved_fact"]]);
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "No", suggestedKey: "requires_sponsorship", suggestedScope: "country:US" });
+    ws.database.close();
+  });
+});
+
 describe("(Track 141) the stop re-check settles these stops from saved facts", () => {
   it("answers employer-support, entitlement, and current-authorization stops", async () => {
     const ws = workspace();

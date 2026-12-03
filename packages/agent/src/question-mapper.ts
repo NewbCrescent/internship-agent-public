@@ -45,7 +45,8 @@ const EXPORT_CONTROL = /\bexport[- ]?control\w*|\bitar\b|\bu\.?\s?s\.? persons?\
 // and "Will you need to be sponsored for a work visa …?" (Track 79).
 // (Track 89) PTC: "… require, or will you in the future require, employment-based immigration sponsorship?"
 // (Track 141) NVIDIA (Workday): "Will you require employer support to obtain or maintain authorization to work in that country? e.g. (work permit)".
-const SPONSORSHIP = /\b(?:require|need).{0,30}(?:sponsor|sponsorship|sponsored)\b|\bvisa sponsorship\b|\b(?:require|need)\b.{0,30}\bvisa support\b|\b(?:require|need)\b.{0,60}\b(?:file|submit)\b.{0,30}\bpetition\b|\b(?:require|need)\b.{0,60}\bimmigration sponsorship\b|\b(?:require|need)\b.{0,40}\b(?:employer|company|employment)[- ](?:support|assistance|help)\b.{0,60}\b(?:work (?:authori[sz]ation|permits?|visas?)|authori[sz]ation to work|visas?)\b/i;
+// (Track 145) Worthington Enterprises (Oracle): "… be filing a petition or application for employment authorizations with USCIS that could require employer support?".
+const SPONSORSHIP = /\b(?:require|need).{0,30}(?:sponsor|sponsorship|sponsored)\b|\bvisa sponsorship\b|\b(?:require|need)\b.{0,30}\bvisa support\b|\b(?:require|need)\b.{0,60}\b(?:file|submit)\b.{0,30}\bpetition\b|\b(?:require|need)\b.{0,60}\bimmigration sponsorship\b|\b(?:require|need)\b.{0,40}\b(?:employer|company|employment)[- ](?:support|assistance|help)\b.{0,60}\b(?:work (?:authori[sz]ation|permits?|visas?)|authori[sz]ation to work|visas?)\b|\b(?:petition|application)s?\b.{0,40}\b(?:employment|work) authori[sz]ations?\b.{0,60}\b(?:require|need)s?\b.{0,20}\b(?:employer|company)[- ](?:support|assistance|help)\b/i;
 // Start-date questions in other words ("earliest date you can start", "when can you start", "timeline for starting",
 // "When would you be available if an offer was accepted?" (micron.wd1, 2026-11-25), "When would you be available?");
 // availability for an interview or to work a schedule ("to work weekends"), a full-time or after-graduation start, and
@@ -696,7 +697,8 @@ function relocationCountry(question: string, context: QuestionContext): string |
  */
 function inferCountryCode(question: string, context: QuestionContext, original: string = question): { code: string; fromPosting: boolean } | null {
   if (context.countryCode) return { code: context.countryCode.toUpperCase(), fromPosting: false };
-  if (/\b(?:united states|u\.?s\.?(?:a\.)?)\b/i.test(question)) return { code: "US", fromPosting: false };
+  // (Track 145) USCIS (U.S. Citizenship and Immigration Services) names the United States.
+  if (/\b(?:united states|u\.?s\.?(?:a\.)?|uscis)\b/i.test(question)) return { code: "US", fromPosting: false };
   if (/\bcanada\b/i.test(question)) return { code: "CA", fromPosting: false };
   const other = otherCountryCode(original);
   if (other) return { code: other, fromPosting: false };
