@@ -131,8 +131,8 @@ import {
   boundPauseQuestion,
   factDefinitions,
   highSchoolPlaceOf,
-  isClippedLabel,
   isMultiSelectField,
+  isQuestionCutOff,
   isSteppedRun,
   isWorkdayErrorPauseId,
   isWorkdaySignatureDateErrorPause,
@@ -177,7 +177,7 @@ import {
   verifiedCandidateDocumentPath
 } from "./base-resume-service";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
-import { answerCandidateQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
+import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
 import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
 import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy";
 import { gmailMailboxFactory } from "./gmail-mailbox";
@@ -840,7 +840,12 @@ async function resolveFields(
       }
       continue;
     }
-    const resolution = await resolveCandidateQuestion(field.label, { ...context, fieldKind: field.kind }, { database });
+    const labelResolution = await resolveCandidateQuestion(field.label, { ...context, fieldKind: field.kind }, { database });
+    // (Track 152) A question recognition kept whole is also resolved from its whole text; the two readings settle only
+    // when they agree on the saved fact and scope (reconcileFullQuestion), else it waits for the candidate.
+    const resolution = field.fullLabel
+      ? reconcileFullQuestion(labelResolution, await resolveCandidateQuestion(field.fullLabel, { ...context, fieldKind: field.kind }, { database }))
+      : labelResolution;
     if (resolution.status === "RESOLVED" && resolution.fact) {
       resolutions.set(field.id, {
         status: "RESOLVED",
@@ -1665,6 +1670,8 @@ export async function recheckRunPauses(
     // Planned as required: a pause record does not keep whether the field was optional.
     const field: BrowserField = {
       id: plannedId, label: pause.label, kind: stored.fieldKind, required: true,
+      // (Track 152) The whole question text the run kept, never for a Workday error pause (planned by the field's own label).
+      ...(!workdayError && stored.fullLabel ? { fullLabel: stored.fullLabel } : {}),
       ...(pause.options?.length ? { options: pause.options } : {}),
       ...(pause.multiple ? { multiple: true } : {})
     };
@@ -1720,11 +1727,12 @@ export async function recheckRunPauses(
       result.left.push({ index, label: pause.label, aiEligible: pauseReviewEligible(pause, field) });
       // (Track 124) A stop today's rules tie to a different saved fact (or none), or hold by rule, gets its link refreshed.
       // A clipped label may have lost words that changed the mapping, so it only gains the flag when today's link is the stored one.
+      // (Track 152) A stop that kept its whole question text, not itself cut off (isQuestionCutOff), counts as unclipped.
       if (decision?.action === "pause" && decision.pause) {
         const key = decision.pause.key ?? null;
         const scope = decision.pause.scope ?? null;
         const held = decision.pause.heldByRule === true;
-        const clipped = isClippedLabel(stored.label);
+        const clipped = isQuestionCutOff(stored);
         const changed = clipped
           ? key === pause.suggestedKey && scope === pause.suggestedScope && held && pause.heldByRule !== true
           : key !== pause.suggestedKey || scope !== pause.suggestedScope || held !== (pause.heldByRule === true);

@@ -1,5 +1,5 @@
 import type { BrowserField, BrowserFieldKind, RecognizedForm } from "@internship-agent/domain";
-import { BROWSER_FIELD_OPTIONS_MAX, browserFieldSchema, hasMultiSelectWording } from "@internship-agent/domain";
+import { BROWSER_FIELD_FULL_LABEL_MAX, BROWSER_FIELD_OPTIONS_MAX, browserFieldSchema, hasMultiSelectWording } from "@internship-agent/domain";
 
 import { isCaptchaTokenControl } from "./challenge";
 
@@ -38,6 +38,13 @@ export type RawControl = {
    * list. recognizeFields copies it onto the field as `multiple: true`.
    */
   multiple?: boolean;
+  /**
+   * (Track 152) Adapter-internal: the collector's fuller reading of the same
+   * label when its label was cut in the page (Lever's question block read by
+   * collectControlsIn at 300 characters). recognizeFields keeps it as the
+   * field's fullLabel.
+   */
+  fullLabel?: string;
 };
 
 /** Required markers sites append to labels: `*`, `∗`, `✱`, `＊`, or "(required)". */
@@ -110,6 +117,12 @@ function clip(value: string, max: number): string {
   return value.length <= max ? value : value.slice(0, max - 1).trimEnd() + "…";
 }
 
+/** (Track 152) The whole question text when it is longer than the label limit: the collector's fuller reading of the label it used, else that label; required marker stripped, bounded to BROWSER_FIELD_FULL_LABEL_MAX. */
+function fullQuestionText(control: RawControl, source: string, label: string): string | undefined {
+  const fuller = control.fullLabel && source === readableText(control.label) ? stripRequiredMarker(readableText(control.fullLabel)).label : label;
+  return fuller.length > MAX_LABEL ? clip(fuller, BROWSER_FIELD_FULL_LABEL_MAX) : undefined;
+}
+
 /** Chatbot controls (e.g. Oracle Digital Assistant) are floating page widgets, never application questions. */
 export function isChatbotControl(control: RawControl): boolean {
   return /^oda-|^chatbot|chatbot/i.test(control.id || control.name || "");
@@ -122,6 +135,9 @@ export function isChatbotControl(control: RawControl): boolean {
  * a source with no letter or digit left (Dover's U+200B legend) or that is a
  * bare UUID is skipped; with none left the control is "Unlabeled". No model
  * participates: recognition is a pure function of the DOM snapshot.
+ * (Track 152) A label longer than 300 characters, or one the collector cut in
+ * the page and read again in full, also keeps its whole text (at most
+ * BROWSER_FIELD_FULL_LABEL_MAX) as the field's fullLabel; label is unchanged.
  */
 export function recognizeFields(controls: RawControl[]): BrowserField[] {
   const fields: BrowserField[] = [];
@@ -132,8 +148,10 @@ export function recognizeFields(controls: RawControl[]): BrowserField[] {
     }
     // The hidden CAPTCHA token field is page machinery, never a question.
     if (isCaptchaTokenControl(control) || isChatbotControl(control)) continue;
-    const stripped = stripRequiredMarker(labelSourceOf(control));
+    const source = labelSourceOf(control);
+    const stripped = stripRequiredMarker(source);
     const label = stripped.label;
+    const fullLabel = fullQuestionText(control, source, label);
     const labelMarked = stripRequiredMarker(readableText(control.label)).marked;
     // An unknown control labelled only with an action word ("Discard", "Next") is a button, not a field.
     if (kindOf(control) === "unknown" && ACTION_WORD.test(label.trim())) continue;
@@ -149,6 +167,7 @@ export function recognizeFields(controls: RawControl[]): BrowserField[] {
     fields.push(browserFieldSchema.parse({
       id: clip(control.id || control.name || control.ref || `${control.tag}-${fields.length}`, MAX_ID),
       label: clip(label || `Unlabeled ${control.tag} control ${fields.length + 1}`, MAX_LABEL),
+      ...(fullLabel ? { fullLabel } : {}),
       kind,
       required: (control.required ?? false) || stripped.marked || labelMarked,
       options,

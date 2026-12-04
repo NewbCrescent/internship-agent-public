@@ -2868,6 +2868,9 @@ export function collectControlsIn(root: Element): RawControl[] {
   const TOKEN = /^(?:g-recaptcha-response|h-captcha-response|cf-turnstile-response)(?:-\d+)?$/i;
   const GENERIC_FILE = /^(?:attach|upload|choose (?:a )?file|browse|select|select (?:a )?file|add (?:a )?file|drop (?:files? )?here.*)$/i;
   const MARKER = /\s*(?:[*∗✱＊]+|\(required\))\s*$/i;
+  // (Track 152) A label is read at LABEL_MAX characters; one cut there is read again up to FULL_LABEL_MAX for the field's fullLabel.
+  const LABEL_MAX = 300;
+  const FULL_LABEL_MAX = 4000; // copy of BROWSER_FIELD_FULL_LABEL_MAX (this runs in the page)
   const CONTROL = "input, textarea, select, button";
   /** Buttons and links: their text (Oracle JET's "Discard" label span) never labels a control. */
   const ACTION = 'button, [role="button"], a[href], [role="link"], [role="menuitem"]';
@@ -2943,7 +2946,7 @@ export function collectControlsIn(root: Element): RawControl[] {
    * an ancestor that also holds another question's control. An option's own
    * label and aria-hidden text are never the question.
    */
-  const questionLabelNear = (element: Element): string => {
+  const questionLabelNear = (element: Element, max = LABEL_MAX): string => {
     const name = (element as HTMLInputElement).name;
     const sameQuestion = (other: Element): boolean => other === element
       || (Boolean(name) && (other as HTMLInputElement).name === name && other.tagName === element.tagName);
@@ -2960,7 +2963,7 @@ export function collectControlsIn(root: Element): RawControl[] {
           if (owner && owner !== element && owner.matches(CONTROL)) continue;
         }
         const text = textOf(candidate);
-        if (text) return text.slice(0, 300);
+        if (text) return text.slice(0, max);
       }
     }
     return "";
@@ -2972,7 +2975,7 @@ export function collectControlsIn(root: Element): RawControl[] {
    * > … > input]` with a random `name` and nothing else naming the control (Track 37, read-only capture of
    * 2026-11-25). An option's own label, aria-hidden text, and buttons or links are never the question.
    */
-  const questionTextBefore = (element: Element): string => {
+  const questionTextBefore = (element: Element, max = LABEL_MAX): string => {
     const name = (element as HTMLInputElement).name;
     const sameQuestion = (other: Element): boolean => other === element
       || (Boolean(name) && (other as HTMLInputElement).name === name && other.tagName === element.tagName);
@@ -2992,7 +2995,7 @@ export function collectControlsIn(root: Element): RawControl[] {
           if (text) before.push(text);
         }
       }
-      if (before.length > 0) return collapse(before.join(" ")).slice(0, 300);
+      if (before.length > 0) return collapse(before.join(" ")).slice(0, max);
     }
     return "";
   };
@@ -3050,7 +3053,7 @@ export function collectControlsIn(root: Element): RawControl[] {
     return "";
   };
   /** The label and where it came from; placeholder, the question text before the control, and name are the last resort, after the question text near the control. */
-  const labelFor = (element: Element): string | undefined => {
+  const labelFor = (element: Element, max = LABEL_MAX): string | undefined => {
     const labelled = byIds(element.getAttribute("aria-labelledby"));
     if (labelled) return labelled;
     const aria = collapse(element.getAttribute("aria-label"));
@@ -3066,18 +3069,24 @@ export function collectControlsIn(root: Element): RawControl[] {
       // A wrapping label's accessible name is its aria-labelledby: Rippling wraps each upload in
       // `label[aria-labelledby]` whose own text only says "Upload" (bugs/resolved/uploads-labelled-through-their-wrapping-label-read-unlabeled.md).
       const named = byIds(wrapping.getAttribute("aria-labelledby"));
-      if (named) return named.slice(0, 300);
+      if (named) return named.slice(0, max);
       // Lever wraps the whole question in a label: its own label element holds the question.
       const own = Array.from(wrapping.querySelectorAll('[class*="label"]')).find((candidate) => !candidate.querySelector(CONTROL) && textOf(candidate));
       const wrapped = textOf(own) || textOf(wrapping);
-      if (wrapped) return wrapped.slice(0, 300);
+      if (wrapped) return wrapped.slice(0, max);
     }
-    const near = questionLabelNear(element);
+    const near = questionLabelNear(element, max);
     if (near) return near;
     const datePart = datePartLabel(element);
     if (datePart) return datePart;
-    return collapse(element.getAttribute("placeholder")) || questionTextBefore(element)
+    return collapse(element.getAttribute("placeholder")) || questionTextBefore(element, max)
       || nameLabel((element as HTMLInputElement).name) || undefined;
+  };
+  /** (Track 152) A fuller reading of a label cut at LABEL_MAX in the page: read again with FULL_LABEL_MAX; undefined when the label was not cut. */
+  const fullerLabel = (short: string | undefined, read: (max: number) => string | undefined): string | undefined => {
+    if (!short || short.length < LABEL_MAX) return undefined;
+    const full = read(FULL_LABEL_MAX);
+    return full && full.length > short.length ? full : undefined;
   };
   const RESUME_LABEL = /\b(resume|cv|curriculum vitae)\b|r[eé]sum[eé]|add resume|attach resume/i;
   const isSiblingPaste = (other: Element) => other.tagName === "TEXTAREA" && /paste|resume/i.test(other.id || other.className);
@@ -3390,9 +3399,11 @@ export function collectControlsIn(root: Element): RawControl[] {
       const radioIds = new Set(radios.map((radio) => radio.id).filter(Boolean));
       const titleLabel = group ? Array.from(group.querySelectorAll("label")).find((label) =>
         !label.querySelector(CONTROL) && !radioIds.has(label.getAttribute("for") ?? "")) : undefined;
-      const rawLabel = textingConsentQuestion(input)
+      const radioLabel = (max: number): string => textingConsentQuestion(input)
         || (group ? textOf(group.querySelector("legend")) || byIds(group.getAttribute("aria-labelledby")) || collapse(group.getAttribute("aria-label")) || textOf(titleLabel) || "" : "")
-        || questionLabelNear(input) || nameLabel(input.name);
+        || questionLabelNear(input, max) || nameLabel(input.name);
+      const rawLabel = radioLabel(LABEL_MAX);
+      const fullRaw = fullerLabel(rawLabel, radioLabel);
       // Ashby draws a chosen option from its own state (the option's `data-checked`); a DOM-only `checked` is not its answer.
       // Workable's `role=radio` option shows its state as `aria-checked`.
       const chosen = (radio: HTMLInputElement): boolean => {
@@ -3413,6 +3424,7 @@ export function collectControlsIn(root: Element): RawControl[] {
         id: fieldId,
         name: input.name,
         label: (consentBlock ? unstar(rawLabel) : ashbyDescribed(input, unstar(rawLabel))) || undefined,
+        ...(fullRaw ? { fullLabel: consentBlock ? unstar(fullRaw) : ashbyDescribed(input, unstar(fullRaw)) } : {}),
         required: radios.some((radio) => radio.required) || group?.getAttribute("aria-required") === "true" || (!consentBlock && ashbyRequired(input)) || MARKER.test(rawLabel),
         options: options.filter(Boolean),
         value: checked ? optionLabel(checked) || undefined : undefined
@@ -3425,6 +3437,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       const choices = yesno ? Array.from(yesno.querySelectorAll("button")).map((button) => ({ button, text: collapse(button.textContent) })).filter((choice) => choice.text) : [];
       if (yesno && choices.length >= 2) {
         const ownLabel = labelFor(input);
+        const fullOwn = fullerLabel(ownLabel, (max) => labelFor(input, max));
         const pressed = choices.find((choice) => choice.button.getAttribute("aria-pressed") === "true");
         controls.push({
           tag: "input",
@@ -3432,6 +3445,7 @@ export function collectControlsIn(root: Element): RawControl[] {
           id: input.id || undefined,
           name: input.name || undefined,
           label: ashbyDescribed(input, unstar(ownLabel ?? "")) || undefined,
+          ...(fullOwn ? { fullLabel: ashbyDescribed(input, unstar(fullOwn)) } : {}),
           required: requiredOf(input, ownLabel),
           options: choices.map((choice) => choice.text),
           value: pressed?.text
@@ -3473,7 +3487,9 @@ export function collectControlsIn(root: Element): RawControl[] {
       if (boxes.length >= 2) {
         if (namesDone.has(`checkbox:${input.name}`)) continue;
         namesDone.add(`checkbox:${input.name}`);
-        const rawLabel = questionLabelNear(input) || nameLabel(input.name);
+        const boxLabel = (max: number): string => questionLabelNear(input, max) || nameLabel(input.name);
+        const rawLabel = boxLabel(LABEL_MAX);
+        const fullRaw = fullerLabel(rawLabel, boxLabel);
         const checked = boxes.filter((box) => box.checked).map(optionLabel).filter(Boolean);
         // (Track 111) Each box is tagged with its own option text, as the fieldset branch does, so an option set is found by text.
         for (const box of boxes) box.setAttribute("data-ia-checkbox-option", optionLabel(box));
@@ -3484,6 +3500,7 @@ export function collectControlsIn(root: Element): RawControl[] {
           id: input.name,
           name: input.name,
           label: unstar(rawLabel) || undefined,
+          ...(fullRaw ? { fullLabel: unstar(fullRaw) } : {}),
           required: boxes.some((box) => box.required) || MARKER.test(rawLabel),
           options: boxes.map(optionLabel).filter(Boolean),
           value: checked.length ? checked.join(", ") : undefined
@@ -3497,6 +3514,9 @@ export function collectControlsIn(root: Element): RawControl[] {
       && HONEYPOT.test(`${ownLabel ?? ""} ${input.getAttribute("aria-label") ?? ""} ${input.getAttribute("placeholder") ?? ""} ${input.getAttribute("name") ?? ""} ${input.id ?? ""}`)) continue;
     const rawLabel = type === "file" ? fileLabel(input, ownLabel) : ownLabel;
     const label = withFieldsetQuestion(input, withDescription(input, rawLabel === undefined ? undefined : unstar(rawLabel) || undefined));
+    // (Track 152) A label cut at LABEL_MAX in the page is read again in full for the field's fullLabel.
+    const fullOwn = type === "file" ? undefined : fullerLabel(ownLabel, (max) => labelFor(input, max));
+    const fullLabel = fullOwn ? withFieldsetQuestion(input, withDescription(input, unstar(fullOwn) || undefined)) : undefined;
     const required = requiredOf(input, rawLabel);
     const describedBy = input.getAttribute("aria-describedby") ?? "";
     if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox"
@@ -3505,7 +3525,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       const shown = control?.querySelector('[class*="single-value"]')?.textContent?.trim();
       // (Track 111) A react-select isMulti list ("mark all that apply") draws its value container with `value-container--is-multi`.
       const multi = Boolean(control?.querySelector('[class*="value-container--is-multi"]'));
-      controls.push({ tag: "select", widget: "combobox", id: input.id || undefined, name: input.name || undefined, label, required, options: [], value: shown || undefined, ...(multi ? { multiple: true } : {}) });
+      controls.push({ tag: "select", widget: "combobox", id: input.id || undefined, name: input.name || undefined, label, ...(fullLabel ? { fullLabel } : {}), required, options: [], value: shown || undefined, ...(multi ? { multiple: true } : {}) });
       continue;
     }
     const options = input instanceof HTMLSelectElement
@@ -3530,6 +3550,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       name: input.name || undefined,
       id: stableTag ?? (input.id || undefined),
       label,
+      ...(fullLabel ? { fullLabel } : {}),
       placeholder: collapse(input.getAttribute("placeholder")) || undefined,
       required,
       options,

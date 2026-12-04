@@ -1,6 +1,7 @@
 The answer inbox (`/answers`, Track 110, the candidate's request of 2026-11-30) lists every held browser run (`paused-needs-input`) that has at least one open question the candidate can answer, one sidebar entry per run.
 The sidebar sorts by Recent (the run's last update, newest first) or AI score (the posting's current AI fit, highest first, unknown scores last, ties by recent); both orders are computed on the server by `answerInboxOrder` and the client only picks one.
 The main pane shows the selected application's open questions with their `Q<n>` numbers (the pause's position, as in `pnpm run:questions` and the Discord notice), why each is held, and an AI review suggestion when one exists.
+A question whose run kept its whole text shows it under a collapsed "Full question" (Track 152).
 A question with offered options shows radio buttons (up to six) or a drop-down, a single checkbox shows Yes and No, a long-text field shows a text area, and the Handshake attached-resume question shows one "Keep the attached resume" box.
 A check-all-that-apply question shows one checkbox per option (input "choices"); checking an exclusive option such as "None of the Above" clears the others, checking any other option clears it, and the chosen options are sent joined by "; " in offered order (Track 111).
 Each question's memory hint ("would be saved for reuse", "would be saved as …", "this run only (…)") comes from `openPauseRoute` in `packages/agent/src/answer-inbox.ts`, the same function `pnpm run:questions` uses, so both always say the same thing.

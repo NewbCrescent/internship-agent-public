@@ -16,6 +16,7 @@ import {
   notSavedReasonText,
   parseMultiSelectAnswer,
   questionReuseBlocked,
+  questionTextOf,
   skillSetKeysFor,
   type BrowserField,
   type CandidateFactKey,
@@ -56,7 +57,7 @@ export async function planPauseMemory(
   if (pause.safeguard) return { path: "once", reason: "safeguard" };
   if (pause.upload) return { path: "once", reason: "upload" };
   if (pause.sensitive) return { path: "once", reason: "sensitive" };
-  if (applicationChoiceFactKey(pause.label, pause.fieldKind, pause.options ?? [])) return { path: "once", reason: "fact_rule" };
+  if (applicationChoiceFactKey(questionTextOf(pause), pause.fieldKind, pause.options ?? [])) return { path: "once", reason: "fact_rule" };
   // (Track 92b) A pronoun question is judged by its label: the candidate's own pronoun question saves the answer as the
   // pronouns fact; any other (another person's pronouns) is answered for this run only, never as the candidate's pronouns.
   if (mentionsPronouns(pause.label)) {
@@ -82,7 +83,15 @@ export async function planPauseMemory(
   if (mapping.status === "MAPPED" && mapping.broader) return { path: "once", reason: "fact_rule" };
   // (Track 88) A current-employment previous-employment answer is used once, never saved.
   if (mapping.status === "MAPPED" && mapping.narrower && mapping.key === "previously_worked_here") return { path: "once", reason: "fact_rule" };
-  if (mapping.status === "MAPPED") return { path: "fact", key: mapping.key };
+  if (mapping.status === "MAPPED") {
+    // (Track 152) A question the run kept whole saves its answer as a fact only when the whole text maps the same fact.
+    if (pause.fullLabel) {
+      const full = await mapper.map(pause.fullLabel, input.context);
+      if (full.status === "BLOCKED") return { path: "once", reason: full.policy === "attestation" ? "blocked_attestation" : "blocked_protected" };
+      if (full.status !== "MAPPED" || full.key !== mapping.key) return { path: "once", reason: "ambiguous" };
+    }
+    return { path: "fact", key: mapping.key };
+  }
   if (mapping.status === "BLOCKED") {
     return { path: "once", reason: mapping.policy === "attestation" ? "blocked_attestation" : "blocked_protected" };
   }
@@ -92,6 +101,14 @@ export async function planPauseMemory(
     return { path: "once", reason: labelMapping.policy === "attestation" ? "blocked_attestation" : "blocked_protected" };
   }
   if (labelMapping.status === "MAPPED" || labelMapping.status === "AMBIGUOUS") return { path: "once", reason: "ambiguous" };
+  // (Track 152) A question whose whole text is a catalog question is never saved to question memory under its clipped label.
+  if (pause.fullLabel) {
+    const fullMapping = await mapper.map(pause.fullLabel, input.context);
+    if (fullMapping.status === "BLOCKED") {
+      return { path: "once", reason: fullMapping.policy === "attestation" ? "blocked_attestation" : "blocked_protected" };
+    }
+    if (fullMapping.status === "MAPPED" || fullMapping.status === "AMBIGUOUS") return { path: "once", reason: "ambiguous" };
+  }
   const blocker = genericSaveBlocker({
     label: pause.label,
     fieldId: pause.fieldId,

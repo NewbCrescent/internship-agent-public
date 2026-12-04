@@ -369,7 +369,14 @@ async function savedAnswerCheck(
   if (mapping.status !== "UNMAPPED") {
     return { failed: "mapped question", mapper: mapping.status === "MAPPED" ? `MAPPED ${mapping.key}` : mapping.status === "BLOCKED" ? `BLOCKED ${mapping.policy}` : mapping.status };
   }
-  if (factGroupsOf(field.label).length > 0) return { failed: "statement of fact" };
+  // (Track 152) A question the run kept whole is refused when its whole text maps to the catalog or names a statement of fact.
+  if (field.fullLabel) {
+    const full = await deps.mapper.map(field.fullLabel, { ...request.context, fieldKind: field.kind });
+    if (full.status !== "UNMAPPED") {
+      return { failed: "mapped question", mapper: full.status === "MAPPED" ? `MAPPED ${full.key}` : full.status === "BLOCKED" ? `BLOCKED ${full.policy}` : full.status };
+    }
+  }
+  if (factGroupsOf(field.label).length > 0 || (field.fullLabel !== undefined && factGroupsOf(field.fullLabel).length > 0)) return { failed: "statement of fact" };
   if (questionSaveBlocker({ label: field.label, fieldId: field.id, fieldKind: field.kind, companyName: request.context.companyName ?? null })) return { failed: "never reused" };
   const found = applicableFact(deps.database, deps.candidateId, key, request.context);
   if (!found) return { failed: "scope" };

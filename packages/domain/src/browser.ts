@@ -26,6 +26,8 @@ export const browserFieldKindSchema = z.enum([
 
 /** (Track 123) Real forms list every school (3,379 options on one Greenhouse list, 3,302 on a Lever list); recognition trims beyond this. */
 export const BROWSER_FIELD_OPTIONS_MAX = 10_000;
+/** (Track 152) The longest whole question text recognition keeps beside the 300-character label (fullLabel). */
+export const BROWSER_FIELD_FULL_LABEL_MAX = 4_000;
 /** Pause records (stored with the run, shown in the answer inbox) keep at most this many of a field's options. */
 export const PAUSE_OPTIONS_MAX = 500;
 /** A pause record's copy of a field's options: at most PAUSE_OPTIONS_MAX, none when the field has none. */
@@ -36,10 +38,22 @@ export function pauseOptions(options: readonly string[] | undefined): { options:
 export function isClippedLabel(label: string): boolean {
   return label.length >= 300 || label.endsWith("…");
 }
+/** (Track 152) The text a question's classification reads: its full text when recognition kept one, else its label. */
+export function questionTextOf(question: { label: string; fullLabel?: string | undefined }): string {
+  return question.fullLabel ?? question.label;
+}
+/** (Track 152) Whether a question's deciding words may be missing: a kept full text that hit its limit or ends in "…", or, with none kept, a clipped label (isClippedLabel). */
+export function isQuestionCutOff(question: { label: string; fullLabel?: string | undefined }): boolean {
+  return question.fullLabel !== undefined
+    ? question.fullLabel.length >= BROWSER_FIELD_FULL_LABEL_MAX || question.fullLabel.endsWith("…")
+    : isClippedLabel(question.label);
+}
 
 export const browserFieldSchema = z.object({
   id: z.string().min(1).max(200),
   label: z.string().min(1).max(300),
+  /** (Track 152) The whole question text when it is longer than the 300-character label (Lever's question block, a long Workday or Greenhouse statement), bounded to BROWSER_FIELD_FULL_LABEL_MAX; absent on short labels and older records. Classification reads it; display, identity, and memory keys keep label. */
+  fullLabel: z.string().min(1).max(BROWSER_FIELD_FULL_LABEL_MAX).optional(),
   kind: browserFieldKindSchema,
   required: z.boolean(),
   /** Real forms list every country or school; recognition trims beyond BROWSER_FIELD_OPTIONS_MAX (Track 123). */
@@ -172,6 +186,8 @@ export const pauseStatusSchema = z.enum(["open", "answered"]);
 export const pauseRecordSchema = z.object({
   fieldId: z.string().min(1).max(200),
   label: z.string().min(1).max(300),
+  /** (Track 152) The field's fullLabel when the pause was recorded; absent on older runs. */
+  fullLabel: z.string().min(1).max(BROWSER_FIELD_FULL_LABEL_MAX).optional(),
   question: z.string().min(1).max(DECISION_TEXT_MAX),
   suggestedKey: z.string().min(1).max(80).nullable(),
   suggestedScope: z.string().min(1).max(160).nullable(),

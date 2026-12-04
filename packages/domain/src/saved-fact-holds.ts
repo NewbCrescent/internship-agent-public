@@ -1,6 +1,6 @@
 import type { BrowserField } from "./browser";
 import { graduationOptionsMiss, isGraduationMonthQuestion } from "./fact-options";
-import { clearanceListWithoutPlainNone, usPersonQuestionUnsettled } from "./standard-answers";
+import { asksScreeningWillingness, clearanceListWithoutPlainNone, usPersonQuestionUnsettled } from "./standard-answers";
 import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
 
 /**
@@ -8,6 +8,9 @@ import { startDateSessionFits, type AvailabilityWindow } from "./term-availabili
  * such a pause `heldByRule`, and the application scoreboard files it as the candidate's question ("needs the
  * candidate"), never as "saved fact not used". A null answer means the miss may be a reuse gap, which stays visible
  * as "saved fact not used". The reasons are fixed sentences that never repeat the saved value.
+ * (Track 152) `statementOptionHold` adds three statement-of-fact holds the planner applies before option matching: an
+ * export-control question asking willingness to provide screening information, export-control options that only
+ * acknowledge a notice, and a no-conflict option that also speaks for family members or others.
  */
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -71,6 +74,44 @@ export function permitQualifiedAuthorizationOptions(options: readonly string[]):
   );
 }
 
+// (Track 152) Options that only acknowledge a notice ("I have read and understand the selection criteria.") and list placeholders.
+const ACKNOWLEDGMENT_OPTION = /^(?:i (?:have )?(?:read|reviewed)\b|i (?:understand|acknowledge)\b)/;
+const PLACEHOLDER_OPTION = /^(?:select(?: one)?|please select|choose one)\b/;
+// (Track 152) A no-conflict option, and words that make it also speak for family members or others.
+const NO_CONFLICT_OPTION = /\b(?:no|not have an?y?|do not have an?y?|don't have an?y?) (?:actual or potential |potential or actual )?conflicts? of interest\b/;
+const FAMILY_OR_OTHERS = /\b(?:family|relatives?|spouse|household|neither i\b|member of my)/;
+
+/**
+ * (Track 152) Why a resolved statement-of-fact answer does not settle a choice question as asked, checked before any
+ * option is matched: an export-control question asking whether the candidate is willing to provide screening
+ * information, export-control options that only acknowledge a notice, or a no-conflict option that also speaks for
+ * family members or others. Null otherwise. Fixed sentences that never repeat the saved value. Pure.
+ */
+export function statementOptionHold(input: {
+  key: string;
+  value: boolean | string;
+  question: string;
+  options: readonly string[];
+}): string | null {
+  const { key, value, question, options } = input;
+  if (key === "us_person_export_controls" && typeof value === "string") {
+    if (asksScreeningWillingness(question)) {
+      return "It asks whether you are willing to provide information for export-control screening, which your saved export-control status does not answer.";
+    }
+    const offered = options.map(optionKey).filter((option) => option !== "" && !PLACEHOLDER_OPTION.test(option));
+    if (offered.length > 0 && offered.every((option) => ACKNOWLEDGMENT_OPTION.test(option))) {
+      return "It asks you to acknowledge an export-control notice, which your saved export-control status does not answer.";
+    }
+  }
+  if (key === "conflict_of_interest" && value === false) {
+    const noConflict = options.map(optionKey).filter((option) => NO_CONFLICT_OPTION.test(option));
+    if (noConflict.length > 0 && noConflict.every((option) => FAMILY_OR_OTHERS.test(option))) {
+      return "The no-conflict option also speaks for your family members or others, which your saved conflict-of-interest answer does not settle.";
+    }
+  }
+  return null;
+}
+
 export function savedFactOptionHold(input: {
   key: string;
   value: boolean | string;
@@ -79,6 +120,8 @@ export function savedFactOptionHold(input: {
   window?: AvailabilityWindow;
 }): string | null {
   const { key, value, question, options, window } = input;
+  const statement = statementOptionHold(input);
+  if (statement) return statement;
   if (key === "us_person_export_controls" && typeof value === "string" && usPersonQuestionUnsettled(question)) {
     return "It asks something your saved export-control status does not settle (dual citizenship, sanctioned countries, a license, or a non-U.S. status).";
   }

@@ -31,6 +31,9 @@
  * checked (a saved draft's other box unchecked, "None of the Above" never) and reads them back, and a site that does not
  * keep a choice leaves the field unfilled. Lever's "checkboxes" question (lever-application.html?checkboxes=1, modelled)
  * is one multi-select question keyed by the boxes' shared name, and a set of two options leaves exactly those checked.
+ * (Track 152) Lever's deemed-export notice (lever-application.html?export=1, modelled from TRI's public Lever form) keeps
+ * its legacy 300-character label (no "…") and its whole text as fullLabel, and a saved export-control status holds its one
+ * acknowledgment option by rule, with the pause keeping the whole text.
  * Dover (fixtures/dover-application.html, reduced from the 2026-11-20
  * read-only jobs.dover.com captures, served at jobs.dover.com where
  * app.dover.io links redirect) takes each label from the sibling
@@ -869,6 +872,33 @@ async function main(): Promise<void> {
       const checked = await tab.evaluate(() => (window as unknown as { fixture: { checkboxes: string[]; consent: boolean } }).fixture);
       check(result.unfilled.length === 0 && checked.checkboxes.join("|") === "Fixture Flask|Fixture Torch" && !checked.consent,
         `Lever checkboxes checked: ${JSON.stringify({ unfilled: result.unfilled, checked })}`);
+      await tab.close();
+    }
+
+    // (Track 152) Lever's deemed-export notice (lever-application.html?export=1, modelled from TRI's public Lever form): the
+    // question block is read at 300 characters (the legacy label, no "…") and again in full (fullLabel); a saved export-control
+    // status never answers its one acknowledgment option, and the pause keeps the whole text.
+    {
+      const tab = await open(`${LEVER}?export=1`);
+      const page = createPlaywrightPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = form.fields.find((entry) => entry.id === "cards[0b1c2d3e-0000-4000-8000-000000000001][field3]");
+      const lastSentence = "Your answers to the selection criteria are used only to comply with export control regulations and are not used for any other hiring decision.";
+      check(field?.kind === "radio" && field.label.length === 300 && !field.label.endsWith("…") && field.label.startsWith("Fixture Robotics develops robotics technology")
+        && field.options?.join("|") === "I have read and understand the fixture criteria.",
+        `Lever export notice label: ${JSON.stringify(field && { kind: field.kind, length: field.label.length, label: field.label, options: field.options })}`);
+      check((field?.fullLabel?.length ?? 0) > 300 && field?.fullLabel?.endsWith(lastSentence) === true && !field.fullLabel.includes("✱"),
+        `Lever export notice fullLabel: ${JSON.stringify(field?.fullLabel)}`);
+      const plan = planAutofill(form, {
+        profile: PROFILE,
+        resolutions: new Map<string, FieldResolution>(field ? [[field.id, { status: "RESOLVED", key: "us_person_export_controls", scope: "global", display: "U.S. citizen", value: "U.S. citizen" }]] : []),
+        packageAnswers: [],
+        variantId: VARIANT_ID
+      });
+      const decision = plan.decisions.find((entry) => entry.fieldId === field?.id);
+      const pause = plan.pauses.find((entry) => entry.fieldId === field?.id);
+      check(decision?.action === "pause" && decision.pause?.heldByRule === true && pause?.heldByRule === true && pause.fullLabel === field?.fullLabel && pause.label === field?.label,
+        `Lever export notice decision: ${JSON.stringify({ decision, pause: pause && { heldByRule: pause.heldByRule, hasFullLabel: pause.fullLabel !== undefined } })}`);
       await tab.close();
     }
 

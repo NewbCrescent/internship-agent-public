@@ -23,6 +23,7 @@ import {
   parseFactAnswer,
   relocationQuestionParts,
   rememberAnswerInputSchema,
+  scopeKey,
   STANDARD_ANSWER_KEYS,
   type CandidatePreferenceInput,
   type CandidateProfileInput,
@@ -55,6 +56,44 @@ export function updateCandidatePreferences(
   database: DatabaseSync = getDatabase()
 ) {
   return saveCandidatePreferences(database, LOCAL_CANDIDATE_ID, candidatePreferenceInputSchema.parse(input));
+}
+
+const FULL_QUESTION_DIFFERS = "The whole question and its first 300 characters ask different things; answer it directly.";
+
+/** (Track 152) The saved-fact mapping a resolution carries, if any. */
+function resolutionMapping(resolution: QuestionResolution): MappedQuestion | null {
+  switch (resolution.status) {
+    case "RESOLVED":
+    case "NEEDS_INPUT":
+    case "ANSWERED_ONCE":
+      return resolution.mapping;
+    case "AMBIGUOUS":
+    case "UNMAPPED":
+    case "REQUIRES_CONFIRMATION":
+      return null;
+  }
+}
+
+/**
+ * (Track 152) The resolution of a question recognition clipped (its label) reconciled with its whole text: a whole text the
+ * catalog blocks or that needs confirmation wins; both readings mapping the same saved fact at the same scope use the whole
+ * text's resolution (its option and hold rules read the whole question); both unmapped keep the label's (question memory is
+ * keyed by the label); anything else waits for the candidate as AMBIGUOUS, so a long preamble never ties a question to
+ * another saved fact. Pure.
+ */
+export function reconcileFullQuestion(label: QuestionResolution, full: QuestionResolution): QuestionResolution {
+  if (full.status === "REQUIRES_CONFIRMATION") return full;
+  if (label.status === "REQUIRES_CONFIRMATION") return label;
+  const labelMapping = resolutionMapping(label);
+  const fullMapping = resolutionMapping(full);
+  if (labelMapping && fullMapping) {
+    return labelMapping.key === fullMapping.key && scopeKey(labelMapping.scope) === scopeKey(fullMapping.scope)
+      ? full
+      : { status: "AMBIGUOUS", question: full.question, reason: FULL_QUESTION_DIFFERS };
+  }
+  if (label.status === "UNMAPPED" && full.status === "UNMAPPED") return label;
+  if (label.status === "AMBIGUOUS" && full.status === "AMBIGUOUS") return full;
+  return { status: "AMBIGUOUS", question: full.question, reason: FULL_QUESTION_DIFFERS };
 }
 
 export async function resolveCandidateQuestion(

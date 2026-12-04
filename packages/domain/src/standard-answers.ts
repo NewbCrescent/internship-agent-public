@@ -169,6 +169,8 @@ export function clearanceListWithoutPlainNone(options: readonly string[]): boole
 const US_PERSON_ASKED = /\bmust (?:either )?be (?:a )?["“]?u\.?s\.? (?:person|citizen)|\bare you a ["“]?u\.?s\.? person\b|\b(?:applicant|candidate|you) must be a u\.?s\.? citizen\b|\bu\.?s\.? person\b.{0,80}\b(?:includ\w*|defined)\b|\bcomply with itar\b|\bare you (?:one|any) of the following\s*:?\s*(?:an? )?u\.?s\.? citizen\b/;
 // Words that ask something the saved status does not settle: a non-U.S. person, sanctioned countries, a needed license, dual citizenship.
 const US_PERSON_NOT_SETTLED = /\b(?:not a|non-?u\.?s\.?|foreign (?:person|national)|cuba|iran|north korea|syria|sudan|crimea|sanction\w*|license (?:is )?required|require (?:an )?(?:export )?license|dual citizen\w*)\b/;
+// (Track 152) A question asking whether the candidate is willing to provide information for, or take part in, export-control screening: never answered from the saved status.
+const SCREENING_WILLINGNESS = /\b(?:willing|agree|consent)\b[^?.]{0,40}?\b(?:provide|submit|share|disclose|supply|furnish|participate|undergo|complete|cooperate)\b/;
 const QUALIFIED = /\b(?:but|however|although|though|until|unless|except|not)\b/;
 // (Track 79, round 2) A question requiring U.S. citizenship ("applicant must be a U.S. citizen …"), and words that exclude a category it names ("permanent residents are not eligible").
 const US_CITIZEN_REQUIRED = /\bmust (?:either )?be (?:a )?["“]?u\.?s\.? citizen|\b(?:applicant|candidate|you) must be a u\.?s\.? citizen\b/;
@@ -190,14 +192,15 @@ const US_PERSON_CATEGORIES: ReadonlySet<ExportControlCategory> = new Set<ExportC
  * a category is not eligible or excluded); a U.S.-person or ITAR question takes Yes for any saved U.S.-person category
  * (round 2). Null for any other key, a saved "none" status, a saved category the question does not accept, a
  * question naming what the status does not settle (a non-U.S. person, sanctioned countries, a needed license, dual
- * citizenship), or any other option. Placeholders ("Select One") never count.
+ * citizenship), a question asking whether the candidate is willing to provide export-control screening information
+ * (Track 152), or any other option. Placeholders ("Select One") never count.
  */
 export function usPersonYesNoOption(question: string, key: string, value: boolean | string, options: readonly string[]): string | null {
   if (key !== "us_person_export_controls" || typeof value !== "string") return null;
   const category = exportControlCategory(value);
   if (!category || category === "none") return null;
   const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
-  if (!US_PERSON_ASKED.test(asked) || US_PERSON_NOT_SETTLED.test(asked)) return null;
+  if (!US_PERSON_ASKED.test(asked) || US_PERSON_NOT_SETTLED.test(asked) || SCREENING_WILLINGNESS.test(asked)) return null;
   const accepted = acceptedUsPersonCategories(question, asked);
   if (!accepted.has(category)) return null;
   const yes = booleanOption(true, options);
@@ -211,6 +214,12 @@ export function usPersonYesNoOption(question: string, key: string, value: boolea
 export function usPersonQuestionUnsettled(question: string): boolean {
   const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
   return US_PERSON_NOT_SETTLED.test(asked);
+}
+
+/** (Track 152) The question asks whether the candidate is willing to provide export-control screening information, which a saved status never answers. */
+export function asksScreeningWillingness(question: string): boolean {
+  const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+  return SCREENING_WILLINGNESS.test(asked);
 }
 
 /**

@@ -101,6 +101,12 @@ export function AnswerQuestionField({ name, question, value, onChange, sharedTyp
   return (
     <fieldset className="answer-question">
       <legend>Q{question.number}. {label}</legend>
+      {question.fullQuestion ? (
+        <details className="answer-full-question">
+          <summary>Full question</summary>
+          <p>{question.fullQuestion}</p>
+        </details>
+      ) : null}
       <p className="answer-held">Why it is held: {question.heldBecause}</p>
       <p className="answer-memory">{capitalised(question.hint)}</p>
       {input}

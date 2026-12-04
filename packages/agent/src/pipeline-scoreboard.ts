@@ -10,7 +10,7 @@ import {
   listScoreboardMatches, listScoreboardRunsSince, listSubmittedRunConfirmations, type HoldObservation, type ScoreboardEvent
 } from "@internship-agent/db";
 import {
-  ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, isClippedLabel, normalizeAnswerText, normalizeCompanyName,
+  ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, isQuestionCutOff, normalizeAnswerText, normalizeCompanyName,
   normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
 } from "@internship-agent/domain";
 
@@ -321,7 +321,9 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
       // (Track 149) A question read cut off at the 300-character label limit: the words that decide whether the saved fact
       // answers it were never read (bugs/open/long-accuracy-certifications-on-workday-text-boxes-are-read-clipped.md), so the
       // fix is in form recognition, not the mapping.
-      if (isClippedLabel(pause.label)) return { kind: "clipped-question", category: "needs-fix", label: `question read cut off: ${suggested}`, causeText: suggested };
+      // (Track 152) A pause that kept its whole question text (fullLabel) is cut off only when that text hit its
+      // 4,000-character limit or ends in "…" (isQuestionCutOff); older pauses keep the 300-character rule.
+      if (isQuestionCutOff(pause)) return { kind: "clipped-question", category: "needs-fix", label: `question read cut off: ${suggested}`, causeText: suggested };
       return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
     }
   }

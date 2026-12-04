@@ -7,10 +7,10 @@ import type {
 } from "@internship-agent/domain";
 import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace } from "@internship-agent/domain";
-import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX } from "@internship-agent/domain";
+import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
-import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold } from "@internship-agent/domain";
+import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
@@ -318,14 +318,16 @@ function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecisi
 
 function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   const resolution = ownPronounsOnly(field, inputs.resolutions.get(field.id));
-  const choiceKey = applicationChoiceFactKey(field.label, field.kind, field.options);
+  // (Track 152) The statement-of-fact rules read the whole question when recognition kept one; pauses still show the label.
+  const question = questionTextOf(field);
+  const choiceKey = applicationChoiceFactKey(question, field.kind, field.options);
   if (choiceKey) {
     const scope = choiceKey === "conflict_of_interest" ? "global" : "country:US";
     const linked = (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") &&
       resolution.key === choiceKey && resolution.scope === scope;
     return requiredChoicePause(field, "This application-specific choice needs your answer.", linked ? choiceKey : null, linked ? scope : null);
   }
-  const anyEmployer = anyEmployerAuthorizationQuestion(field.label);
+  const anyEmployer = anyEmployerAuthorizationQuestion(question);
   if (anyEmployer) {
     const linked = anyEmployer === "exact" && (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") &&
       resolution.key === "unrestricted_us_work_authorization" && resolution.scope === "global";
@@ -367,7 +369,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   if (school) return school;
   // (Track 124) A graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date.
   if (resolution?.status === "RESOLVED" && resolution.key === "graduation_date" &&
-    otherDegreeGraduationQuestion(field.label, inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null)) {
+    otherDegreeGraduationQuestion(question, inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null)) {
     return field.required
       ? pauseDecision(field, { question: `"${field.label}" asks about a degree other than yours, so your saved graduation date is not used for it. How should it be answered?`, key: resolution.key, scope: resolution.scope, safeguard: false, heldByRule: true })
       : skip(field, "An optional graduation question about another degree stays empty.");
@@ -634,7 +636,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     if (!field.required) return skip(field, "Optional choice with no known answer stays untouched.");
     // (Track 140) Why a resolved saved fact deliberately picks none of a checkbox group's options, if a rule says so.
     const held = resolution?.status === "RESOLVED" && field.options
-      ? savedFactOptionHold({ key: resolution.key, value: resolution.value, question: field.label, options: field.options, window: inputs.availability })
+      ? savedFactOptionHold({ key: resolution.key, value: resolution.value, question, options: field.options, window: inputs.availability })
       : null;
     const heldKey = resolution?.status === "RESOLVED" && held ? resolution.key : null;
     const heldScope = resolution?.status === "RESOLVED" && held ? resolution.scope : null;
@@ -718,11 +720,23 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       return suggest(field, offered ?? resolution.display, { kind: "fact", key: resolution.key, scope: resolution.scope });
     }
     if ((field.kind === "select" || field.kind === "radio") && field.options) {
+      // (Track 152) A statement-of-fact answer that does not settle the question as asked (export-screening willingness,
+      // acknowledgment-only options, a no-conflict option speaking for family) holds before any option is matched.
+      const statementHold = statementOptionHold({ key: resolution.key, value: resolution.value, question, options: field.options });
+      if (statementHold) {
+        return pauseDecision(field, {
+          question: `The saved answer does not settle "${field.label}" as asked. How should it be answered?`,
+          key: resolution.key,
+          scope: resolution.scope,
+          safeguard: false,
+          heldByRule: true
+        });
+      }
       const match = field.options.find((option) =>
         option.toLocaleLowerCase("en-US") === resolution.display.toLocaleLowerCase("en-US")
       ) ?? (resolution.key === "pronouns" ? matchPronounOption(resolution.display, field.options) : undefined)
         ?? (standardAnswerOption(resolution.key, resolution.value, field.options) ?? undefined)
-        ?? (usPersonYesNoOption(field.label, resolution.key, resolution.value, field.options) ?? undefined)
+        ?? (usPersonYesNoOption(question, resolution.key, resolution.value, field.options) ?? undefined)
         ?? (savedYesNoOption(resolution.key, resolution.value, field.options) ?? undefined);
       if (!match) {
         const citizen = citizenOption(field, resolution);
@@ -735,7 +749,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
         }
       }
       // (Track 124) Why the saved fact deliberately picks none of the options, if a rule says so; the board then files the question as the candidate's.
-      const held = match ? null : savedFactOptionHold({ key: resolution.key, value: resolution.value, question: field.label, options: field.options, window: inputs.availability });
+      const held = match ? null : savedFactOptionHold({ key: resolution.key, value: resolution.value, question, options: field.options, window: inputs.availability });
       if (!match && isStandardAnswerKey(resolution.key)) {
         // A legal or background answer is never echoed in the pause.
         return pauseDecision(field, {
@@ -869,8 +883,8 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     today: inputs.standing?.today,
     nearPosting: samePlace(contactField("currentLocation", inputs.profile), inputs.postingLocations),
     degreeLevel: inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null,
-    question: field.label,
-    closest: /\b(?:closest|nearest)\b/.test(normalizedLabel(field.label)),
+    question: questionTextOf(field),
+    closest: /\b(?:closest|nearest)\b/.test(normalizedLabel(questionTextOf(field))),
     regionCode: profileRegionCode(inputs.profile.addressRegion),
     window: inputs.availability,
     citizen: resolution.usCitizen === true,
@@ -893,7 +907,7 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
   }
   // (Track 87) An "at least one previous internship" Yes/No takes Yes or No from the saved count, never the count itself:
   // a text box gets the word, and a list or other control without its one Yes or No option pauses.
-  const threshold = resolution.key === "prior_internships_count" ? priorInternshipThreshold(field.label) : null;
+  const threshold = resolution.key === "prior_internships_count" ? priorInternshipThreshold(questionTextOf(field)) : null;
   if (threshold !== null && typeof resolution.value === "string" && /^\d{1,2}$/.test(resolution.value)) {
     if (!listed && (TEXT_KINDS.has(field.kind) || field.kind === "textarea") && field.widget !== "autocomplete") {
       return fill(field, Number(resolution.value) >= threshold ? "Yes" : "No", basis, "Read from your saved number of previous internships.");
@@ -906,7 +920,7 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     });
   }
   // (Track 79) Which test a saved score is for: only its own "SAT" / "ACT" option, never the score typed or echoed.
-  if ((resolution.key === "sat_score" || resolution.key === "act_score") && isStandardizedTestTypeQuestion(field.label)) {
+  if ((resolution.key === "sat_score" || resolution.key === "act_score") && isStandardizedTestTypeQuestion(questionTextOf(field))) {
     return pauseDecision(field, {
       question: `No single option of "${field.label}" names the test your saved score is for. How should it be answered?`,
       key: resolution.key,
@@ -1968,6 +1982,7 @@ function pauseRecord(field: BrowserField, decision: FillDecision, sensitive: boo
   return {
     fieldId: field.id,
     label: field.label,
+    ...(field.fullLabel ? { fullLabel: field.fullLabel } : {}),
     question: decision.pause?.question ?? `How should "${field.label}" be answered?`,
     suggestedKey: decision.pause?.key ?? null,
     suggestedScope: decision.pause?.scope ?? null,

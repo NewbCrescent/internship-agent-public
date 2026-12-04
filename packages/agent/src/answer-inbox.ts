@@ -79,6 +79,8 @@ export type AnswerInboxQuestion = {
   fieldId: string;
   number: number;
   label: string;
+  /** (Track 152) The whole question text the run kept beside its clipped label; absent otherwise. */
+  fullQuestion?: string;
   input: AnswerInboxInput;
   options: string[];
   /** (Track 111) For "choices": the options that exclude every other ("None of the Above"); [] otherwise. */
@@ -204,6 +206,7 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
           fieldId: pause.fieldId,
           number: index + 1,
           label: workdayRequiredFieldLabel(pause) ?? pause.label,
+          ...(pause.fullLabel ? { fullQuestion: pause.fullLabel } : {}),
           input,
           options: input === "choice" || input === "choices" ? [...(pause.options ?? [])] : [],
           exclusive: input === "choices" ? (pause.options ?? []).filter(isExclusiveOption) : [],

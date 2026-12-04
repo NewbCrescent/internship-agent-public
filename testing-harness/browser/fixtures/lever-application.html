@@ -25,6 +25,10 @@
     ?checkboxes=1 (Track 111, modelled from Lever's public form conventions, not captured) adds an optional
     "checkboxes" custom question: boxes sharing one name cards[<uuid>][field2] outside any fieldset, each in its
     own label with an application-answer-alternative span; state.checkboxes records the checked values.
+    ?export=1 (Track 152, modelled from TRI's public Lever form read on 2026-12-04, not captured) adds a required
+    deemed-export notice of about 700 characters whose first 300 name only export control, answered by ONE radio
+    "I have read and understand the fixture criteria."; collectControlsIn reads its question block at 300 characters
+    and again in full (fullLabel). state.radios records it like the other radios.
   -->
   <div class="content">
     <h2>Software Engineer Intern</h2>
@@ -99,6 +103,7 @@
               </div></div>
           </li>
           <li id="fixture-checkboxes-slot" hidden></li>
+          <li id="fixture-export-slot" hidden></li>
           <li class="application-question custom-question">
             <label><input type="checkbox" name="consent[store]" value="1"><span class="application-answer-alternative">I agree that Fixture Robotics has my consent to retain my data and contact me about future roles for up to 3 years.</span></label>
           </li>
@@ -122,6 +127,22 @@
                 <ul data-qa="checkboxes">`
         + ["Fixture Flask", "Fixture React", "Fixture Torch"].map((option) => `<li><label><input type="checkbox" name="${CHECKBOXES}" value="${option}"><span class="application-answer-alternative">${option}</span></label></li>`).join("")
         + `</ul></div></div>`;
+      slot.replaceWith(question);
+    }
+    if (new URLSearchParams(location.search).get("export") === "1") {
+      const NOTICE = "Fixture Robotics develops robotics technology that is subject to U.S. export control regulations, including the Export Administration Regulations, and some intern projects involve technology on the Commerce Control List. "
+        + "The release of controlled technology or source code to a foreign national in the United States is treated as an export to that person's home country, known as a deemed export, and may require a license before the person can begin work on the project. "
+        + "The deemed export rule does not apply to U.S. citizens, lawful permanent residents, or people granted asylum or refugee status in the United States. "
+        + "Your answers to the selection criteria are used only to comply with export control regulations and are not used for any other hiring decision.";
+      const slot = document.getElementById("fixture-export-slot");
+      const question = document.createElement("li");
+      question.className = "application-question custom-question";
+      question.innerHTML = `<div><div class="application-label full-width multiple-choice"><div class="text">${NOTICE}<span class="required">✱</span></div></div>
+              <div class="application-field full-width required-field">
+                <ul data-qa="multiple-choice">
+                  <li><label><input type="radio" name="cards[0b1c2d3e-0000-4000-8000-000000000001][field3]" value="I have read and understand the fixture criteria." required><span class="application-answer-alternative">I have read and understand the fixture criteria.</span></label></li>
+                </ul>
+              </div></div>`;
       slot.replaceWith(question);
     }
     const PLACES = ["Berkeley, California, United States", "Berkeley, Missouri, United States", "Paris, Île-de-France, France"];

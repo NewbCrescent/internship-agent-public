@@ -279,6 +279,33 @@ describe("AI review of a pause batch", () => {
     ws.database.close();
   });
 
+  it("refuses a match when the whole question text past the 300-character label maps to a saved fact (Track 152)", async () => {
+    const ws = workspace();
+    const preamble = "Fixture Co reads every application with care, and the team that reviews them answers questions about the hiring steps by email. ".repeat(3);
+    const whole = `${preamble}Are you willing to relocate?`;
+    const firstPart = `${whole.slice(0, 299)}…`;
+    await unmapped(firstPart, ws);
+    expect(await new DeterministicQuestionMapper().map(whole, { companyName: ws.company, postingCountryCode: "US", fieldKind: "select" }))
+      .toMatchObject({ status: "MAPPED", key: "willing_to_relocate" });
+    saveFact(ws.database, { key: "willing_to_relocate", scope: { kind: "global" }, value: true });
+    const model = fakeModel((input) => input.questions
+      .filter((entry) => entry.label.startsWith("Fixture Co reads every application"))
+      .map((entry) => ({ id: entry.id, verdict: "saved_answer" as const, key: "willing_to_relocate", option: "Yes", reason: "Saved.", draft: null })));
+    const { run, page } = await start(ws, [select("whole", whole), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
+
+    expect(model.requests).toHaveLength(1);
+    // The model sees the 300-character label only.
+    expect(model.requests[0]!.input).not.toContain("Are you willing to relocate?");
+    const lines = eventDetails(ws).filter((detail) => detail.startsWith("AI review of "));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('refused by the "mapped question" check (mapper: MAPPED willing_to_relocate)');
+    expect(page.filled.has("whole")).toBe(false);
+    expect(run.decisions.find((decision) => decision.fieldId === "whole")?.action).toBe("pause");
+    expect(run.pauses.find((pause) => pause.fieldId === "whole")).toMatchObject({ status: "open", fullLabel: whole });
+    expect((ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_aliases").get() as { n: number }).n).toBe(0);
+    ws.database.close();
+  });
+
   it("never types a saved Yes or No into a text box that asks which places (Track 95)", async () => {
     const ws = workspace();
     // UMB's wording in a text area (an essay box, never reused) and a which-cities wording in a one-line text box.

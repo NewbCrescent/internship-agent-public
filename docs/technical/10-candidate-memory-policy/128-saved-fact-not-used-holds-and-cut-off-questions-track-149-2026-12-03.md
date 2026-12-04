@@ -6,3 +6,4 @@ An on-site question that asks which location ("Which onsite location would you l
 The board files an open pause with an unused saved fact and a clipped label as the "needs a fix" blocker "question read cut off: <key>" (`clipped-question`), not "saved fact not used", because the words that decide the answer were never read.
 The stop re-check answers the authorization list with the saved citizenship, refreshes the held relocation, clearance, and on-site stops with `heldByRule`, clears the saved-fact link of a which-location on-site stop, and leaves clipped stops to the board.
 The clipped export-control and conflict-of-interest stops wait for a recognition change that keeps the full label (`bugs/open/long-accuracy-certifications-on-workday-text-boxes-are-read-clipped.md`).
+Track 152 keeps the full label as `fullLabel` and names the willingness, acknowledgment, and family-wording holds (doc 129).
