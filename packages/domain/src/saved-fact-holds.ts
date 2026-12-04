@@ -1,6 +1,6 @@
 import type { BrowserField } from "./browser";
 import { graduationOptionsMiss, isGraduationMonthQuestion } from "./fact-options";
-import { usPersonQuestionUnsettled } from "./standard-answers";
+import { clearanceListWithoutPlainNone, usPersonQuestionUnsettled } from "./standard-answers";
 import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
 
 /**
@@ -24,6 +24,8 @@ function optionKey(option: string): string {
 
 // A Yes option that also states where the candidate lives, on-site days, help with the move, or a condition.
 const QUALIFIED_YES = /\b(?:expenses?|costs?|assist\w*|support\w*|reimburs\w*|packages?|stipends?|housing|commut\w*|located|live|living|nearby|near|resid\w*|remote|hybrid|office|temporar\w*|but|however|unless|until|except|if)\b/;
+// (Track 149) Yes options that differ on moving abroad or limit the move to one place ("Yes, US only", "Yes, US or Non US").
+const ABROAD_OR_ONLY_YES = /\b(?:non[- ]?u\.?s\.?|outside (?:of )?(?:the )?(?:u\.?s\.?|united states)|international\w*|abroad|overseas|worldwide|only)\b/;
 
 // (Track 140) The same denial and visa-list gates as `sponsorshipDenialOption` (packages/domain/src/fact-options.ts):
 // a hold names only the absence of any such option, never which one was unpickable.
@@ -93,6 +95,16 @@ export function savedFactOptionHold(input: {
     if (yes.length > 0 && yes.every((option) => QUALIFIED_YES.test(option))) {
       return "Each Yes option also states something your saved answers do not settle (where you live now, on-site days, or help with the move).";
     }
+    if (yes.length >= 2 && yes.some((option) => ABROAD_OR_ONLY_YES.test(option))) {
+      return "The Yes options differ on where you would move (outside the United States, or one place only), which your saved relocation answer does not settle.";
+    }
+  }
+  if (key === "holds_security_clearance" && value === false && clearanceListWithoutPlainNone(options)) {
+    return "The clearance list offers no single plain none option (only never held, expired, or not disclosed), which your saved answer does not settle.";
+  }
+  if (key === "work_arrangement" && value === true) {
+    const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));
+    if (yes.length >= 2) return "Several Yes options name different places or schedules; which one you choose is your preference.";
   }
   if (key === "requires_sponsorship" && value === false) {
     const keys = options.map(optionKey);

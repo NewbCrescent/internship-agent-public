@@ -266,7 +266,10 @@ describe("rechecking application-specific saved-answer holds (Track 125)", () =>
     const before = runRows(ws);
     const beforeMemory = memoryRows(ws);
     for (const key of ["authorized_to_work", "how_heard", "willing_to_relocate_at_own_expense", "conflict_of_interest"]) {
-      expect(blockerFor(ws, key)).toContainEqual({ label: `saved fact not used: ${key}`, kind: "saved-fact-unused", category: "needs-fix" });
+      // (Track 149) Both office stops carry a label clipped at 300 characters, so their blocker is "question read cut off".
+      expect(blockerFor(ws, key)).toContainEqual(key === "willing_to_relocate_at_own_expense"
+        ? { label: `question read cut off: ${key}`, kind: "clipped-question", category: "needs-fix" }
+        : { label: `saved fact not used: ${key}`, kind: "saved-fact-unused", category: "needs-fix" });
     }
 
     const dry = await recheckRunPauses(ws.database, held.id, { apply: false });

@@ -159,6 +159,11 @@ function clearanceNoneOption(options: readonly string[]): string | null {
   return hits.length === 1 ? hits[0]! : null;
 }
 
+/** (Track 149) A clearance-level list a saved No to holding a clearance picks nothing from: it names a level and has no single plain none option. */
+export function clearanceListWithoutPlainNone(options: readonly string[]): boolean {
+  return options.some((option) => CLEARANCE_LEVEL.test(optionKey(option))) && clearanceNoneOption(options) === null;
+}
+
 // (Track 89) "Are you one of the following: a U.S. citizen, a U.S. national, …?"
 // (Track 79) A question that requires or asks U.S.-person status ("applicant must be a U.S. citizen, lawful permanent resident …", "are you a U.S. person?", "comply with ITAR"; Track 83: "U.S. person status (including …").
 const US_PERSON_ASKED = /\bmust (?:either )?be (?:a )?["“]?u\.?s\.? (?:person|citizen)|\bare you a ["“]?u\.?s\.? person\b|\b(?:applicant|candidate|you) must be a u\.?s\.? citizen\b|\bu\.?s\.? person\b.{0,80}\b(?:includ\w*|defined)\b|\bcomply with itar\b|\bare you (?:one|any) of the following\s*:?\s*(?:an? )?u\.?s\.? citizen\b/;

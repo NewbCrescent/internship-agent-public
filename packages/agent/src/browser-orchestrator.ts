@@ -131,6 +131,7 @@ import {
   boundPauseQuestion,
   factDefinitions,
   highSchoolPlaceOf,
+  isClippedLabel,
   isMultiSelectField,
   isSteppedRun,
   isWorkdayErrorPauseId,
@@ -1546,9 +1547,6 @@ function factAliasTarget(key: string, resolution: QuestionResolution): QuestionA
   return null;
 }
 
-/** pauseRecordSchema's label limit (packages/domain/src/browser.ts). */
-const PAUSE_LABEL_LIMIT = 300;
-
 export type RecheckRunResult = {
   runId: string;
   /** Open stops a saved answer or the profile answers now (Q<index + 1>): from a saved fact, a saved question-memory answer, or the profile. */
@@ -1726,7 +1724,7 @@ export async function recheckRunPauses(
         const key = decision.pause.key ?? null;
         const scope = decision.pause.scope ?? null;
         const held = decision.pause.heldByRule === true;
-        const clipped = stored.label.length >= PAUSE_LABEL_LIMIT || stored.label.endsWith("…");
+        const clipped = isClippedLabel(stored.label);
         const changed = clipped
           ? key === pause.suggestedKey && scope === pause.suggestedScope && held && pause.heldByRule !== true
           : key !== pause.suggestedKey || scope !== pause.suggestedScope || held !== (pause.heldByRule === true);

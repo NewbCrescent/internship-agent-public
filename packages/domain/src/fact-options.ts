@@ -275,6 +275,8 @@ const CITIZEN_DENIES = [
   /\b(?:clearances?|export\w*|itar|u\.?s\.? persons?)\b/,
   /\b(?:canada|united kingdom|uk|britain|european union|eu|mexico|india|australia|germany|ireland|china|japan)\b/
 ];
+// (Track 149) "without restriction(s)" / "with no restriction(s)" says the authorization is unrestricted, as "unrestricted" already does.
+const UNRESTRICTED_PHRASE = /\b(?:without|with no)\s+(?:any\s+)?restrictions?\b/g;
 const SPONSORSHIP = /\bsponsor\w*|\bvisas?\b/;
 const NO_SPONSORSHIP = /\b(?:will not|won't|do not|don't|does not|doesn't|never|without)\b.{0,30}\b(?:sponsor\w*|visas?)\b/;
 const PERMANENT_RESIDENCE = /\b(?:permanent resident\w*|lawful permanent|green card)\b/;
@@ -287,7 +289,8 @@ const CITIZEN_FUTURE_NEED = /\b(?:will|may|might|could|would|expect to|going to|
 
 function citizenSettles(key: string): boolean {
   if (!CITIZEN_AFFIRMS.some((pattern) => pattern.test(key))) return false;
-  if (CITIZEN_DENIES.some((pattern) => pattern.test(key))) return false;
+  const denied = key.replace(UNRESTRICTED_PHRASE, "unrestricted");
+  if (CITIZEN_DENIES.some((pattern) => pattern.test(denied))) return false;
   if (CITIZEN_CHANGING_CLAIM.test(key) || CITIZEN_FUTURE_NEED.test(key)) return false;
   if (SPONSORSHIP.test(key) && !NO_SPONSORSHIP.test(key)) return false;
   if (PERMANENT_RESIDENCE.test(key) && !CITIZEN_WORD.test(key)) return false;
@@ -300,7 +303,8 @@ function citizenSettles(key: string): boolean {
  * 2026-11-27: "I am a citizen"): an option that affirms authorization and names nothing citizenship does not settle
  * (restrictions or a time limit, one employer, a visa or permit class, needed sponsorship, permanent residence or
  * nationality alone, a clearance or export-control status, another country, an unknown status, a qualified or changing
- * claim (but, until, unless …) or a need stated for later). Never an option
+ * claim (but, until, unless …) or a need stated for later). "Without restriction" or "with no restriction" counts as
+ * affirming unrestricted authorization, as "unrestricted" does (Track 149). Never an option
  * citizenship does not settle; null when none or several qualify. Placeholders ("Select One") never qualify.
  */
 export function citizenAuthorizationOption(options: readonly string[]): string | null {

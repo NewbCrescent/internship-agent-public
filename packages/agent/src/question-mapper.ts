@@ -566,7 +566,9 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       !/\b(?:prefer\w*|unable|not\s+able|cannot|can't|remote\s+only|fully\s+remote)\b/i.test(normalized) &&
       // Whether the candidate can work "from this location" depends on where they live or would
       // relocate, which the on-site answer does not say; it pauses.
-      !/\bthis\s+location\b/i.test(normalized)) {
+      !/\bthis\s+location\b/i.test(normalized) &&
+      // (Track 149) "Which onsite location would you like to apply to?" asks which place (a preference), as Track 95's which-places relocation questions do; unmapped so the candidate's answer is kept in question memory.
+      !WHICH_PLACES.test(normalized)) {
       return {
         status: "MAPPED",
         key: "work_arrangement",

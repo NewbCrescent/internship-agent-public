@@ -10,7 +10,7 @@ import {
   listScoreboardMatches, listScoreboardRunsSince, listSubmittedRunConfirmations, type HoldObservation, type ScoreboardEvent
 } from "@internship-agent/db";
 import {
-  ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, normalizeAnswerText, normalizeCompanyName,
+  ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, isClippedLabel, normalizeAnswerText, normalizeCompanyName,
   normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
 } from "@internship-agent/domain";
 
@@ -53,7 +53,7 @@ export const BLOCKER_CATEGORY_WORDS: Record<BlockerCategory, string> = {
 };
 const CATEGORY_ORDER: BlockerCategory[] = ["needs-fix", "needs-candidate", "site-safeguard", "awaiting-receipt"];
 
-export type BlockerKind = "question" | "missing-fact" | "saved-fact-unused" | "saved-answer-unused" | "document" |
+export type BlockerKind = "question" | "missing-fact" | "saved-fact-unused" | "clipped-question" | "saved-answer-unused" | "document" |
   "field-correction" | "challenge" | "fault" | "stop" | "submit-hold" | "unconfirmed-submit";
 
 export type BlockerClaimView = { track: string; claimedAt: string; renewedAt: string; ageHours: number; stale: boolean };
@@ -317,7 +317,13 @@ function pauseCause(pause: PauseRecord, kind: "fault" | "challenge" | "correctio
     const saved = context.factScopes.has(`${suggested}\u0000${pause.suggestedScope ?? "global"}`);
     if (!saved) return { kind: "missing-fact", category: "needs-candidate", label: `missing fact: ${suggested}`, causeText: suggested };
     // (Track 124) A saved fact the deterministic rules leave to the candidate: the question itself is the blocker.
-    if (!pause.heldByRule) return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
+    if (!pause.heldByRule) {
+      // (Track 149) A question read cut off at the 300-character label limit: the words that decide whether the saved fact
+      // answers it were never read (bugs/open/long-accuracy-certifications-on-workday-text-boxes-are-read-clipped.md), so the
+      // fix is in form recognition, not the mapping.
+      if (isClippedLabel(pause.label)) return { kind: "clipped-question", category: "needs-fix", label: `question read cut off: ${suggested}`, causeText: suggested };
+      return { kind: "saved-fact-unused", category: "needs-fix", label: `saved fact not used: ${suggested}`, causeText: suggested };
+    }
   }
   // (Track 134) A held self-identification question whose answer is not saved names the one key that would settle it, never a value.
   if (held) {

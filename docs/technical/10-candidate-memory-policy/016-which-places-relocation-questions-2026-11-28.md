@@ -1,5 +1,6 @@
 **Which-places relocation questions (Track 95, 2026-11-28).**
 A relocation question that asks which places rather than whether ("What locations are you open to relocating to?", UMB <run id> on Workday; "Which cities would you be willing to relocate to?"; "Where would you be willing to relocate?") is unmapped (`WHICH_PLACES`, `packages/agent/src/question-mapper.ts`), also inside the planner's `How should "…" be answered?` pause wrapper, so a saved relocation Yes or No never answers it and the candidate's own answer is kept in question memory and reused.
+(Track 149) An on-site question that asks which location ("Which onsite location would you like to apply to?") is unmapped the same way, so a saved on-site Yes never answers it (see 128).
 "Are you open to relocation?" and "Are you willing to relocate to any of our locations?" still take the saved relocation answer.
 The AI review of a pause batch never types a saved Yes or No into a text box whose label asks what, which, where, when, who, or how, or asks to list, name, describe, explain, specify, share, or provide (see 117).
 Regressions: `pnpm test:agent` (`testing-harness/agent/question-mapper.test.ts`) and `pnpm test:agent:pause-review:local` (`testing-harness/agent/pause-review.integration.test.ts`).

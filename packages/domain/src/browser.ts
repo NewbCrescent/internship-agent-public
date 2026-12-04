@@ -32,6 +32,10 @@ export const PAUSE_OPTIONS_MAX = 500;
 export function pauseOptions(options: readonly string[] | undefined): { options: string[] } | Record<string, never> {
   return options?.length ? { options: options.slice(0, PAUSE_OPTIONS_MAX) } : {};
 }
+/** (Track 124, Track 149) A label recognition clipped: at the 300-character label limit, or ending in "…". */
+export function isClippedLabel(label: string): boolean {
+  return label.length >= 300 || label.endsWith("…");
+}
 
 export const browserFieldSchema = z.object({
   id: z.string().min(1).max(200),
