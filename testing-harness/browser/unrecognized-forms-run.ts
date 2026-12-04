@@ -55,6 +55,14 @@
  *     it is clicked, the list is left with "a dialog covers the form", the
  *     Track 39 capture is taken, and (settings on) the reason it was left is
  *     handed over once.
+ * Track 148 (2026-12-04), modelled on APEX Analytix run 12239918's trace:
+ * (k) the Rippling-style race list whose last option a toast covers is chosen
+ *     and shown when the site takes the option while the agent's click is
+ *     still blocked (a stand-in for a trusted click that lands as its time
+ *     runs out; before Track 148 the dispatched click then waited on a gone
+ *     option and the list was left with "the field did not respond in time"),
+ *     and when the toast stays for the whole click (the dispatched click
+ *     chooses it); the toast's close button is never clicked.
  *
  * Usage: pnpm test:browser:unrecognized-forms
  */
@@ -115,7 +123,7 @@ const EXPECTED: Record<string, string> = {
   "input-27": "Job Board"
 };
 
-type FixtureState = { chosen: Record<string, string>; opened: number; dialogClicks?: number; agreed?: number; chosenAtAgree?: number };
+type FixtureState = { chosen: Record<string, string>; opened: number; dialogClicks?: number; agreed?: number; chosenAtAgree?: number; toast?: string | null; toastCloses?: number };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -551,6 +559,29 @@ async function main(): Promise<void> {
         check(JSON.stringify(run.left.map((item) => item.reason)) === JSON.stringify(expectedLeft), `(${entry.name}) left: ${JSON.stringify(run.left)}`);
       }
     }
+
+    // (k) Track 148: Rippling's toast over the race list's last option (APEX Analytix run 12239918).
+    for (const mode of ["chosen", "covers"] as const) {
+      const tab = await open(RIPPLING_URL);
+      // Before Track 148 the dispatched click waited the default timeout on a gone option; 8 s keeps a revert proof quick.
+      tab.setDefaultTimeout(8_000);
+      const page = createPlaywrightPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const race = form.fields.find((field) => field.id === "field-82");
+      check(race?.kind === "select" && race.label === "Please identify your race" && race.options?.length === 8 && race.options[7] === "Choose not to disclose",
+        `(k ${mode}) race list read as ${JSON.stringify(race && { kind: race.kind, label: race.label, options: race.options })}`);
+      await tab.evaluate((value) => { (window as unknown as { fixture: FixtureState }).fixture.toast = value; }, mode);
+      const applied = await applyDecisions(page, form, [
+        { fieldId: "field-82", action: "choose", value: "Choose not to disclose", basis: null, reason: "fixture", pause: null }
+      ]);
+      check(applied.unfilled.length === 0, `(k ${mode}) unfilled: ${JSON.stringify(applied.unfilled)}`);
+      const state = await fixtureState(tab);
+      const shown = await shownValues(tab, ["field-82"]);
+      check(shown["field-82"] === "Choose not to disclose" && state.chosen["field-82"] === "Choose not to disclose", `(k ${mode}) the race list shows ${JSON.stringify(shown["field-82"])}`);
+      check((state.toastCloses ?? 0) === 0, `(k ${mode}) the toast's close button was clicked`);
+      check(await listsOpen(tab) === 0, `(k ${mode}) a list was left open after filling`);
+      await tab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -560,7 +591,7 @@ async function main(): Promise<void> {
     console.error(`UNRECOGNIZED_FORMS_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`UNRECOGNIZED_FORMS_REPORT {"status":"passed","scenarios":10}`);
+  console.log(`UNRECOGNIZED_FORMS_REPORT {"status":"passed","scenarios":11}`);
 }
 
 main().catch((error) => {

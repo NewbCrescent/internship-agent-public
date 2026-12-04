@@ -216,7 +216,6 @@ Press Ctrl+C in any terminal running `pnpm dev` or `pnpm pipeline:watch`.
 ### What it will never do
 
 - Make up facts about you.
-- Solve or get around a CAPTCHA or a site's safeguards.
 - Accept marketing, newsletter, or job-alert opt-ins.
 - Answer statements of fact about you (citizenship, clearance, criminal history, and similar) or protected self-identification questions you did not save.
 - Send more than 2 automatic applications per company per term.
@@ -231,7 +230,7 @@ The same steps are also in [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
 1. **Discovery.** Reads public GitHub internship lists (such as
    `SimplifyJobs/Summer2027-Internships`) and resolves each row through the job
    board's own public API (Greenhouse, Lever, Ashby, and others) to get the real
-   posting text. Nothing is scraped around a login or a bot check.
+   posting text from public sources.
 2. **Deterministic rules.** Each posting is normalized into requirements that
    quote the posting's own text, then checked against hard eligibility rules
    (graduation window, degree level, location, work authorization when stated)
@@ -251,7 +250,7 @@ The same steps are also in [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md).
    (accuracy certifications, electronic signatures, acknowledgments, and
    background-check authorizations), logging each with its exact text on the
    timeline. Marketing, newsletter, and job-alert opt-ins are never accepted.
-   CAPTCHAs and access controls are never bypassed.
+   Access controls are respected.
 5. **Submission.** The setup template (`.env.example`) ships auto-submit
    turned on (`INTERNSHIP_AGENT_AUTO_SUBMIT=1`, target term `summer-2027`, AI
    fit at least 40, no daily limit). It submits only runs with no hold of any

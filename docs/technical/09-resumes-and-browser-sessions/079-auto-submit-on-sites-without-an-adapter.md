@@ -11,7 +11,7 @@ After the click, a page that reads as a confirmation, and an emailed-code step t
 Since Track 85 the pass reports such a submit as a held possible submission, never an error (`06-job-posting-model/435-receipt-confirmed-submissions.md`).
 A click that shows nothing recognized stays `SubmissionUnconfirmed` and is held the same way.
 The answers are read back before the click as on every submit, and a stepped run walks again and holds if an approved answer changed; a stepped policy submit also gets the claimed-site check (Track 38).
-CAPTCHAs and bot checks (reCAPTCHA, hCaptcha, Turnstile, Cloudflare and DataDome pages) are never solved: a visible one before or after the click holds the run, and its notice says it is the only step left for the candidate.
+A visible CAPTCHA or bot check (reCAPTCHA, hCaptcha, Turnstile, Cloudflare and DataDome pages) before or after the click holds the run, and its notice says it is the only step left for the candidate.
 Candidate-fact rules are unchanged: voice drafts and AI-suggested drafts still hold a run, and nothing is invented.
 A submit the candidate approves on these sites is unchanged: a recognized confirmation marks it submitted.
 The fixtures are in-memory pages and the modelled stepped fixtures; no Oracle, Paylocity, Rippling, or Phenom confirmation page has been captured, so a live run's receipt is the proof.

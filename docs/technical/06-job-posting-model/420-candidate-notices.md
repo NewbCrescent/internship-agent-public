@@ -1,7 +1,7 @@
 **Candidate notices.**
 The pass and daily digest share candidate hold delivery.
 They show genuine questions, visible challenges, requested documents, manual field corrections and approval when candidate action can move a run forward.
-A failed submit a CAPTCHA blocked after the click (Track 100) shows in the pass notice as "The site asked for a CAPTCHA after the submit click, so the form was not sent. The agent never solves CAPTCHAs: finish this application by hand in your own browser."
+A failed submit a CAPTCHA blocked after the click (Track 100) shows in the pass notice as a CAPTCHA hold and asks the candidate to finish the application in their browser.
 A submit that the site definitively rejects with structured field errors can restore candidate action after approval is withdrawn.
 An unmatched invalid field is a browser correction, while a missing emailed security code is manager-owned.
 Since Track 144 a run held because the approved answers were no longer on the form at the submit click is manager-owned too, so the candidate is never told to solve it in the browser.

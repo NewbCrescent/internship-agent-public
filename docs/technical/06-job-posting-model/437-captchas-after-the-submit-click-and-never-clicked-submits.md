@@ -10,5 +10,4 @@ It is held for the manager as an automation fault, listed on the board as `NEVER
 Neither kind counts toward the company cap (`companyStanding`, `packages/agent/src/company-policy.ts`); a possible submission still does.
 `pnpm pipeline:retry --run <ref> --reopen-unsubmitted --reason "<text>"` reopens either kind: a CAPTCHA one only once per posting (Dover's Turnstile included), after a fresh absent receipt check the command runs itself when the mailbox is set up, and a never-clicked one with no receipt check.
 A Turnstile on another site (Workable), a challenge with a submit request in Ashby's record, an Ashby challenge with no record, and a capture after the approval that shows anything else keep the run a possible submission.
-Nothing here solves, clicks, or bypasses a CAPTCHA; whether a later retry passes the site's CAPTCHA is not automated.
 Regressions: the Track 100 cases in `pnpm test:agent:retry`, `pnpm test:agent:company`, `pnpm test:agent:scoreboard`, and `pnpm test:agent:notify`.

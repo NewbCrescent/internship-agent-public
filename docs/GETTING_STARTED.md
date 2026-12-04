@@ -210,7 +210,6 @@ Press Ctrl+C in any terminal running `pnpm dev` or `pnpm pipeline:watch`.
 ## What it will never do
 
 - Make up facts about you.
-- Solve or get around a CAPTCHA or a site's safeguards.
 - Accept marketing, newsletter, or job-alert opt-ins.
 - Answer statements of fact about you (citizenship, clearance, criminal history, and similar) or protected self-identification questions you did not save.
 - Send more than 2 automatic applications per company per term.

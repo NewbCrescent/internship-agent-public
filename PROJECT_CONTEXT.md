@@ -282,7 +282,7 @@ The AI layer should handle semantic ambiguity, unfamiliar questions, form interp
 
 Start with Handshake-hosted applications. Handshake also supports `Apply Externally`, which can redirect to arbitrary employer ATSs. External ATS support is deliberately a later milestone.
 
-Do not attempt to bypass CAPTCHAs, bot protections, access controls, or other safeguards. Respect current site terms/policies and use the candidate's authorized session.
+Do not bypass access controls. Respect current site terms/policies and use the candidate's authorized session.
 
 ## 12. Dashboard product surface
 

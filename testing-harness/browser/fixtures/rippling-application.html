@@ -5,6 +5,8 @@
   .menuList { position: absolute; background: #fff; border: 1px solid #888; z-index: 10; list-style: none; margin: 0; padding: 0; }
   .menuList [role="option"] { padding: 4px 8px; cursor: pointer; }
   .marginY--36 { margin: 24px 0; }
+  .toast { position: absolute; z-index: 20; display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: #bfe8d6; }
+  .toast p { margin: 0; }
 </style>
 </head>
 <body>
@@ -20,6 +22,11 @@
     in a `p`; typing filters it. ASSUMED, not observed (nothing was chosen during the capture): the chosen
     option's text becomes the input's value, as the phone code list showed its default ("+1 US").
     Every name, host, id, token, and question is fictional.
+    Track 148 (modelled on APEX Analytix run 12239918's trace, read read-only 2026-12-04): a race list
+    (`field-82`) with the eight options the live list offered; with `window.fixture.toast` set to "covers"
+    a toast drawn over its last option takes every trusted click while the list is open, and with "chosen"
+    the fixture also takes that option and closes the list after 2 s, a stand-in for a trusted click that
+    lands as its time runs out (which cannot be timed in a test).
   -->
   <main>
     <h1>Application: Robotics Intern</h1>
@@ -38,6 +45,17 @@
               data-options="She/her/hers|He/him/his|They/them/theirs|She/her/hers, they/them/theirs|He/him/his, they/them/theirs|Just use my name|Enter my pronouns">
           </div></div></div>
           <span id="field-20-helptext">Add pronouns to your application so interviewers know how to refer to you.</span>
+        </div>
+      </div>
+      <div data-testid="field">
+        <div><span id="field-82-label">Please identify your race</span></div>
+        <div>
+          <div data-testid="select-controller"><div data-testid="select-search-input">
+            <input data-input="select-search-input" id="field-82" aria-required="false" autocomplete="auto-complete-off"
+              placeholder="Select..." aria-labelledby="field-82-label" role="combobox" aria-autocomplete="list" aria-haspopup="listbox"
+              aria-expanded="false" value="" name="Hx5pRm2wQd"
+              data-options="American Indian or Alaskan Native|Asian|Black or African American|Middle Eastern or North African|White|Native Hawaiian or other Pacific Islander|Two or more races|Choose not to disclose">
+          </div></div>
         </div>
       </div>
       <div class="marginY--36">
@@ -68,9 +86,43 @@
     </form>
   </main>
   <script>
-    window.fixture = { chosen: {}, opened: 0 };
+    window.fixture = { chosen: {}, opened: 0, toast: null, toastCloses: 0 };
     let open = null;
+    let toast = null;
+    let toastTimer = null;
+    function hideToast() {
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = null;
+      if (toast) toast.remove();
+      toast = null;
+    }
+    // (Track 148) Rippling's "Résumé parsing was successful." toast over the race list's last option (APEX run 12239918).
+    function showToast(input) {
+      const options = open.list.querySelectorAll('[role="option"]');
+      const last = options[options.length - 1];
+      if (!last) return;
+      const box = last.getBoundingClientRect();
+      toast = document.createElement("div");
+      toast.className = "toast";
+      toast.style.left = `${box.left + window.scrollX - 8}px`;
+      toast.style.top = `${box.top + window.scrollY - 8}px`;
+      toast.style.width = `${box.width + 16}px`;
+      toast.style.minHeight = `${box.height + 16}px`;
+      toast.innerHTML = '<p>Résumé parsing was successful.</p><button type="button" aria-label="Close">×</button>';
+      toast.querySelector("button").addEventListener("click", () => { window.fixture.toastCloses += 1; });
+      document.body.appendChild(toast);
+      // "chosen": the site takes the option and closes the list while the agent's click is still blocked, a stand-in for a click that lands as its time runs out.
+      if (window.fixture.toast === "chosen") {
+        toastTimer = setTimeout(() => {
+          const text = last.textContent.trim();
+          input.value = text;
+          window.fixture.chosen[input.id] = text;
+          close();
+        }, 2000);
+      }
+    }
     function close() {
+      hideToast();
       if (!open) return;
       open.input.setAttribute("aria-expanded", "false");
       open.input.removeAttribute("aria-controls");
@@ -117,6 +169,7 @@
       input.setAttribute("aria-controls", list.id);
       window.fixture.opened += 1;
       render(input, "");
+      if (window.fixture.toast && input.id === "field-82") showToast(input);
     }
     for (const input of document.querySelectorAll('input[role="combobox"]')) {
       input.addEventListener("click", () => openFor(input));

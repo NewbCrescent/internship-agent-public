@@ -2304,14 +2304,24 @@ function listboxIdsIn(element: Element): string[] {
  * CAPTCHA or other site check, or a modal dialog still shown, makes the field
  * unfillable, so a safeguard is never clicked through; otherwise the click is
  * dispatched to the element itself. Other errors are thrown as they are.
+ * (Track 148) `landed`, given for an option click, says whether the control
+ * now shows the option it did not show before the click: on APEX Analytix run
+ * 12239918 Rippling's "Résumé parsing was successful." toast covered the race
+ * list's last option for about 4.5 s, the trusted click went through as its
+ * 5 s ran out, and the list closed, so the dispatched click waited 30 s on an
+ * option already gone. A landed click is never followed by another click, an
+ * option's dispatched click waits at most 5 s, and a dispatch that times out
+ * counts when the control shows the option.
  */
-async function clickBareList(page: Page, target: Locator, timeoutMs: number): Promise<void> {
+async function clickBareList(page: Page, target: Locator, timeoutMs: number, landed?: () => Promise<boolean>): Promise<void> {
   try {
     await target.click({ timeout: timeoutMs });
     return;
   } catch (error) {
     if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
   }
+  // (Track 148) A trusted click that timed out can still have landed in its last moment.
+  if (landed && await landed()) return;
   if (await dismissAnnouncementDialog(page)) {
     try {
       await target.click({ timeout: 3_000 });
@@ -2319,11 +2329,18 @@ async function clickBareList(page: Page, target: Locator, timeoutMs: number): Pr
     } catch (error) {
       if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
     }
+    if (landed && await landed()) return;
   }
   await ensureNameShim(page);
   if (await page.evaluate(findVisibleChallengeIn)) throw new FieldUnfillable("a site check covers the form");
   if (await page.evaluate(visibleModalDialogIn)) throw new FieldUnfillable(COVERING_DIALOG_REASON);
-  await target.dispatchEvent("click");
+  try {
+    // (Track 148) An option's dispatched click waits at most 5 s: an option already gone never appears again.
+    await target.dispatchEvent("click", undefined, landed ? { timeout: 5_000 } : undefined);
+  } catch (error) {
+    if (landed && error instanceof Error && error.name === "TimeoutError" && await landed()) return;
+    throw error;
+  }
 }
 
 /** (Track 103) At most this many options of a bare ARIA list are kept: Oracle's lists fetch at most 500 rows. */
@@ -2417,6 +2434,8 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
  * as having kept the option when bareListShowsOption says so; one already
  * showing it (not a bare dialing code) is not chosen again, and one that did
  * not keep it is closed before it is reported unfillable (Track 103).
+ * (Track 148) An option click that timed out counts when the control has
+ * changed to show the option (clickBareList's `landed`).
  */
 async function chooseComboboxOption(page: Page, control: Locator, field: BrowserField, option: string): Promise<void> {
   const shown = () => control.evaluate((element) => {
@@ -2502,8 +2521,19 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
     }
   }
   target ??= page.locator('[class*="select__option"]').filter({ hasText: new RegExp(`^\\s*${option.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`) }).first();
-  if (bare) await clickBareList(page, target, 5_000);
-  else await target.click({ timeout: 5_000 });
+  if (bare) {
+    // (Track 148) What the control showed before the option click: a click that timed out counts as landed only when the control has changed to show the option.
+    const before = (await shown().catch(() => null))?.value ?? "";
+    const landed = async (): Promise<boolean> => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const value = (await shown().catch(() => null))?.value ?? "";
+        if (value && value !== before && bareListShowsOption(value, option)) return true;
+        if (attempt < 4) await page.waitForTimeout(200).catch(() => undefined);
+      }
+      return false;
+    };
+    await clickBareList(page, target, 5_000, landed);
+  } else await target.click({ timeout: 5_000 });
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const { single, multi, value } = await shown();
     if (single === option || (/^\+\d{1,4}$/.test(single) && option.endsWith(` ${single}`))) return;
