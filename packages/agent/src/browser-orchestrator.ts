@@ -771,12 +771,15 @@ async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
   return closedPostingNotice(await page.bodyText().catch(() => ""), page.url());
 }
 
+/** (Track 153) The stop for a no-form page that offers only named sign-in choices; application-holds.ts reads it (isSignInChoicesStop). */
+export function signInChoicesReason(url: string, choices: ReadonlyArray<string>): string {
+  return `No application form was reached at ${url}: the page shows only sign-in choices (${choices.map((choice) => `"${choice}"`).join(", ")}), and the agent does not sign in or create accounts for you. Sign in at ${hostOf(url)} in the agent's browser, then start the run yourself.`;
+}
+
 /** A no-form page that offers only named sign-in choices (Microsoft Careers' apply page): named as a sign-in step instead of an Apply button the agent may have missed. */
 async function signInChoicesReasonOn(page: BrowserPage): Promise<string | null> {
   const choices = signInChoicesNotice(await page.bodyText().catch(() => ""));
-  if (!choices) return null;
-  const host = hostOf(page.url());
-  return `No application form was reached at ${page.url()}: the page shows only sign-in choices (${choices.map((choice) => `"${choice}"`).join(", ")}), and the agent does not sign in or create accounts for you. Sign in at ${host} in the agent's browser, then start the run yourself.`;
+  return choices ? signInChoicesReason(page.url(), choices) : null;
 }
 
 /** An Apply entry reached the employer's Workday posting: the generic run hands over to the Workday run. Module-private. */

@@ -21,10 +21,10 @@ import {
 import { normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, type BrowserRun, type FillDecision, type PauseRecord } from "@internship-agent/domain";
 
 import type { BrowserPage } from "@internship-agent/browser";
-import { savePostSubmitEvidence } from "@internship-agent/agent";
+import { savePostSubmitEvidence, signInChoicesReason } from "@internship-agent/agent";
 
 import { runScoreboardCommand } from "../../packages/agent/scripts/pipeline-scoreboard";
-import { CHALLENGE_NOT_SENT_LABEL, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL } from "../../packages/agent/src/application-holds";
+import { CHALLENGE_NOT_SENT_LABEL, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL, observeApplicationHolds } from "../../packages/agent/src/application-holds";
 import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
 import { ANSWERED_CONTINUE_FAILURE } from "../../packages/agent/src/continued-auto-submit";
 import { yearHoldMessage } from "../../packages/agent/src/company-policy";
@@ -590,6 +590,36 @@ describe("blocker board", () => {
     expect(stopReasonCategory(normalizeStopReason(MARKETING, "Fixture Instruments").label)).toBe("needs-candidate");
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`[needs the candidate] ${LABEL}`);
+  });
+
+  it("files a page that offers only sign-in choices as the candidate's sign-in, held for the candidate as an account stop (Track 153)", async () => {
+    const SIGN_IN = "Automatic browser run needs you: " + signInChoicesReason("https://careers.fixturesoft.example/careers/apply?pid=0000000000001",
+      ["Sign in using Microsoft", "Sign in using LinkedIn", "Sign in using Google", "Sign in using Facebook"]);
+    const NO_FORM = "Automatic browser run needs you: No application form was reached at https://careers.fixturelabs.example/apply: the page shows no question the agent can fill or ask you about. It may sit behind an Apply button or a step the agent cannot take; start the run yourself from the form's address.";
+    let signInJob = ""; let noFormJob = "";
+    seed((database) => {
+      candidate(database);
+      signInJob = stoppedReadyJob(database, "Fixture Soft", SIGN_IN);
+      noFormJob = stoppedReadyJob(database, "Fixture Labs", NO_FORM);
+    });
+    const result = await board();
+    const byCompany = (company: string) => result.blockers.filter((blocker) => blocker.companies.includes(company));
+    expect(byCompany("Fixture Soft").map(({ kind, category, owner, holdReasons, label }) => ({ kind, category, owner, holdReasons, label }))).toEqual([
+      { kind: "stop", category: "needs-candidate", owner: ["candidate"], holdReasons: ["account-stop"], label: normalizeStopReason(SIGN_IN, "Fixture Soft").label }
+    ]);
+    expect(byCompany("Fixture Labs").map(({ kind, category, owner, holdReasons }) => ({ kind, category, owner, holdReasons }))).toEqual([
+      { kind: "stop", category: "needs-fix", owner: ["manager"], holdReasons: ["automation-fault"] }
+    ]);
+    expect(stopReasonCategory(normalizeStopReason(SIGN_IN, "Fixture Soft").label)).toBe("needs-candidate");
+    const database = new DatabaseSync(resolveProfileDatabasePath("real"), { readOnly: true });
+    try {
+      const { observations } = observeApplicationHolds(database, dataDir());
+      expect(observations.find((item) => item.jobId === signInJob)).toMatchObject({ runId: null, owner: "candidate", reason: "account-stop" });
+      expect(observations.find((item) => item.jobId === noFormJob)).toMatchObject({ runId: null, owner: "manager", reason: "automation-fault" });
+    } finally {
+      database.close();
+    }
+    expect((await command(["--no-save"])).text).toContain("[needs the candidate] No application form was reached at <site> the page shows only sign-in choices");
   });
 });
 

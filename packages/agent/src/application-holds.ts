@@ -82,6 +82,16 @@ export function candidateHold(reason: HoldReason): boolean {
 const POST_SUBMIT = new Set(["field-errors", "refused", "challenged", "verification-code", "unknown"]);
 const ACCOUNT_STOP = /^Automatic browser run waiting: (?:Workday|iCIMS) \S+:/i;
 const AUTOMATION_STOP = /^Automatic browser run (?:failed|needs you|stopped):/i;
+/**
+ * (Track 153) The stop startBrowserRun logs for a no-form page that offers only named sign-in choices (signInChoicesReason in
+ * browser-orchestrator.ts; not imported, to avoid a cycle), such as Microsoft Careers' apply page. The agent never signs in to a
+ * third-party account or creates the site's account, so only the candidate's own sign-in clears it: a candidate-owned account stop.
+ */
+const SIGN_IN_CHOICES_STOP = /^Automatic browser run needs you: No application form was reached at \S+: the page shows only sign-in choices \(/;
+
+export function isSignInChoicesStop(detail: string | null | undefined): boolean {
+  return SIGN_IN_CHOICES_STOP.test(detail ?? "");
+}
 const TARGET_SKIP = /^Not pursued for your target: /;
 const TERMINAL = new Set(["NOT_QUALIFIED", "SUBMITTED", "INTERVIEW", "OFFER", "REJECTED", "WITHDRAWN"]);
 const INTERNAL_FAILURE = /^Application hold: (analysis|preparation) failed\.$/;
@@ -239,12 +249,14 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
       } else resolved.add(applicationHoldKey(jobId, latest.id));
     } else if (!latest && posting.status === "READY_FOR_REVIEW") {
       // Track 131: the one-graduation-profile-per-company stop is a company limit like the cap, not a fault, so it holds nothing.
+      // Track 153: a page that offers only sign-in choices waits for the candidate's own sign-in, never an automation fault.
+      const signIn = isSignInChoicesStop(source?.detail);
       const reason = isYearHoldStop(source?.detail) ? null
-        : ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
+        : signIn || ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
       const verification = getCurrentPackage(database, jobId)?.verification;
       if (reason && verification && !verification.blocked) {
         const evidenceRef = evidenceReference(evidence.find((item) => item.runId === null)) ?? prior.find((hold) => !hold.runId)?.evidenceRef ?? null;
-        observations.push({ jobId, runId: null, owner: "manager", reason, identity: holdIdentity([reason, evidenceRef]),
+        observations.push({ jobId, runId: null, owner: signIn ? "candidate" : "manager", reason, identity: holdIdentity([reason, evidenceRef]),
           evidenceRef, sourceEventId: source?.id ?? null });
       } else if (source || verification?.blocked) resolved.add(applicationHoldKey(jobId, null));
     } else if (latest) resolved.add(applicationHoldKey(jobId, latest.id));

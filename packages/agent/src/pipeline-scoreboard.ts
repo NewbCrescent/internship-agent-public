@@ -176,10 +176,12 @@ const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|de
 
 // Track 133: an iCIMS consent box that bundles a marketing opt-in (never accepted) is the candidate's choice to apply by hand, not a fix.
 const CANDIDATE_STOP = /\bmarketing opt-in the agent never accepts\b/i;
+// Track 153: a page that offers only sign-in choices (Microsoft Careers' apply page) waits for the candidate's own sign-in; the agent never signs in to third-party accounts.
+const SIGN_IN_STOP = /\bthe page shows only sign-in choices\b/i;
 
 export function stopReasonCategory(label: string): BlockerCategory {
   if (SAFEGUARD.test(label) || RATE_LIMITED.test(label)) return "site-safeguard";
-  return CANDIDATE_STOP.test(label) ? "needs-candidate" : "needs-fix";
+  return CANDIDATE_STOP.test(label) || SIGN_IN_STOP.test(label) ? "needs-candidate" : "needs-fix";
 }
 
 /** Track 129: a site that rate-limited the agent's browser (HTTP 429, too many requests) is a site safeguard, never worked around. */
