@@ -2407,8 +2407,13 @@ describe("daily auto-submit cap", () => {
       { tag: "input", type: "email", id: "email", label: "Email", required: true },
       { tag: "button", label: "Submit application" }
     ];
-    /** The submit load: the start-date field's generated id changed between loads, as Rippling's and Oracle's did. */
-    const RELOADED_FORM: RawControl[] = FILL_FORM.map((control) => (control.id === "q1" ? { ...control, id: "q1-reloaded" } : control));
+    const AI_CONSENT: RawControl = { tag: "input", type: "checkbox", id: "ai-consent", label: "I have read the AI Employment Candidate Notice and Consent Form", required: true };
+    /** The submit load: the form gained a consent question, as APEX's did on 2026-12-03, and the start-date field's generated id changed. */
+    const RELOADED_FORM: RawControl[] = [
+      ...FILL_FORM.filter((control) => control.tag !== "button").map((control) => (control.id === "q1" ? { ...control, id: "q1-reloaded" } : control)),
+      AI_CONSENT,
+      ...FILL_FORM.filter((control) => control.tag === "button")
+    ];
 
     /** The real auto-submit path to the hold, plus an answered single-use pause as on the real runs (so a plain retry refuses). */
     async function formChangedHeld(database: DatabaseSync, dataDir: string): Promise<{ jobId: string; run: BrowserRun }> {
@@ -2540,6 +2545,82 @@ describe("daily auto-submit cap", () => {
       expect(lines.at(-1)).toBe("Reopened 0; skipped 1.");
       expect(snapshot(database)).toEqual(before);
       expect(statusOf(database, jobId)).toBe("APPLYING");
+      database.close();
+    });
+
+    /** Rippling run <run id>'s shapes: its fill load, and its submit load ten seconds later with every id shifted by −11. */
+    const START_DATE = FILL_FORM[0]!;
+    const EMAIL = FILL_FORM[1]!;
+    const SUBMIT = FILL_FORM[2]!;
+    const CURRENT_COMPANY: RawControl = { tag: "input", type: "text", id: "field-38", label: "Current company", required: false };
+    const RIPPLING_FILL: RawControl[] = [{ ...START_DATE, id: "field-19" }, { ...EMAIL, id: "field-27" }, CURRENT_COMPANY, SUBMIT];
+    const RIPPLING_SHIFTED: RawControl[] = [{ ...START_DATE, id: "field-8" }, { ...EMAIL, id: "field-16" }, { ...CURRENT_COMPANY, id: "field-27" }, SUBMIT];
+
+    /** fakePage with what each control received, by field id. */
+    function recordingPage(controls: RawControl[], flag: { clicked: boolean }, filled: Map<string, string>): BrowserPage {
+      return {
+        ...fakePage({ submitted: flag, controls }),
+        fillField: async (field, value) => { filled.set(field.id, value); },
+        chooseOption: async (field, option) => { filled.set(field.id, option); },
+        setChecked: async (field, checked) => { filled.set(field.id, String(checked)); }
+      };
+    }
+
+    it("submits a fresh run in the same pass when the submit load renumbered every control, as Rippling's did on 2026-12-03 (Track 146)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-form-changed-");
+      const jobId = qualifiedForAutoSubmit(database);
+      let loads = 0;
+      const flag = { clicked: false };
+      const submitFills = new Map<string, string>();
+      const openPage: PageFactory = async () => {
+        loads += 1;
+        return loads === 1 ? recordingPage(RIPPLING_FILL, flag, new Map()) : recordingPage(RIPPLING_SHIFTED, flag, submitFills);
+      };
+      const report = await autoPass(database, dataDir, openPage);
+      expect(loads).toBe(2);
+      expect(report.held).toEqual([]);
+      expect(report.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("application was received") }]);
+      expect(flag.clicked).toBe(true);
+      const run = listBrowserRuns(database, jobId)[0]!;
+      expect(run.status).toBe("submitted");
+      expect(run.pauses.some((pause) => pause.fieldId === FORM_CHANGED_FIELD)).toBe(false);
+      const email = run.decisions.find((decision) => decision.field?.label === "email")!;
+      expect(email).toMatchObject({ fieldId: "field-16", action: "fill" });
+      expect(submitFills.get("field-16")).toBe(email.value);
+      expect(submitFills.has("field-27")).toBe(false);
+      expect(submitFills.has("field-19")).toBe(false);
+      expect(run.submittedAnswers?.["field-16"]).toBe(email.value);
+      expect(run.submittedAnswers?.["field-27"]).toBeUndefined();
+      expect(Object.keys(run.submittedAnswers ?? {}).every((fieldId) => ["field-8", "field-16", "field-27"].includes(fieldId))).toBe(true);
+      database.close();
+    });
+
+    it("holds a fresh run whose renumbered submit load also lost a question, counting the reused id that now names another question (Track 146)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-form-changed-");
+      const jobId = qualifiedForAutoSubmit(database);
+      let loads = 0;
+      const flag = { clicked: false };
+      const submitFills = new Map<string, string>();
+      const openPage: PageFactory = async () => {
+        loads += 1;
+        return loads === 1
+          ? recordingPage(RIPPLING_FILL, flag, new Map())
+          : recordingPage(RIPPLING_SHIFTED.filter((control) => control.id !== "field-8"), flag, submitFills);
+      };
+      const report = await autoPass(database, dataDir, openPage);
+      expect(loads).toBe(2);
+      expect(report.submitted).toEqual([]);
+      expect(flag.clicked).toBe(false);
+      expect(submitFills.size).toBe(0);
+      const run = listBrowserRuns(database, jobId)[0]!;
+      expect(run).toMatchObject({ status: "paused-needs-input", submissionApprovedAt: null });
+      expect(run.pauses.filter((pause) => pause.status === "open"))
+        .toEqual([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true })]);
+      expect(details(database, jobId).some((detail) => detail.startsWith(
+        "Automatic submission failed: 2 answer(s) the approval covered are no longer on the application form"
+      ))).toBe(true);
       database.close();
     });
   });

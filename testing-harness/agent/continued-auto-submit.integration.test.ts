@@ -29,7 +29,7 @@ import {
   updateBrowserRun
 } from "@internship-agent/db";
 import { AUTO_SUBMIT_EVENT, companyCapReason, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
-import type { BrowserPage, RawControl } from "@internship-agent/browser";
+import { FORM_CHANGED_FIELD, type BrowserPage, type RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
   advancePipeline,
@@ -549,6 +549,80 @@ describe("answered held runs (Track 78)", () => {
     expect(flag.clicked).toBe(true);
     expect(getBrowserRun(database, run.id)?.status).toBe("submitted");
     expect(autoSubmitEvents(database, jobId)).toHaveLength(1);
+    database.close();
+  });
+
+  /**
+   * (Track 146) Pages whose generated ids change on every load, as Rippling's `field-<n>` and Oracle's `<name>-<n>` do:
+   * load n shows UNANSWERED's questions as `field-<n>1` and `field-<n>2`. From load `changeAfter + 1` on, the form keeps
+   * the previous load's start-date id, renumbers the color question, and gains a consent question.
+   */
+  function renumberedPages(flag: { clicked: boolean }) {
+    const [q1, q2, submit] = UNANSWERED as [RawControl, RawControl, RawControl];
+    const consent: RawControl = { tag: "input", type: "checkbox", id: "ai-consent", label: "I have read the AI Employment Candidate Notice and Consent Form", required: true };
+    const state = { loads: 0, changeAfter: Number.POSITIVE_INFINITY, lastQ1: "" };
+    const factory: PageFactory = async () => {
+      state.loads += 1;
+      if (state.loads > state.changeAfter) {
+        return fakePage({ submitted: flag, controls: [{ ...q1, id: state.lastQ1 }, { ...q2, id: `field-${state.loads}2` }, consent, submit] });
+      }
+      state.lastQ1 = `field-${state.loads}1`;
+      return fakePage({ submitted: flag, controls: [{ ...q1, id: state.lastQ1 }, { ...q2, id: `field-${state.loads}2` }, submit] });
+    };
+    return { factory, state };
+  }
+
+  it("continues and submits a pipeline-started run whose site renumbered its controls on every load (Track 146)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const jobId = seededJob(database);
+    const pages = renumberedPages(flag);
+    const first = await pass(database, dataDir, pages.factory);
+    expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+    const run = listBrowserRuns(database, jobId)[0]!;
+    const open = run.pauses.filter((pause) => pause.status === "open");
+    expect(open.map((pause) => pause.label)).toEqual(["Favorite color?"]);
+    await answerRunPause(run.id, open[0]!.fieldId, "Blue", false, { database });
+
+    const second = await pass(database, dataDir, pages.factory);
+    expect(second.errors).toEqual([]);
+    expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(second.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("application was received") }]);
+    expect(flag.clicked).toBe(true);
+    const submitted = getBrowserRun(database, run.id)!;
+    expect(submitted.status).toBe("submitted");
+    const last = `field-${pages.state.loads}`;
+    expect(submitted.submittedAnswers?.[`${last}2`]).toBe("Blue");
+    expect(Object.keys(submitted.submittedAnswers ?? {}).every((fieldId) => fieldId.startsWith(last))).toBe(true);
+    expect(autoSubmitEvents(database, jobId)).toHaveLength(1);
+    database.close();
+  });
+
+  it("holds the continued run at the submit click when the reloaded form gained a question (Track 146)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const jobId = seededJob(database);
+    const pages = renumberedPages(flag);
+    const first = await pass(database, dataDir, pages.factory);
+    expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+    const run = listBrowserRuns(database, jobId)[0]!;
+    const open = run.pauses.filter((pause) => pause.status === "open");
+    await answerRunPause(run.id, open[0]!.fieldId, "Blue", false, { database });
+    // The continue's load is renumbered as before; every load after it also gains the consent question.
+    pages.state.changeAfter = pages.state.loads + 1;
+
+    const second = await pass(database, dataDir, pages.factory);
+    expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(second.submitted).toEqual([]);
+    expect(flag.clicked).toBe(false);
+    const held = getBrowserRun(database, run.id)!;
+    expect(held.status).toBe("paused-needs-input");
+    expect(held.submissionApprovedAt).toBeNull();
+    expect(held.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
     database.close();
   });
 

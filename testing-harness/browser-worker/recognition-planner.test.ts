@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision, type PauseRecord, type RecognizedForm } from "@internship-agent/domain";
 
 import {
   absentDecisionFields,
@@ -8,8 +8,13 @@ import {
   ashbyFieldPath,
   bareListShowsOption,
   choicesNotTaken,
+  fieldIdentities,
+  fieldIdRemap,
   formChangedPause,
   FORM_CHANGED_FIELD,
+  rekeyToForm,
+  sameFieldIdentity,
+  withFieldIdentities,
   ASHBY_ACCEPTED_CONFIRMATION,
   ASHBY_BLOCKED_MESSAGE,
   ASHBY_RECAPTCHA_REJECTED,
@@ -2500,6 +2505,134 @@ describe("Read-back before the submit click (Track 25)", () => {
     expect(held.pause.question.startsWith("2 answer(s) the approval covered are no longer on the application form")).toBe(true);
     expect(held.decision.action).toBe("pause");
     expect(held.decision.pause?.safeguard).toBe(true);
+  });
+
+  describe("field identities (Track 146)", () => {
+    const YES_NO = ["Yes", "No"];
+    const PRONOUNS = ["She/her", "He/him", "They/them"];
+    const field = (id: string, label: string, kind: BrowserField["kind"], options?: string[]): BrowserField =>
+      ({ id, label, kind, required: true, ...(options ? { options } : {}) });
+    const formOf = (...fields: BrowserField[]): RecognizedForm => ({ url: "https://example.test/apply", title: "Apply", fields });
+    /** Decisions saved on `form`, each stamped with its field's identity there. */
+    const stamped = (form: RecognizedForm, entries: Array<[string, FillDecision["action"], string | null]>) =>
+      withFieldIdentities(form, entries.map(([fieldId, action, value]) => decision(fieldId, action, value)));
+    const pauseOn = (fieldId: string): PauseRecord => ({
+      fieldId, label: "Question", question: "Question?", suggestedKey: null, suggestedScope: null,
+      safeguard: false, sensitive: false, upload: false, status: "open", answer: null, draft: null
+    });
+
+    // Rippling's ids on the fill load and on a later load of the same form (shapes from runs <run id> and <run id>).
+    const RIPPLING_FILL = formOf(
+      field("field-19", "First name", "text"),
+      field("field-23", "Last name", "text"),
+      field("field-31", "Pronouns", "radio", PRONOUNS)
+    );
+    const RIPPLING_LATER = formOf(
+      field("field-12", "First name", "text"),
+      field("field-16", "Last name", "text"),
+      field("field-20", "Pronouns", "radio", PRONOUNS)
+    );
+    const RIPPLING_DECISIONS = stamped(RIPPLING_FILL, [["field-19", "fill", "Ada"], ["field-23", "fill", "Lovelace"], ["field-31", "choose", "She/her"]]);
+
+    it("maps Rippling-style renumbered ids to the same questions", () => {
+      expect(fieldIdRemap(RIPPLING_LATER, RIPPLING_DECISIONS)).toEqual(new Map([["field-19", "field-12"], ["field-23", "field-16"], ["field-31", "field-20"]]));
+    });
+
+    it("maps Oracle Candidate Experience's `<name>-<n>` ids to the same questions", () => {
+      const fill = formOf(
+        field("lastName-22", "Last Name", "text"),
+        field("firstName-23", "First Name", "text"),
+        field("oracle-choice-300000084873368-17", "Are you legally authorized to work in the United States?", "radio", YES_NO)
+      );
+      const later = formOf(
+        field("lastName-29", "Last Name", "text"),
+        field("firstName-30", "First Name", "text"),
+        field("oracle-choice-300000084873368-24", "Are you legally authorized to work in the United States?", "radio", YES_NO)
+      );
+      const decisions = stamped(fill, [["lastName-22", "fill", "Lovelace"], ["firstName-23", "fill", "Ada"], ["oracle-choice-300000084873368-17", "choose", "Yes"]]);
+      expect(fieldIdRemap(later, decisions)).toEqual(new Map([
+        ["lastName-22", "lastName-29"], ["firstName-23", "firstName-30"], ["oracle-choice-300000084873368-17", "oracle-choice-300000084873368-24"]
+      ]));
+    });
+
+    it("re-keys nothing when the form's questions changed", () => {
+      const consent = field("field-40", "I have read the AI Employment Candidate Notice and Consent Form", "checkbox");
+      // A question added.
+      expect(fieldIdRemap(formOf(...RIPPLING_LATER.fields, consent), RIPPLING_DECISIONS)).toBeNull();
+      // A question removed.
+      expect(fieldIdRemap(formOf(...RIPPLING_LATER.fields.slice(0, 2)), RIPPLING_DECISIONS)).toBeNull();
+      // A label reworded.
+      expect(fieldIdRemap(formOf(RIPPLING_LATER.fields[0]!, field("field-16", "Family name", "text"), RIPPLING_LATER.fields[2]!), RIPPLING_DECISIONS)).toBeNull();
+      // A radio's options changed.
+      expect(fieldIdRemap(formOf(RIPPLING_LATER.fields[0]!, RIPPLING_LATER.fields[1]!, field("field-20", "Pronouns", "radio", ["She/her", "He/him"])), RIPPLING_DECISIONS)).toBeNull();
+    });
+
+    it("re-keys nothing on an ambiguity, without identities, or on a form that repeats an id", () => {
+      // Two stamped decisions with different ids claim one identity.
+      const claimed = [...RIPPLING_DECISIONS, { ...decision("field-99", "fill", "Ada"), field: RIPPLING_DECISIONS[0]!.field! }];
+      expect(fieldIdRemap(RIPPLING_LATER, claimed)).toBeNull();
+      // An unstamped decision or pause names one of the new ids: it could be either field.
+      expect(fieldIdRemap(RIPPLING_LATER, [...RIPPLING_DECISIONS, decision("field-12", "skip", null)])).toBeNull();
+      expect(fieldIdRemap(RIPPLING_LATER, RIPPLING_DECISIONS, [pauseOn("field-20")])).toBeNull();
+      // No decision carries an identity (a run saved before Track 146).
+      expect(fieldIdRemap(RIPPLING_LATER, [decision("field-19", "fill", "Ada"), decision("field-23", "fill", "Lovelace"), decision("field-31", "choose", "She/her")])).toBeNull();
+      // The form repeats an id.
+      expect(fieldIdRemap(formOf(...RIPPLING_LATER.fields, field("field-12", "First name", "text")), RIPPLING_DECISIONS)).toBeNull();
+    });
+
+    it("maps two fields with the same label by their place on the form", () => {
+      const fill = formOf(field("field-5", "Start date", "text"), field("field-6", "Start date", "text"));
+      const later = formOf(field("field-15", "Start date", "text"), field("field-16", "Start date", "text"));
+      const decisions = stamped(fill, [["field-5", "fill", "June 2027"], ["field-6", "fill", "August 2027"]]);
+      expect(decisions.map((entry) => entry.field?.occurrence)).toEqual([0, 1]);
+      expect(fieldIdRemap(later, decisions)).toEqual(new Map([["field-5", "field-15"], ["field-6", "field-16"]]));
+    });
+
+    it("maps a list whose offered options changed between loads (a list's options are not part of its identity)", () => {
+      const fill = formOf(field("region-4", "State", "select", ["Example"]));
+      const later = formOf(field("region-9", "State", "select", ["Example", "Other"]));
+      expect(fieldIdRemap(later, stamped(fill, [["region-4", "choose", "Example"]]))).toEqual(new Map([["region-4", "region-9"]]));
+    });
+
+    it("moves decisions and pauses together and leaves records that name no field alone", () => {
+      const decisions: FillDecision[] = [
+        ...stamped(RIPPLING_FILL, [["field-19", "fill", "Ada"], ["field-23", "fill", "Lovelace"], ["field-31", "pause", null]]),
+        decision(FORM_CHANGED_FIELD, "pause", null),
+        decision("handshake-attached-resume", "keep", null)
+      ];
+      const keyed = rekeyToForm(RIPPLING_LATER, decisions, [pauseOn("field-31"), pauseOn(FORM_CHANGED_FIELD)]);
+      expect(keyed.decisions.map((entry) => entry.fieldId)).toEqual(["field-12", "field-16", "field-20", FORM_CHANGED_FIELD, "handshake-attached-resume"]);
+      expect(keyed.pauses.map((entry) => entry.fieldId)).toEqual(["field-20", FORM_CHANGED_FIELD]);
+      expect(keyed.renamed).toBe(3);
+      // The identity each decision was saved with stays.
+      expect(keyed.decisions[2]!.field).toEqual(decisions[2]!.field);
+      // Unchanged ids count nothing; a changed form moves nothing.
+      expect(rekeyToForm(RIPPLING_FILL, decisions, []).renamed).toBe(0);
+      const unchanged = rekeyToForm(formOf(...RIPPLING_LATER.fields.slice(0, 2)), decisions, [pauseOn("field-31")]);
+      expect(unchanged).toEqual({ decisions, pauses: [pauseOn("field-31")], renamed: 0 });
+    });
+
+    it("stamps only decisions on the form, whatever their action, and never overwrites a stamp", () => {
+      const fill = formOf(field("a", "First answer", "text"), field("b", "Second answer", "radio", YES_NO), field("c", "Third answer", "text"));
+      const decisions = withFieldIdentities(fill, [decision("a", "pause", null), decision("b", "skip", null), decision("gone", "fill", "x")]);
+      expect(decisions[0]!.field).toEqual({ label: "first answer", kind: "text", occurrence: 0 });
+      expect(decisions[1]!.field).toMatchObject({ label: "second answer", kind: "radio", occurrence: 0 });
+      expect(decisions[1]!.field?.options).toMatch(/^[0-9a-f]{16}$/);
+      expect(decisions[2]!.field).toBeUndefined();
+      const kept = { ...decision("c", "fill", "y"), field: decisions[0]!.field! };
+      expect(withFieldIdentities(fill, [kept])[0]!.field).toEqual(decisions[0]!.field);
+      expect(sameFieldIdentity(fieldIdentities(fill).get("a")!, decisions[0]!.field!)).toBe(true);
+    });
+
+    it("counts a stamped answer whose id now names another question as absent", () => {
+      // The later load reuses old ids for other questions: field-19 is now "Last name", field-23 "Pronouns".
+      const shifted = formOf(field("field-15", "First name", "text"), field("field-19", "Last name", "text"), field("field-23", "Pronouns", "radio", PRONOUNS));
+      expect(absentDecisionFields(shifted, RIPPLING_DECISIONS)).toEqual(["field-19", "field-23", "field-31"]);
+      // Without an identity (a run saved before Track 146) a present id is not absent.
+      expect(absentDecisionFields(shifted, [decision("field-19", "fill", "Ada")])).toEqual([]);
+      // A decision that puts nothing on the page is never absent.
+      expect(absentDecisionFields(shifted, [{ ...decision("field-19", "skip", null), field: RIPPLING_DECISIONS[0]!.field! }])).toEqual([]);
+    });
   });
 
   it("passes a radio choice the page shows as made", async () => {

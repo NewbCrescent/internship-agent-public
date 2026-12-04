@@ -135,6 +135,21 @@ export const pauseSuggestionSchema = z.object({
   heldByRule: z.literal(true).optional()
 });
 
+/**
+ * (Track 146) What a decision's field was on the load the run planned or filled it on, so a later load's field is
+ * matched by its question when the site renumbers its controls (Rippling's `field-<n>`, Oracle Candidate Experience's
+ * `<name>-<n>`). `label` is the label as read, invisible characters dropped, spaces collapsed, lower-case; `options`
+ * is a digest of a radio or check-box question's offered options in order; `occurrence` counts earlier fields on the
+ * same form with the same label, kind, options, and `multiple`.
+ */
+export const fieldIdentitySchema = z.object({
+  label: z.string().max(300),
+  kind: browserFieldKindSchema,
+  options: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+  multiple: z.literal(true).optional(),
+  occurrence: z.number().int().min(0).max(119)
+});
+
 export const fillDecisionSchema = z.object({
   fieldId: z.string().min(1).max(200),
   action: fillActionSchema,
@@ -143,7 +158,9 @@ export const fillDecisionSchema = z.object({
   reason: z.string().min(1).max(DECISION_TEXT_MAX),
   pause: pauseSuggestionSchema.nullable(),
   /** (Track 111) For a multi-select `choose`: exactly the options left chosen; `value` holds them joined by "; ". */
-  values: z.array(z.string().min(1).max(200)).min(1).max(100).optional()
+  values: z.array(z.string().min(1).max(200)).min(1).max(100).optional(),
+  /** (Track 146) The field's identity on the load this decision was saved on; absent on older runs and on records that name no field (a hold, the kept attachment). */
+  field: fieldIdentitySchema.optional()
 });
 
 export const pauseStatusSchema = z.enum(["open", "answered"]);
@@ -216,6 +233,7 @@ export type RecognizedForm = z.infer<typeof recognizedFormSchema>;
 export type FillAction = z.infer<typeof fillActionSchema>;
 export type DecisionBasis = z.infer<typeof decisionBasisSchema>;
 export type PauseSuggestion = z.infer<typeof pauseSuggestionSchema>;
+export type FieldIdentity = z.infer<typeof fieldIdentitySchema>;
 export type FillDecision = z.infer<typeof fillDecisionSchema>;
 export type PauseStatus = z.infer<typeof pauseStatusSchema>;
 export type PauseRecord = z.infer<typeof pauseRecordSchema>;

@@ -47,6 +47,7 @@ import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
 import { matchSuggestion } from "./autofill-planner";
 import { createCandidateSurface, type CandidateSurface } from "./candidate-surface";
 import { findCaptchaTokenIn, findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
+import { fieldIdentities, sameFieldIdentity } from "./field-identity";
 import { isSubmitControl, ORACLE_CHOICE_ID_PREFIX, ORACLE_MULTI_ID_PREFIX, readableText, readNewConfirmation, recognizeFields, recognizeForm, waitForStableControls, type RawControl } from "./form-recognition";
 import {
   capturePostSubmitEvidence,
@@ -300,10 +301,18 @@ const VALUE_ACTIONS: ReadonlySet<FillDecision["action"]> = new Set(["fill", "cho
 /**
  * Field ids of decisions that put a value on the page but whose field the form does not show. Before the submit
  * click such a decision would be skipped silently (Track 25: Ashby renamed a single-choice question on every load).
+ * A decision that carries its field's identity (Track 146) also counts as absent when its id is on the form but now
+ * names another question, so a renumbered form never receives an answer in the wrong field.
  */
 export function absentDecisionFields(form: RecognizedForm, decisions: FillDecision[]): string[] {
-  const present = new Set(form.fields.map((field) => field.id));
-  return decisions.filter((decision) => VALUE_ACTIONS.has(decision.action) && !present.has(decision.fieldId)).map((decision) => decision.fieldId);
+  const identities = fieldIdentities(form);
+  return decisions.filter((decision) => {
+    if (!VALUE_ACTIONS.has(decision.action)) return false;
+    const shown = identities.get(decision.fieldId);
+    if (!shown) return true;
+    // (Track 146) The id is still on the form but names another question (a renumbered form): the answer is not there.
+    return decision.field !== undefined && !sameFieldIdentity(decision.field, shown);
+  }).map((decision) => decision.fieldId);
 }
 
 /** The safeguard pause that holds a run whose approved answers are no longer on the form; nothing is clicked. */

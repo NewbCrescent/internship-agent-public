@@ -52,6 +52,7 @@ import {
   closedPostingNotice,
   createApplicationPage,
   createWorkdayPage,
+  fieldIdentities,
   formChangedPause,
   hasApplicationFields,
   hasIcimsApplication,
@@ -79,9 +80,11 @@ import {
   signInChoicesNotice,
   postSubmitEvidenceOf,
   recognizeCurrentForm,
+  rekeyToForm,
   resolveDataDir,
   renderHtmlToPdf,
   resumePdfPath,
+  sameFieldIdentity,
   shouldRunHeadless,
   siteWallReason,
   smartRecruitersOneClickReason,
@@ -101,6 +104,7 @@ import {
   unfilledPause,
   veteranClassificationLeftEmpty,
   withChallengeHandoff,
+  withFieldIdentities,
   wrapUntracedMethods,
   type ApplyDecisionsOptions,
   type BrowserPage,
@@ -1231,7 +1235,7 @@ export async function startBrowserRun(
       suggestedAtsKind: flow === "auto" ? null : classification.kind === "unknown" ? null : classification.kind,
       atsConfirmed: flow === "auto",
       // Track 72: an over-long reason or question is shortened, never a failed run.
-      decisions: filled.decisions.map(boundDecisionText),
+      decisions: withFieldIdentities(form, filled.decisions).map(boundDecisionText),
       pauses: filled.pauses.map(boundPauseQuestion),
       submittedAnswers: null,
       confirmationText: null,
@@ -1975,6 +1979,16 @@ export async function continueBrowserRun(
     });
     if (oracle.kind === "stopped") throw new Error(oracle.reason);
     if (oracle.kind === "passed") form = oracle.form;
+    // (Track 146) A site that renumbers its controls between loads (Rippling, Oracle) keeps the run's answers on the same questions.
+    const current = form;
+    const keyed = rekeyToForm(current, run.decisions, run.pauses);
+    const identities = fieldIdentities(current);
+    // A field whose id now names another question is not the decision's field.
+    const fieldOf = (decision: FillDecision) => {
+      const field = current.fields.find((entry) => entry.id === decision.fieldId);
+      const shown = field ? identities.get(field.id) : undefined;
+      return field && (!decision.field || !shown || sameFieldIdentity(decision.field, shown)) ? field : undefined;
+    };
     const aliasHits: AliasHit[] = [];
     const resolutions = await resolveFields(form, database, { ...questionContextFor(channel), ...postingQuestionContext(posting) }, aliasHits);
     const packageAnswers = runPackageAnswers(database, run);
@@ -1995,13 +2009,13 @@ export async function continueBrowserRun(
     const decisions: FillDecision[] = [];
     // An answer that fits no option of its list reopens its pause instead of being typed into the list.
     const reopened = new Set<string>();
-    for (const decision of run.decisions) {
+    for (const decision of keyed.decisions) {
       if (decision.action !== "pause") {
         decisions.push(decision);
         continue;
       }
-      const pause = run.pauses.find((entry) => entry.fieldId === decision.fieldId);
-      const field = form.fields.find((entry) => entry.id === decision.fieldId);
+      const pause = keyed.pauses.find((entry) => entry.fieldId === decision.fieldId);
+      const field = fieldOf(decision);
       const resolution = field ? resolutions.get(field.id) : undefined;
       if (pause?.status === "answered" && pause.answer === null && pause.sensitive) {
         // (Track 91) A sensitive stop the re-check settled keeps no answer: today's plan fills it from the saved
@@ -2066,9 +2080,9 @@ export async function continueBrowserRun(
       }
       decisions.push(decision);
     }
-    let pauses = run.pauses.map((entry) => reopened.has(entry.fieldId) ? { ...entry, status: "open" as const, answer: null } : settled.get(entry.fieldId) ?? entry);
+    let pauses = keyed.pauses.map((entry) => reopened.has(entry.fieldId) ? { ...entry, status: "open" as const, answer: null } : settled.get(entry.fieldId) ?? entry);
     // Only the fields that were paused take a recorded wording's answer now.
-    const wasPaused = new Set(run.decisions.filter((decision) => decision.action === "pause").map((decision) => decision.fieldId));
+    const wasPaused = new Set(keyed.decisions.filter((decision) => decision.action === "pause").map((decision) => decision.fieldId));
     const aliased = settleAliasHits(decisions, aliasHits, wasPaused);
     decisions.splice(0, decisions.length, ...aliased.decisions);
     const reviewer = options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer;
@@ -2105,7 +2119,7 @@ export async function continueBrowserRun(
       throw error;
     }
     const updated = updateBrowserRun(database, runId, {
-      decisions: filled.decisions,
+      decisions: withFieldIdentities(form, filled.decisions),
       pauses: filled.pauses,
       status: stillOpen > 0 ? "paused-needs-input" : "awaiting-approval"
     });
@@ -2114,7 +2128,7 @@ export async function continueBrowserRun(
     });
     if (updated.status === "awaiting-approval") runTraceOf(page)?.endedCleanly();
     // Statements newly accepted under the standing settings, logged once with their exact text.
-    logStandingAcceptances(database, run.jobId, filled.decisions, run.decisions);
+    logStandingAcceptances(database, run.jobId, filled.decisions, keyed.decisions);
     logAliasHits(database, run.jobId, settleAliasHits(filled.decisions, aliased.used).used);
     return { run: updated, form, applied };
   } finally {
@@ -2316,6 +2330,8 @@ export async function submitBrowserRun(
     usesTranscript(run.decisions) || run.applicationProfile === "transcript"
   );
 
+  // (Track 146) The run's decisions and pauses on this load's field ids when it shows the same questions under new ids.
+  let approved: { decisions: FillDecision[]; pauses: PauseRecord[] } = { decisions: run.decisions, pauses: run.pauses };
   const page = await openPage(run.applicationUrl);
   try {
     // Checked before "submitting" so a signed-out session, a missing Quick
@@ -2347,8 +2363,9 @@ export async function submitBrowserRun(
     });
     if (oracle.kind === "stopped") throw new Error(`${oracle.reason} Nothing was submitted, and the run still waits for approval.`);
     if (oracle.kind === "passed") shown = oracle.form;
+    approved = rekeyToForm(shown, run.decisions, run.pauses);
     const present = new Set(shown.fields.map((field) => field.id));
-    const onForm = run.decisions.some((decision) => SHOWN_ACTIONS.has(decision.action)
+    const onForm = approved.decisions.some((decision) => SHOWN_ACTIONS.has(decision.action)
       && (present.has(decision.fieldId) || (decision.action === "keep" && decision.fieldId === ATTACHED_RESUME_FIELD)));
     if (!onForm) {
       throw new Error(`The application form was not found at ${page.url()} when the agent came back to submit; nothing was clicked, and the run still waits for approval.`);
@@ -2357,7 +2374,7 @@ export async function submitBrowserRun(
     await page.close();
     throw error;
   }
-  updateBrowserRun(database, runId, { status: "submitting" });
+  updateBrowserRun(database, runId, { status: "submitting", decisions: approved.decisions, pauses: approved.pauses });
   let outcome: { submitted: BrowserRun; labels: Record<string, string> } | undefined;
   // Set when a field would not fill before the click, or the site marked fields
   // invalid after it (nothing was sent): the run is back with the candidate, not failed.
@@ -2367,15 +2384,17 @@ export async function submitBrowserRun(
   let postSubmit: PostSubmitEvidence | null = null;
   try {
     form = await recognizeCurrentForm(page);
+    approved = rekeyToForm(form, approved.decisions, approved.pauses);
+    const keyedRun: BrowserRun = { ...run, decisions: approved.decisions, pauses: approved.pauses };
     // Every answer the approval covered must still be on the reloaded form; applyDecisions would skip one that is not.
-    const absent = absentDecisionFields(form, run.decisions);
+    const absent = absentDecisionFields(form, approved.decisions);
     if (absent.length > 0) {
       const held = formChangedPause(absent.length);
       updateBrowserRun(database, runId, {
         status: "paused-needs-input",
         submissionApprovedAt: null,
-        decisions: [...run.decisions.filter((decision) => decision.fieldId !== held.decision.fieldId), held.decision],
-        pauses: [...run.pauses.filter((pause) => pause.fieldId !== held.pause.fieldId), held.pause]
+        decisions: [...approved.decisions.filter((decision) => decision.fieldId !== held.decision.fieldId), held.decision],
+        pauses: [...approved.pauses.filter((pause) => pause.fieldId !== held.pause.fieldId), held.pause]
       });
       heldForInput = true;
       throw new SubmissionHeld(held.pause.question);
@@ -2384,13 +2403,13 @@ export async function submitBrowserRun(
       database,
       dataDir,
       { jobId: run.jobId, variantId: run.variantId, channel },
-      run.decisions,
+      approved.decisions,
       options.renderPdf ?? renderHtmlToPdf
     );
-    const { unfilled } = await applyDecisions(page, form, run.decisions, uploadPathFor, coveringDialogCapture(database, dataDir, { id: runId, jobId: run.jobId }, page, standing));
+    const { unfilled } = await applyDecisions(page, form, approved.decisions, uploadPathFor, coveringDialogCapture(database, dataDir, { id: runId, jobId: run.jobId }, page, standing));
     if (unfilled.length > 0) {
       // Nothing is clicked: the approval covered a form that is no longer filled as shown.
-      const filled = pauseUnfilled(form, run.decisions, run.pauses, unfilled, runId);
+      const filled = pauseUnfilled(form, approved.decisions, approved.pauses, unfilled, runId);
       updateBrowserRun(database, runId, {
         status: "paused-needs-input", submissionApprovedAt: null, decisions: filled.decisions, pauses: filled.pauses
       });
@@ -2400,9 +2419,9 @@ export async function submitBrowserRun(
       throw new SubmissionHeld(`Before the submit click the agent could not fill ${unfilled.length} field(s) (${labels}); the application is held for you.`.slice(0, 600));
     }
     // Read back before the click: every choice on a radio question must show as made (Track 25).
-    const notTaken = await choicesNotTaken(page, form, run.decisions);
+    const notTaken = await choicesNotTaken(page, form, approved.decisions);
     if (notTaken.length > 0) {
-      const filled = pauseUnfilled(form, run.decisions, run.pauses, notTaken, runId);
+      const filled = pauseUnfilled(form, approved.decisions, approved.pauses, notTaken, runId);
       updateBrowserRun(database, runId, {
         status: "paused-needs-input", submissionApprovedAt: null, decisions: filled.decisions, pauses: filled.pauses
       });
@@ -2415,7 +2434,7 @@ export async function submitBrowserRun(
     const lateChallenge = page.visibleChallenge ? await page.visibleChallenge() : null;
     if (lateChallenge) {
       heldForInput = true;
-      throw holdForChallengeBeforeClick(database, runId, run, lateChallenge);
+      throw holdForChallengeBeforeClick(database, runId, keyedRun, lateChallenge);
     }
     // The click goes only to the form's own submit control, on its last step (Track 38).
     const steps = hasStepButtons(page) ? await page.stepButtons() : null;
@@ -2423,7 +2442,7 @@ export async function submitBrowserRun(
     const target = submitTargetHoldReason({ url: page.url(), submitShown, stepButtons: steps });
     if (target) {
       heldForInput = true;
-      throw holdSubmitTarget(database, runId, run, target);
+      throw holdSubmitTarget(database, runId, keyedRun, target);
     }
     // Track 80: on a site whose confirmation page was never captured, the policy's click goes only to a control that reads as the final submit.
     if (options.policyApproval && uncapturedSiteRun(run)) {
@@ -2431,7 +2450,7 @@ export async function submitBrowserRun(
       const final = finalSubmitHoldReason({ url: page.url(), label });
       if (final) {
         heldForInput = true;
-        throw holdSubmitTarget(database, runId, run, final);
+        throw holdSubmitTarget(database, runId, keyedRun, final);
       }
     }
     // Greenhouse's emailed security-code step: the code is read from the candidate's mailbox (read only, in memory).
@@ -2448,7 +2467,7 @@ export async function submitBrowserRun(
       // Track 115 (round 2): never on an iCIMS page (its runs are stepped and take the candidate's click; a one-page run on an iCIMS host neither).
       const resubmitAfterSolve = options.policyApproval && options.challengeHandoff && !icimsHostOf(run.applicationUrl) && !icimsHostOf(page.url())
         ? {
-          fieldIds: run.decisions.filter((decision) => FILLED_ACTIONS.has(decision.action) && filled.has(decision.fieldId)).map((decision) => decision.fieldId),
+          fieldIds: approved.decisions.filter((decision) => FILLED_ACTIONS.has(decision.action) && filled.has(decision.fieldId)).map((decision) => decision.fieldId),
           settleMs: options.submitWait?.resubmitSettleMs
         }
         : null;
@@ -2471,7 +2490,7 @@ export async function submitBrowserRun(
       throw unverified;
     }
     const submittedAnswers: Record<string, string> = {};
-    for (const decision of run.decisions) {
+    for (const decision of approved.decisions) {
       if ((decision.action === "fill" || decision.action === "choose" || decision.action === "check") && decision.value !== null) {
         submittedAnswers[decision.fieldId] = decision.value;
       }
@@ -2479,7 +2498,9 @@ export async function submitBrowserRun(
     const submitted = updateBrowserRun(database, runId, {
       status: "submitted",
       submittedAnswers,
-      confirmationText: confirmation
+      confirmationText: confirmation,
+      decisions: approved.decisions,
+      pauses: approved.pauses
     });
     setJobStatus(database, run.jobId, null, "SUBMITTED", `Submitted with confirmation: ${confirmation.slice(0, 200)}`);
     outcome = { submitted, labels: Object.fromEntries(form.fields.map((field) => [field.id, field.label])) };
@@ -2491,15 +2512,15 @@ export async function submitBrowserRun(
       updateBrowserRun(database, runId, {
         status: "paused-needs-input",
         submissionApprovedAt: null,
-        decisions: [...run.decisions.filter((decision) => decision.fieldId !== held.decision.fieldId), held.decision],
-        pauses: [...run.pauses.filter((pause) => pause.fieldId !== held.pause.fieldId), held.pause]
+        decisions: [...approved.decisions.filter((decision) => decision.fieldId !== held.decision.fieldId), held.decision],
+        pauses: [...approved.pauses.filter((pause) => pause.fieldId !== held.pause.fieldId), held.pause]
       });
       heldForInput = true;
     }
     if (error instanceof SubmissionNeedsInput && form) {
       // The site refused the form with field errors, so nothing was sent: the
       // run waits for the candidate's answers and the approval is withdrawn.
-      const held = invalidFieldPauses(form, run.decisions, run.pauses, error.invalidFields);
+      const held = invalidFieldPauses(form, approved.decisions, approved.pauses, error.invalidFields);
       updateBrowserRun(database, runId, {
         status: "paused-needs-input", submissionApprovedAt: null, decisions: held.decisions, pauses: held.pauses
       });

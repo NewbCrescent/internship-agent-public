@@ -751,8 +751,11 @@ describe("browser run lifecycle", () => {
     const dataDir = disposableDataDir();
     const { jobId, runId } = await approvedClubRun(database, dataDir);
     const flag = { clicked: false };
-    // The radio set's id changed between loads, as Ashby's did.
-    const page = fakePage({ controls: CLUB_CONTROLS.map((control) => (control.id === "club" ? { ...control, id: "club-reloaded" } : control)), submitted: flag });
+    // The radio set's id and its question changed between loads.
+    const page = fakePage({
+      controls: CLUB_CONTROLS.map((control) => (control.id === "club" ? { ...control, id: "club-reloaded", label: "Which student club do you lead?" } : control)),
+      submitted: flag
+    });
     const failure = await submitBrowserRun(runId, { database, dataDir, openPage: async () => page }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(SubmissionHeld);
     expect(String((failure as Error).message).startsWith("1 answer(s) the approval covered are no longer on the application form")).toBe(true);
@@ -765,6 +768,69 @@ describe("browser run lifecycle", () => {
     expect(run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
     expect(run.decisions.find((decision) => decision.fieldId === FORM_CHANGED_FIELD)).toMatchObject({ action: "pause" });
     expect(run.decisions.find((decision) => decision.fieldId === "club")).toMatchObject({ action: "choose", value: "Chess" });
+    expect((database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string }).status).not.toBe("SUBMITTED");
+    database.close();
+  });
+
+  it("submits a run whose site renumbered every control between loads, filling each approved answer into the same question and reading it back (Track 146)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedClubRun(database, dataDir);
+    const flag = { clicked: false };
+    // Rippling-style: every control's generated id changed between loads; the questions did not.
+    const renumbered = CLUB_CONTROLS.map((control) => (control.id === "q1" ? { ...control, id: "field-31" } : control.id === "club" ? { ...control, id: "field-32" } : control));
+    const chosen = renumbered.map((control) => (control.id === "field-32" ? { ...control, value: "Chess" } : control));
+    const page = { ...fakePage({ controls: renumbered, submitted: flag }), readFields: async () => recognizeFields(chosen) };
+    await submitBrowserRun(runId, { database, dataDir, openPage: async () => page });
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("submitted");
+    expect(flag.clicked).toBe(true);
+    expect(page.filled.get("field-32")).toBe("Chess");
+    expect(page.filled.has("field-31")).toBe(true);
+    expect(page.filled.has("q1")).toBe(false);
+    expect(Object.keys(run.submittedAnswers!).sort()).toEqual(["field-31", "field-32"]);
+    expect(run.decisions.find((decision) => decision.fieldId === "field-32")).toMatchObject({
+      action: "choose", value: "Chess", field: expect.objectContaining({ label: "which student club do you belong to?" })
+    });
+    database.close();
+  });
+
+  it("fills approved answers by question, not by id, when a reload swaps two controls' ids (Track 146)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedClubRun(database, dataDir);
+    const startDate = getBrowserRuns(jobId, database)[0]!.decisions.find((decision) => decision.fieldId === "q1")!.value;
+    expect(startDate).not.toBeNull();
+    const flag = { clicked: false };
+    // The start-date question now carries the radio set's old id, and the radio set the start date's.
+    const swapped = CLUB_CONTROLS.map((control) => (control.id === "q1" ? { ...control, id: "club" } : control.id === "club" ? { ...control, id: "q1" } : control));
+    const chosen = swapped.map((control) => (control.id === "q1" ? { ...control, value: "Chess" } : control));
+    const page = { ...fakePage({ controls: swapped, submitted: flag }), readFields: async () => recognizeFields(chosen) };
+    await submitBrowserRun(runId, { database, dataDir, openPage: async () => page });
+    expect(getBrowserRuns(jobId, database)[0]!.status).toBe("submitted");
+    expect(page.filled.get("q1")).toBe("Chess");
+    expect(page.filled.get("club")).toBe(startDate);
+    expect(flag.clicked).toBe(true);
+    database.close();
+  });
+
+  it("holds when renumbered ids now name other questions and the form also changed (Track 146)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedClubRun(database, dataDir);
+    const flag = { clicked: false };
+    const swapped = CLUB_CONTROLS.map((control) => (control.id === "q1" ? { ...control, id: "club" } : control.id === "club" ? { ...control, id: "q1" } : control));
+    const consent: RawControl = { tag: "input", type: "checkbox", id: "ai-consent", label: "I have read the AI Employment Candidate Notice and Consent Form", required: true };
+    const page = fakePage({ controls: [...swapped.slice(0, 2), consent, ...swapped.slice(2)], submitted: flag });
+    const failure = await submitBrowserRun(runId, { database, dataDir, openPage: async () => page }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SubmissionHeld);
+    expect(String((failure as Error).message).startsWith("2 answer(s) the approval covered are no longer on the application form")).toBe(true);
+    expect(page.filled.size).toBe(0);
+    expect(flag.clicked).toBe(false);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.submissionApprovedAt).toBeNull();
+    expect(run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
     expect((database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string }).status).not.toBe("SUBMITTED");
     database.close();
   });

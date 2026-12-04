@@ -5,6 +5,7 @@ export * from "./challenge";
 export * from "./candidate-surface";
 export * from "./candidate-handoff";
 export * from "./candidate-reads";
+export * from "./field-identity";
 export * from "./form-recognition";
 export * from "./handshake-executor";
 export * from "./run-files";
