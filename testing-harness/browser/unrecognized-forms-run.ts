@@ -76,6 +76,12 @@
  *     aria-disabled and names exactly those three questions, and Apply is never
  *     clicked; with fixture-only choices the three are filled and read back,
  *     Apply turns enabled, and the gate lets the submit through.
+ *     Track 156 (2026-12-04; fixture: captured — question markup from a
+ *     read-only capture of APEX Analytix's live form and run <run id>'s
+ *     stop-evidence region): the AI consent list sits one wrapper deeper than
+ *     Track 151 modelled (its question block seven ancestors up) and is read
+ *     with its title and notice, never "Unlabeled …"; with both standing
+ *     settings on the AI and biometric veto keeps it paused.
  *
  * Usage: pnpm test:browser:unrecognized-forms
  */
@@ -109,6 +115,7 @@ import {
   type StandingDialogAcceptance,
   type StandingDialogLeaveReason
 } from "@internship-agent/browser";
+import { classifyStandingStatement, questionTextOf } from "@internship-agent/domain";
 
 const PREFIX = "internship-agent-unrecognized-forms-";
 const ARIA_URL = "https://careers.fixtureaero.example/careers/apply?pid=1001";
@@ -604,7 +611,8 @@ async function main(): Promise<void> {
       await tab.close();
     }
 
-    // (l) Track 151: Rippling's input-less lists and button-group questions (APEX Analytix run <run id>; fixture modelled).
+    // (l) Track 151: Rippling's input-less lists and button-group questions (APEX Analytix run <run id>); Track 156: the
+    // question markup is captured from APEX Analytix's live form (run <run id>), the AI consent list one wrapper deeper.
     {
       const tab = await open(RIPPLING_CUSTOM_URL);
       const page = createPlaywrightPage(tab);
@@ -613,7 +621,7 @@ async function main(): Promise<void> {
       const shape = (id: string) => { const field = byId(id); return field && { kind: field.kind, required: field.required, label: field.label, options: field.options }; };
       const consent = byId("field-55");
       check(consent?.kind === "select" && consent.required && JSON.stringify(consent.options) === JSON.stringify(["Yes, I consent", "No, I do not consent"])
-        && consent.label.includes("Candidate Notice and Consent Form"), `(l) consent list read as ${JSON.stringify(shape("field-55"))}`);
+        && consent.label.startsWith("AI Employment Candidate Notice and Consent Form"), `(l) consent list read as ${JSON.stringify(shape("field-55"))}`);
       // The location question's native radios share a UUID name, which names the field (the fixture's group id is field-61).
       const WHERE_ID = "customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac";
       const where = byId(WHERE_ID);
@@ -624,7 +632,8 @@ async function main(): Promise<void> {
         && JSON.stringify(referral.options) === JSON.stringify(["Strong No", "No", "Yes", "Strong Yes"]), `(l) referral question read as ${JSON.stringify(shape("input-70"))}`);
       // (Track 152's rule) The long consent notice keeps its whole text as fullLabel; the label stays at 300 characters.
       check(consent?.fullLabel !== undefined && consent.fullLabel.length > consent.label.length && consent.fullLabel.includes("fictional recruiting team")
-        && consent.label.includes("Candidate Notice and Consent Form") && consent.label.length <= 300,
+        && consent.fullLabel.includes("facial geometry and voice characteristics") && consent.fullLabel.endsWith("consent to the activities it describes.")
+        && consent.label.startsWith("AI Employment Candidate Notice and Consent Form") && consent.label.length <= 300,
       `(l) consent list fullLabel ${JSON.stringify(consent && { label: consent.label.length, fullLabel: consent.fullLabel?.length ?? null })}`);
       check(where !== undefined && where.fullLabel === undefined && referral !== undefined && referral.fullLabel === undefined,
         `(l) short questions got a fullLabel: ${JSON.stringify({ where: where?.fullLabel ?? null, referral: referral?.fullLabel ?? null })}`);
@@ -646,6 +655,12 @@ async function main(): Promise<void> {
       check(REQUIRED.every((id) => paused.includes(id)), `(l) pauses: ${JSON.stringify(paused)}`);
       const answered = plan.decisions.filter((decision) => REQUIRED.includes(decision.fieldId) && decision.action !== "pause");
       check(answered.length === 0, `(l) a required question was answered: ${JSON.stringify(answered.map(({ fieldId, action }) => ({ fieldId, action })))}`);
+      // (Track 156) The AI and biometric veto fires on the list's real question text, so the standing settings never accept it.
+      check(consent !== undefined && classifyStandingStatement(questionTextOf(consent)).aiOrBiometric, "(l) the AI and biometric veto did not fire on the consent list's question text");
+      const consentPause = plan.pauses.find((pause) => pause.fieldId === "field-55");
+      const consentDecision = plan.decisions.find((decision) => decision.fieldId === "field-55");
+      check(consentPause !== undefined && consentPause.question.includes("AI Employment Candidate Notice and Consent Form") && consentDecision !== undefined && consentDecision.basis === null,
+        `(l) consent pause ${JSON.stringify(consentPause && consentPause.question.slice(0, 80))}, basis ${JSON.stringify(consentDecision?.basis ?? null)}`);
       // The optional gender list has no saved self-identification answer here, so the existing demographic rule pauses it
       // for the candidate (never the standing settings, never an answer).
       const genderDecision = plan.decisions.find((decision) => decision.fieldId === "field-76");

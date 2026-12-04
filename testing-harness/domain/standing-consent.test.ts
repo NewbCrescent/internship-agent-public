@@ -136,6 +136,32 @@ describe("AI and biometric consent (Track 151)", () => {
     expect(standingStatementDecision(statement, BOTH)).toEqual({ verdict: "none" });
   });
 
+  it("(Track 156) never accepts the whole notice recognition reads before Rippling's consent list, though it holds a data-processing consent", () => {
+    // The text nodes of rippling-custom-questions.html's fictional notice, joined as recognition reads them (React renders no whitespace between tags).
+    const notice = [
+      "Notice: How Fixture Hire Uses AI When Hiring",
+      "Fixture Hire uses artificial intelligence (AI) tools to help our recruiters sort applications and summarize interviews. This notice explains what the tools do and what they collect.",
+      "What the Tools Do",
+      "Rank applications", " – the tools compare your resume with the posting’s requirements",
+      "Summarize interviews", " – video interviews may be recorded and analyzed to write notes for the hiring team",
+      "Check identity", " – the tools may compare your face in a video interview with your identification document",
+      "People make every hiring decision; the tools never decide who is hired.",
+      "Your Choices",
+      "You may ask for a review by a person at any time by writing to the fictional recruiting team at ", "careers@fixturehire.example", ".",
+      "Your Consent",
+      "· ", "Recording and AI analysis of interviews", " – I consent to Fixture Hire recording my interviews and using AI to summarize them.",
+      "· ", "Biometric information processing", " – I understand this may involve processing my facial geometry and voice characteristics.",
+      "I consent to the processing of my personal data as described in the Fixture Hire Privacy Policy.",
+      "I confirm that I have read the Fixture Hire AI Employment Candidate Notice and Consent Form and consent to the activities it describes."
+    ].join("");
+    const statement = `AI Employment Candidate Notice and Consent Form ${notice}`;
+    const classified = classifyStandingStatement(statement);
+    expect(classified).toMatchObject({ aiOrBiometric: true, fact: false, marketing: false });
+    expect(classified.groups).toContain("data-processing");
+    expect(standingStatementDecision(statement, DATA_ONLY)).toEqual({ verdict: "none" });
+    expect(standingStatementDecision(statement, BOTH)).toEqual({ verdict: "none" });
+  });
+
   it.each([
     "I have read and agree to the Fixture AI Privacy Policy",
     "I consent to the processing of my personal data by Fixture AI as described in its Privacy Policy"

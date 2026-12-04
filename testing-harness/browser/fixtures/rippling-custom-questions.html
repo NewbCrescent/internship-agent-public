@@ -7,6 +7,8 @@
   .marginY--36 { margin: 24px 0; }
   .req-star { display: inline-block; }
   .req-star::after { content: "*"; color: #bc2c00; }
+  .css-18yxg8r { display: inline-block; }
+  .css-18yxg8r::after { content: "*"; color: #bc2c00; }
   [role="combobox"] { display: inline-block; min-width: 240px; padding: 4px 8px; border: 1px solid #888; cursor: pointer; }
   [role="combobox"] p { margin: 0; }
   [role="radio"] { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; margin: 2px; border: 1px solid #888; cursor: pointer; }
@@ -17,23 +19,29 @@
 </head>
 <body>
   <!--
-    A synthetic Rippling-style application form ("Fixture Hire", job 3; Track 151). MODELLED, not captured: no DOM was
-    captured. It is modelled on APEX Analytix run <run id>'s submit-load trace text and screenshot (question and option
-    texts, and the CSS-drawn required star: the trace's innerText has no "*" while the screenshot shows one), on the
-    stored failure note's Apply markup (button type=submit data-testid=Apply data-disabled=true aria-disabled=true), and
-    on Track 37's capture note in docs/technical/09-resumes-and-browser-sessions/076 (div role=combobox lists, and
-    div role=radiogroup groups of div role=radio). Attribute details beyond those, and Apply enabling once the required
-    questions are answered, are modelled. Every name, host, id, and question text is fictional.
-    Shapes it models:
-    - an input-less list: `div[role=combobox][aria-haspopup=listbox][aria-label="Select"][aria-required][tabindex=0] > p
-      "Select"`, its options drawn only while open in `ul#<id>-list[role=listbox] > li[role=option] … p`, named by
-      aria-controls while open; a chosen option replaces the div's text;
-    - a custom radio question: native radios hidden (aria-hidden, tabindex -1, a UUID name and value) inside
-      `div[role=radio][aria-labelledby]` options of a `div[role=radiogroup]`, the question a `p` in a block before the
-      field, its required asterisk drawn by CSS (`::after { content: "*" }`, no text, no aria-required);
-    - a button-group question: `div[role=radiogroup] > div[role=radio][aria-label]` with no input at all;
-    - a text-message consent question named only `sms_opt_in`, its question a `p` before the group;
-    - Apply: `button[type=submit][data-testid=Apply][aria-disabled=true][data-disabled=true]`, not natively disabled.
+    A synthetic Rippling-style application form ("Fixture Hire", job 3; Tracks 151 and 156). fixture: captured 2026-12-04.
+    Track 151 modelled it on APEX Analytix run <run id>'s submit-load trace text, screenshot, and failure note; since
+    Track 156 its question markup follows a read-only capture of APEX Analytix's live form in a disposable headless
+    browser (nothing typed or clicked) and run <run id>'s stop-evidence region. Every name, host, id, and text is
+    fictional. Still modelled: the open listbox's option markup (taken from the run's trace selectors
+    `#<id>-list [role=option]`) and Apply turning enabled once the three required questions are answered.
+    Captured shapes:
+    - an input-less list one wrapper deeper than the text and radio questions: `div[data-testid=customQuestions.…] > div
+      > div[data-testid=select-controller] > div > div[role=combobox][aria-haspopup=listbox][aria-label="Select"]
+      [aria-required][tabindex=0] > p "Select"` plus a caret span, its question block seven ancestors up (a `p` title
+      and an `ATS_htmlPreview` notice React renders with no whitespace between tags);
+    - every required star: an empty `div.css-18yxg8r` inside the question `p`, drawn by `::after { content: "*" }` (no
+      text, no aria-required);
+    - the custom radio question: the `div[data-testid=customQuestions.…][role=radiogroup]` itself, its `div[role=radio]`
+      options carrying `data-value` = the option text, hidden native radios (aria-hidden, tabindex -1, the question's
+      name, value = the option text), and a "Clear selection" button block after the field;
+    - the button-group question: `div[role=radiogroup]` two wrappers inside the field, of `div[role=radio][aria-label]
+      [data-value="1".."4"] > span[data-icon] (empty) + p` with no input at all;
+    - the EEO list: `span#field-76-label` before `div[data-testid=eeoc.gender] > div > select-controller > div >
+      div[role=combobox][aria-labelledby]`;
+    - the text-message question named only `sms_opt_in`, its question a `p` with strong Yes / No before the group;
+    - Apply: `button[type=submit][data-testid=Apply][aria-disabled=true][data-disabled=true] > span > span`, not
+      natively disabled.
   -->
   <main>
     <h1>Application: Systems Intern</h1>
@@ -44,47 +52,44 @@
       </div>
       <div class="marginY--36">
         <div class="paddingX--16">
-          <div class="marginBottom--4"><p>Candidate Notice and Consent Form </p><div class="req-star"></div></div>
-          <div class="marginBottom--4"><div class="ATS_htmlPreview">
-            <p>Fixture Hire uses artificial intelligence (AI) to record and analyze video interviews, including facial geometry and voice biometrics, and to review applications.</p>
-            <p>These tools compare the face shown in an interview with the identification document you provide.</p>
-            <p>You may ask for a review by a person at any time by writing to the fictional recruiting team.</p>
-          </div></div>
+          <div class="marginBottom--4"><p class="css-i4dt0z edalr1o0">AI Employment Candidate Notice and Consent Form</p><div class="css-18yxg8r req-star"></div></div>
+          <div class="marginBottom--4"><div class="ATS_htmlPreview"><meta><p><b><strong>Notice: How Fixture Hire Uses AI When Hiring</strong></b></p><p><span>Fixture Hire uses artificial intelligence (AI) tools to help our recruiters sort applications and summarize interviews. This notice explains what the tools do and what they collect.</span></p><hr><p><b><strong>What the Tools Do</strong></b></p><ul><li><b><strong>Rank applications</strong></b><span> – the tools compare your resume with the posting’s requirements</span></li><li><b><strong>Summarize interviews</strong></b><span> – video interviews may be recorded and analyzed to write notes for the hiring team</span></li><li><b><strong>Check identity</strong></b><span> – the tools may compare your face in a video interview with your identification document</span></li></ul><p><span>People make every hiring decision; the tools never decide who is hired.</span></p><hr><p><b><strong>Your Choices</strong></b></p><p><span>You may ask for a review by a person at any time by writing to the fictional recruiting team at </span><a href="mailto:careers@fixturehire.example"><span>careers@fixturehire.example</span></a><span>.</span></p><p><b><strong>Your Consent</strong></b></p><p><span>· </span><b><strong>Recording and AI analysis of interviews</strong></b><span> – I consent to Fixture Hire recording my interviews and using AI to summarize them.</span></p><p><span>· </span><b><strong>Biometric information processing</strong></b><span> – I understand this may involve processing my facial geometry and voice characteristics.</span></p><p><span>I consent to the processing of my personal data as described in the Fixture Hire Privacy Policy.</span></p><p><span>I confirm that I have read the Fixture Hire AI Employment Candidate Notice and Consent Form and consent to the activities it describes.</span></p><hr></div></div>
         </div>
-        <div data-testid="field"><div><div data-testid="customQuestions.fixture.0004"><div data-testid="select-controller"><div>
-          <div id="field-55" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-label="Select" aria-required="true" tabindex="0"
-            data-options="Yes, I consent|No, I do not consent"><p>Select</p></div>
-        </div></div></div></div></div>
+        <div class="css-2a15f5 eun831x1" data-testid="field"><div class="css-1fttcpj eun831x6"><div data-testid="customQuestions.fixture.0004" class="css-1y9duzt e1yeqa1v2"><div><div data-testid="select-controller" class="css-1tmouni etc2niq5"><div class="css-18c1nrl etc2niq8"><div id="field-55" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-label="Select" aria-required="true" aria-invalid="false" aria-disabled="false" tabindex="0" class="css-hyyaj0 etc2niq6" data-options="Yes, I consent|No, I do not consent"><p class="css-1lilszh">Select</p></div></div><div class="css-1n36xaa etc2niq0"><span data-icon="CARET_DOWN" aria-hidden="true" class="css-l5u5qa egn5bfn0"></span></div></div></div></div><div data-testid="screen-reader-only" id="form-field-tip-54" class="css-yrqkhi em1iw9y0"></div></div></div>
       </div>
       <div class="marginY--36">
-        <div class="paddingX--16"><div class="marginBottom--4"><p>Are you able to work in Fixtureville, ST May 2027 through August 2027? </p><div class="req-star"></div></div></div>
-        <div data-testid="field"><div>
-          <div id="field-61" role="radiogroup">
-            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a01" aria-checked="false" tabindex="0" aria-labelledby="label-q61-1">
-              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a01" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+        <div class="paddingX--16"><div class="marginBottom--4"><p class="css-i4dt0z edalr1o0">Are you able to work in Fixtureville, ST May 2027 through August 2027?</p><div class="css-18yxg8r req-star"></div></div></div>
+        <div class="css-2a15f5 eun831x1" data-testid="field"><div class="css-1fttcpj eun831x6">
+          <div id="field-61" role="radiogroup" data-testid="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac">
+            <div role="radio" data-testid="radio-label-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" data-value="Yes" aria-checked="false" tabindex="0" aria-labelledby="label-q61-1">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" data-testid="radio-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" value="Yes" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
               <div id="label-q61-1"><div><div><p>Yes</p></div></div></div>
             </div>
-            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a02" aria-checked="false" tabindex="-1" aria-labelledby="label-q61-2">
-              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a02" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+            <div role="radio" data-testid="radio-label-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" data-value="No" aria-checked="false" tabindex="-1" aria-labelledby="label-q61-2">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" data-testid="radio-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" value="No" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
               <div id="label-q61-2"><div><div><p>No</p></div></div></div>
             </div>
-            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a03" aria-checked="false" tabindex="-1" aria-labelledby="label-q61-3">
-              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a03" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+            <div role="radio" data-testid="radio-label-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" data-value="I plan to relocate." aria-checked="false" tabindex="-1" aria-labelledby="label-q61-3">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" data-testid="radio-customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac" value="I plan to relocate." name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
               <div id="label-q61-3"><div><div><p>I plan to relocate.</p></div></div></div>
             </div>
           </div>
+          <div data-testid="screen-reader-only" class="css-yrqkhi em1iw9y0"></div>
         </div></div>
-        <div><button type="button" data-clear="field-61">Clear selection</button></div>
+        <div class="paddingX--16"><div><button type="button" data-testid="Clear selection" data-clear="field-61"><span><span>Clear selection</span></span></button></div></div>
       </div>
       <div class="marginY--36">
-        <div class="paddingX--16"><div class="marginBottom--4"><p>Did an employee refer you to this position? </p><div class="req-star"></div></div></div>
-        <div data-testid="field"><div>
-          <div id="input-70" role="radiogroup">
-            <div role="radio" aria-label="Strong No" aria-checked="false" tabindex="0"><span aria-hidden="true">●</span><p>Strong No</p></div>
-            <div role="radio" aria-label="No" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>No</p></div>
-            <div role="radio" aria-label="Yes" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>Yes</p></div>
-            <div role="radio" aria-label="Strong Yes" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>Strong Yes</p></div>
-          </div>
+        <div class="paddingX--16"><div class="marginBottom--4"><p class="css-i4dt0z edalr1o0">Did an employee refer you to this position?</p><div class="css-18yxg8r req-star"></div></div></div>
+        <div class="css-2a15f5 eun831x1" data-testid="field"><div class="css-1fttcpj eun831x6">
+          <div class="css-cgjwfr"><div class="css-1hv8fmh">
+            <div id="input-70" role="radiogroup" data-testid="customQuestions.fixture.0005">
+              <div role="radio" aria-label="Strong No" data-value="1" data-testid="customQuestions.fixture.0005-item-0" aria-checked="false" tabindex="0"><span data-icon="RADIO_STRONG_NO" aria-hidden="true"></span><p>Strong No</p></div>
+              <div role="radio" aria-label="No" data-value="2" data-testid="customQuestions.fixture.0005-item-1" aria-checked="false" tabindex="-1"><span data-icon="RADIO_NO" aria-hidden="true"></span><p>No</p></div>
+              <div role="radio" aria-label="Yes" data-value="3" data-testid="customQuestions.fixture.0005-item-2" aria-checked="false" tabindex="-1"><span data-icon="RADIO_YES" aria-hidden="true"></span><p>Yes</p></div>
+              <div role="radio" aria-label="Strong Yes" data-value="4" data-testid="customQuestions.fixture.0005-item-3" aria-checked="false" tabindex="-1"><span data-icon="RADIO_STRONG_YES" aria-hidden="true"></span><p>Strong Yes</p></div>
+            </div>
+          </div></div>
+          <div data-testid="screen-reader-only" class="css-yrqkhi em1iw9y0"></div>
         </div></div>
       </div>
       <div class="marginY--36">
@@ -95,15 +100,15 @@
       </div>
       <div data-testid="field">
         <div><span id="field-76-label">Gender</span></div>
-        <div>
+        <div class="css-1fttcpj eun831x6"><div data-testid="eeoc.gender"><div><div data-testid="select-controller" class="css-1tmouni etc2niq5"><div class="css-18c1nrl etc2niq8">
           <div id="field-76" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="field-76-label" aria-label="Select..." aria-required="false" tabindex="0"
             data-options="Man|Woman|Non-binary|I don't wish to answer"><p>Select...</p></div>
-        </div>
+        </div><div class="css-1n36xaa etc2niq0"><span data-icon="CARET_DOWN" aria-hidden="true"></span></div></div></div></div></div>
       </div>
-      <div>
-        <p>Check Yes or No to indicate your agreement to receive text message updates from fixturehire regarding your job application. Frequency may vary. Message and data rates may apply.</p>
-        <div data-testid="field"><div>
-          <div id="field-101" role="radiogroup">
+      <div class="paddingX--16">
+        <p>Check <strong>Yes</strong> or <strong>No</strong> to indicate your agreement to receive text message updates from fixturehire regarding your job application. Frequency may vary. Message and data rates may apply.</p>
+        <div data-testid="field"><div class="css-1fttcpj eun831x6">
+          <div id="field-101" role="radiogroup" data-testid="sms_opt_in">
             <div role="radio" aria-checked="false" tabindex="0" aria-labelledby="label-q101-1">
               <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="true" name="sms_opt_in"></div></div>
               <div id="label-q101-1"><div><div><p>Yes - I consent to receiving text messages</p></div></div></div>
@@ -115,10 +120,14 @@
           </div>
         </div></div>
       </div>
-      <button type="submit" data-testid="Apply" aria-disabled="true" data-disabled="true">Apply</button>
+      <button type="submit" data-testid="Apply" aria-disabled="true" data-disabled="true"><span><span>Apply</span></span></button>
     </form>
   </main>
   <script>
+    // React builds Rippling's DOM, so the live star div sits inside the question p (capture 2026-12-04); the HTML parser would close the p, so the fixture moves it.
+    for (const star of document.querySelectorAll(".css-18yxg8r")) {
+      if (star.previousElementSibling?.tagName === "P") star.previousElementSibling.appendChild(star);
+    }
     window.fixture = { chosen: {}, opened: 0, applyClicks: 0 };
     let open = null;
     const apply = document.querySelector('[data-testid="Apply"]');

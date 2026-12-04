@@ -24,18 +24,27 @@ A run failed before Track 151 with this run's shape (`disabledClickNote`) gives 
 Consent to biometric processing, to recording or analysis of interviews, and to the use of AI is never accepted by the standing settings (`classifyStandingStatement(...).aiOrBiometric` in `packages/domain/src/standing-consent.ts`), decided conservatively for APEX's AI consent form, so a required one pauses for the candidate; a company name containing "AI" alone does not veto.
 The location question has no saved answer with a compatible scope and the referral question no saved fact, so once read as required both pause; the expected fresh run pauses on the AI consent list, the location question, and the referral question, a clean candidate hold.
 
-Why it stays open: the fixture is modelled, not captured; it is resolved only after a live run shows the fresh APEX run reading and pausing on those three required questions.
+Live run <run id> and Track 156 (2026-12-04).
+The fresh run <run id> (created 13:40Z) paused on the location question and the referral question with their question text, and on the AI consent list, read with its two options but labelled "Unlabeled select control 11" (board blocker b97e28d9477).
+The optional Gender, race, Hispanic/Latino, and Veteran Status lists were read through their aria-labelledby labels and filled from matching saved answers (no values recorded here).
+A read-only capture of the live form (a disposable headless browser, nothing typed or clicked) and the run's stop-evidence region showed the list one wrapper deeper than modelled (`customQuestions > div > select-controller > div > div[role=combobox]`, aria-label "Select" and nothing else naming it), so its question block was seven ancestors up, past the six `questionBefore` read.
+Fix (Track 156): `listQuestion` reads the question written before it up to eight ancestors (`LIST_QUESTION_LEVELS`) only when nothing nearer names it; labels it produced before are unchanged.
+The veto was checked on the live wording (the title and the about 3,200-character notice, its 300-character cut, and the run-on joined text): `aiOrBiometric` true and verdict "none" with both settings on.
+
+Why it stays open: it is resolved only after a live run reads and pauses the AI consent list, the location question, and the referral question, each with its question text.
 
 Regressions:
-- `pnpm test:browser:unrecognized-forms`, scenario (l) (`testing-harness/browser/unrecognized-forms-run.ts`, `testing-harness/browser/fixtures/rippling-custom-questions.html`).
+- `pnpm test:browser:unrecognized-forms`, scenario (l) (`testing-harness/browser/unrecognized-forms-run.ts`, `testing-harness/browser/fixtures/rippling-custom-questions.html`), which since Track 156 also covers the list one wrapper deeper, its title and notice as label and fullLabel, and the veto on that text.
 - `pnpm test:browser-worker:fast` (`testing-harness/browser-worker/ats-classification.test.ts`, "Track 151: a submit the site keeps disabled"; `testing-harness/browser-worker/standing-consent.test.ts`, the AI consent list).
 - `pnpm test:browser-worker:local` (`testing-harness/browser-worker/run-lifecycle.integration.test.ts`, the disabled submit control).
 - `pnpm test:agent:retry` (`testing-harness/agent/automatic-retry.integration.test.ts`, "Track 151: a submit the site kept disabled").
-- `pnpm test:domain` (`testing-harness/domain/standing-consent.test.ts`, "AI and biometric consent (Track 151)").
+- `pnpm test:domain` (`testing-harness/domain/standing-consent.test.ts`, "AI and biometric consent (Track 151)", and its Track 156 case for the whole notice).
 
-fixture: modelled (from run <run id>'s trace text, screenshot and failure note, and Track 37's capture note in docs 076; no DOM was captured)
+fixture: captured 2026-12-04 (question markup of rippling-custom-questions.html from a read-only capture of APEX Analytix's live form and run <run id>'s stop-evidence region; the open listbox's option markup and Apply turning enabled once answered stay modelled)
 
 ## Refuted causes
 - The submit load reset the form or failed to re-apply the fill load's answers. Evidence: run <run id>'s decisions_json has no decision for the AI consent list, the referral group, Gender, Hispanic/Latino or Veteran Status, and planned the location question as an optional unlabeled skip; nothing planned was missing.
 - Track 146's re-keying dropped approved answers. Evidence: no form-changed hold; the policy approved at 06:16:18Z and the submit load reached the click.
 - Track 148's race-list click failed. Evidence: the submit-load trace (trace-artifacts/4c3079c5d0fbd43048d3cddc1cf98209.trace) shows field-82 holding the chosen option, and the screenshot shows the race list filled.
+- The AI consent list's question was in an aria-labelledby target or a label the reader skipped. Evidence: the 2026-12-04 read-only capture and run <run id>'s stop-evidence region: the list's only name is aria-label "Select"; its title is a `p` in a block before the field, like the location question's.
+- The long notice (its mailto links) made `questionBefore` skip the question block. Evidence: the capture shows no form control in the block, and the walk never reached it: it sits seven ancestors up, past the six `questionBefore` read.

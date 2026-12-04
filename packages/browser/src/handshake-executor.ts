@@ -2931,6 +2931,8 @@ export function attachedNamesFromText(text: string): string[] {
  * `role="radio"` elements with no native radio (ariaRadioQuestion) are read as
  * questions, and a custom radio group with no title takes the question written
  * before it, whose CSS-drawn asterisk marks it required (questionBefore).
+ * (Track 156) a list nothing within six ancestors names reads the question
+ * written before it up to eight ancestors up (LIST_QUESTION_LEVELS).
  */
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
@@ -3083,14 +3085,15 @@ export function collectControlsIn(root: Element): RawControl[] {
    * (Track 151) `marked` says a block whose text was read holds a CSS-drawn required star (cssStarIn: Rippling
    * draws the asterisk with `::after`, no text and no aria-required); the element's own descendants (a radio
    * group's radios) are never another question.
+   * (Track 156) `levels` is how many ancestors it reads (six by default; listQuestion reads further, LIST_QUESTION_LEVELS).
    */
-  const questionBefore = (element: Element, max = LABEL_MAX): { text: string; marked: boolean } => {
+  const questionBefore = (element: Element, max = LABEL_MAX, levels = 6): { text: string; marked: boolean } => {
     const name = (element as HTMLInputElement).name;
     const sameQuestion = (other: Element): boolean => other === element || element.contains(other)
       || (Boolean(name) && (other as HTMLInputElement).name === name && other.tagName === element.tagName);
     let child: Element = element;
     let node: Element | null = element.parentElement;
-    for (let depth = 0; node && depth < 6 && node !== document.body; depth += 1, child = node, node = node.parentElement) {
+    for (let depth = 0; node && depth < levels && node !== document.body; depth += 1, child = node, node = node.parentElement) {
       if (Array.from(node.querySelectorAll(CONTROL)).some((other) => isQuestion(other) && !sameQuestion(other))) return { text: "", marked: false };
       const before: string[] = [];
       let marked = false;
@@ -3448,6 +3451,13 @@ export function collectControlsIn(root: Element): RawControl[] {
   const namesDone = new Set<string>();
   /** (Track 151) A list's placeholder text ("Select", "Select...", "Choose one"): never its label or its value. */
   const PICK_PLACEHOLDER = /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select)$/i;
+  /**
+   * (Track 156) How many ancestors listQuestion reads for the question written before a list nothing nearer names: on
+   * APEX Analytix's live form (read-only capture 2026-12-04, run <run id>) Rippling's input-less list sits one wrapper
+   * deeper than its text and radio questions (`customQuestions > div > select-controller > div > div[role=combobox]`),
+   * so its question block is seven ancestors up.
+   */
+  const LIST_QUESTION_LEVELS = 8;
   const hiddenWidget = (element: Element): boolean => Boolean(element.closest('[aria-hidden="true"]'))
     || element.getClientRects().length === 0 || getComputedStyle(element).visibility === "hidden";
   /**
@@ -3457,6 +3467,8 @@ export function collectControlsIn(root: Element): RawControl[] {
    * aria-labelledby, an aria-label that is not a placeholder, else the question written before it (questionBefore,
    * whose CSS-drawn star marks it required), else the question text near it. Null for a hidden one, one in a signup
    * box, a wrapper around an input (an ARIA 1.1 combobox, read through its input), or react-select's.
+   * (Track 156) When nothing within six ancestors names it, the question written before it is read up to
+   * LIST_QUESTION_LEVELS ancestors up (APEX Analytix's live list sits one wrapper deeper than Track 151 modelled).
    */
   const listQuestion = (element: Element): RawControl | null => {
     if (hiddenWidget(element) || inSignupBox(element)) return null;
@@ -3464,9 +3476,16 @@ export function collectControlsIn(root: Element): RawControl[] {
     const labelledBy = byIds(element.getAttribute("aria-labelledby"));
     const aria = collapse(element.getAttribute("aria-label"));
     const own = aria && !PICK_PLACEHOLDER.test(unstar(aria)) ? aria : "";
-    const before = labelledBy || own ? null : questionBefore(element);
-    const rawLabel = labelledBy || own || before?.text || questionLabelNear(element) || "";
-    const readLabel = (max: number): string => labelledBy || own || (before ? questionBefore(element, max).text : "") || questionLabelNear(element, max) || "";
+    const named = Boolean(labelledBy || own);
+    const before = named ? null : questionBefore(element);
+    const near = named || before?.text ? "" : questionLabelNear(element);
+    // (Track 156) Only when nothing within six ancestors names the list: the question written before it, up to LIST_QUESTION_LEVELS.
+    const deeper = named || before?.text || near ? null : questionBefore(element, LABEL_MAX, LIST_QUESTION_LEVELS);
+    const rawLabel = labelledBy || own || before?.text || near || deeper?.text || "";
+    const readLabel = (max: number): string => labelledBy || own
+      || (before?.text ? questionBefore(element, max).text : "")
+      || (near ? questionLabelNear(element, max) : "")
+      || (deeper?.text ? questionBefore(element, max, LIST_QUESTION_LEVELS).text : "") || "";
     const fullRaw = fullerLabel(rawLabel, readLabel);
     const shown = collapse(element.textContent);
     return {
@@ -3475,7 +3494,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       ref: element.id ? undefined : refOf(element),
       label: unstar(rawLabel) || undefined,
       ...(fullRaw ? { fullLabel: unstar(fullRaw) } : {}),
-      required: element.getAttribute("aria-required") === "true" || MARKER.test(rawLabel) || Boolean(before?.marked),
+      required: element.getAttribute("aria-required") === "true" || MARKER.test(rawLabel) || Boolean(before?.marked) || Boolean(deeper?.marked),
       options: [],
       value: shown && shown !== aria && !PICK_PLACEHOLDER.test(shown) ? shown : undefined,
       listbox: "readonly"
