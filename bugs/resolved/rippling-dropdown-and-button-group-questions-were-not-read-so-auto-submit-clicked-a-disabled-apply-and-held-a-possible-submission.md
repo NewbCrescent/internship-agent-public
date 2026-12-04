@@ -15,7 +15,7 @@ The searchable race list is an `<input role="combobox">`, which is why it was re
 (3) After the click error, `submitBrowserRun` always captures post-submit evidence, so a capture existed after the approval; `neverClickedNote` required no capture and knew only two exact notes, and `judgeSubmitCapture` has no Rippling verdict, so the run was held as a possible submission with no reopen path.
 Evidence (read read-only): the run's `decisions_json` and `pauses_json`, its fill-load and submit-load traces (the submit load's raw trace `trace-artifacts/4c3079c5d0fbd43048d3cddc1cf98209.trace`), its submit-evidence screenshot, and its stored failure note, which is exactly 600 characters (clipped), holds only "element is not enabled" retries and no "performing click action", and was logged after the run's one capture (outcome unknown, the same application page, a text line "Apply").
 
-Fix (Track 151, awaiting live confirmation).
+Fix (Track 151).
 `collectControlsIn` reads input-less `div role="combobox"` lists (`listQuestion`, opened for their options) and `div role="radiogroup"` groups of `div role="radio"` with no native radio (`ariaRadioQuestion`, chosen by `chooseAriaRadio`, which clicks the option and reads back `aria-checked`).
 A custom radio group with no title takes the question written before it, and a CSS-drawn asterisk there marks it required (`questionBefore`, `cssStarIn`); a native radio inside a `role="radio"` wrapper takes the wrapper's name (`roleRadioName`).
 Right before the click, `submitDisabledHold` reads the control the click would go to and, when it stays disabled (`:disabled` or `aria-disabled`) for 5 s, fails the run with nothing clicked and no capture, naming the required fields without an answer (`SubmitControlDisabled`, `requiredFieldsWithoutAnswer`, `submitDisabledMessage` in `packages/browser/src/submit-gate.ts`); Ashby's own submit is excluded.
@@ -31,7 +31,11 @@ A read-only capture of the live form (a disposable headless browser, nothing typ
 Fix (Track 156): `listQuestion` reads the question written before it up to eight ancestors (`LIST_QUESTION_LEVELS`) only when nothing nearer names it; labels it produced before are unchanged.
 The veto was checked on the live wording (the title and the about 3,200-character notice, its 300-character cut, and the run-on joined text): `aiOrBiometric` true and verdict "none" with both settings on.
 
-Why it stays open: it is resolved only after a live run reads and pauses the AI consent list, the location question, and the referral question, each with its question text.
+Live confirmation (2026-12-04).
+After Track 156 (merge <run id>), APEX Analytix's fresh run <run id> (created 2026-12-04T16:06Z) paused on exactly three questions, each read with its question text.
+The first was the AI Employment Candidate Notice and Consent Form, its label cut at 300 characters and the whole notice, about 3,200 characters, kept as fullLabel; it was not accepted under the standing settings.
+The second was the location availability question, and the third was the employee-referral question.
+The run is a clean candidate hold; nothing was clicked.
 
 Regressions:
 - `pnpm test:browser:unrecognized-forms`, scenario (l) (`testing-harness/browser/unrecognized-forms-run.ts`, `testing-harness/browser/fixtures/rippling-custom-questions.html`), which since Track 156 also covers the list one wrapper deeper, its title and notice as label and fullLabel, and the veto on that text.
@@ -41,6 +45,7 @@ Regressions:
 - `pnpm test:domain` (`testing-harness/domain/standing-consent.test.ts`, "AI and biometric consent (Track 151)", and its Track 156 case for the whole notice).
 
 fixture: captured 2026-12-04 (question markup of rippling-custom-questions.html from a read-only capture of APEX Analytix's live form and run <run id>'s stop-evidence region; the open listbox's option markup and Apply turning enabled once answered stay modelled)
+live-confirmed: 2026-12-04 (APEX Analytix run <run id>)
 
 ## Refuted causes
 - The submit load reset the form or failed to re-apply the fill load's answers. Evidence: run <run id>'s decisions_json has no decision for the AI consent list, the referral group, Gender, Hispanic/Latino or Veteran Status, and planned the location question as an optional unlabeled skip; nothing planned was missing.
