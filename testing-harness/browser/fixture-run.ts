@@ -638,6 +638,22 @@ async function main(): Promise<void> {
     if (entered !== expected) failures.push(`workday entry (${mode}): expected "${expected}", got "${entered}"`);
     await tab.close();
   }
+  // (Track 150, seen live 2026-12-04 on zebra.wd501) an account step whose sign-in panel request failed at the network level is
+  // account-load-failed, never an unknown page; a blank step with no failed request, and a failed request whose form still draws, stay sign-in.
+  for (const [mode, expected] of [["account-load-failed", "account-load-failed"], ["account-blank", "sign-in"], ["account-failure-recovers", "sign-in"]] as const) {
+    const tab = await launched.newPage();
+    await tab.route("**/*", async (route) => {
+      const address = new URL(route.request().url());
+      if (address.hostname !== "fixture.wd5.myworkdayjobs.com") return route.abort();
+      // Chromium reports this as net::ERR_INTERNET_DISCONNECTED: a network-level failure, not a cancelled or blocked request.
+      if (address.searchParams.get("fail") === "1") return route.abort("internetdisconnected");
+      return route.fulfill({ status: 200, contentType: "text/html", body: entryHtml });
+    });
+    await tab.goto(`${routedEntry}?entry=${mode}`);
+    const entered = await createWorkdayPage(tab).enterApplication();
+    if (entered !== expected) failures.push(`workday entry (${mode}): expected "${expected}", got "${entered}"`);
+    await tab.close();
+  }
 
   await launched.close();
   rmSync(directory, { recursive: true, force: true });

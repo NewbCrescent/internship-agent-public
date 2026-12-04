@@ -216,6 +216,23 @@ export async function readWorkdayAccountScreen(page: Page): Promise<WorkdayAccou
   return "other";
 }
 
+/**
+ * (Track 150) Workday's Create Account/Sign In step with nothing drawn in it: the apply flow is on the account step,
+ * readWorkdayAccountScreen reads "other", and no password field, sign-in content, dialog, sign-in or create-account
+ * link, or form field inside the flow shows (zebra.wd501, 2026-12-04: its sign-in panel's own request failed, and only
+ * the progress bar and a loading dot stayed). Read only.
+ */
+export async function workdayAccountStepBlank(page: Page): Promise<boolean> {
+  if (!(await shown(page, APPLY_FLOW))) return false;
+  const step = collapse(await visible(page, ACTIVE_STEP).first().innerText({ timeout: 1_000 }).catch(() => ""));
+  if (!isWorkdayAccountStep(step)) return false;
+  if ((await readWorkdayAccountScreen(page)) !== "other") return false;
+  const drawn = [PASSWORD, '[data-automation-id="signInContent"]', '[role="dialog"]', SIGN_IN_LINK, CREATE_LINK,
+    `${APPLY_FLOW} input:not([type="hidden"]), ${APPLY_FLOW} select, ${APPLY_FLOW} textarea`];
+  for (const selector of drawn) if (await shown(page, selector)) return false;
+  return true;
+}
+
 function onHost(page: Page, host: string): boolean {
   try { return new URL(page.url()).hostname === host; } catch { return false; }
 }

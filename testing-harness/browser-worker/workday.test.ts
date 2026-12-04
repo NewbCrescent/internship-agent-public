@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyWorkdayAccountMessage,
   isWorkdayClosedPostingText,
+  isWorkdayLoadFailure,
   isWorkdayMaintenancePage,
   isWorkdayRateLimited,
   isWorkdayUploadStatus,
@@ -251,6 +252,24 @@ describe("Workday career sites", () => {
     expect(isWorkdayRateLimited(jobPage, [])).toBe(false);
     expect(isWorkdayRateLimited("not a url", [approot])).toBe(false);
     expect(isWorkdayRateLimited("file:///tmp/workday-entry.html", ["file:///tmp/x"])).toBe(false);
+  });
+
+  it("reads a network-level request failure only from the career site's own host (Track 150)", () => {
+    const jobPage = "https://fixture.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Intern_R1/apply/applyManually";
+    const panel = "https://fixture.wd5.myworkdayjobs.com/wday/calypso/cxs/account/fixture/External/authproviders?successRedirectUri=x";
+    expect(isWorkdayLoadFailure(jobPage, [{ url: panel, errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(true);
+    expect(isWorkdayLoadFailure("https://FIXTURE.wd5.myworkdayjobs.com/en-US/External/job/Austin-TX/Software-Intern_R1/apply/applyManually", [{ url: panel, errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(true);
+    expect(isWorkdayLoadFailure(jobPage, [{ url: panel, errorText: "net::ERR_INTERNET_DISCONNECTED" }])).toBe(true);
+    expect(isWorkdayLoadFailure(jobPage, [
+      { url: "https://prod-wd5.myworkdaycdn.com/wday/asset/x.js", errorText: "net::ERR_NETWORK_CHANGED" },
+      { url: "https://www.linkedin.com/x", errorText: "net::ERR_NETWORK_CHANGED" }
+    ])).toBe(false);
+    expect(isWorkdayLoadFailure(jobPage, [{ url: panel, errorText: "net::ERR_ABORTED" }])).toBe(false);
+    expect(isWorkdayLoadFailure(jobPage, [{ url: panel, errorText: "net::ERR_BLOCKED_BY_CLIENT" }])).toBe(false);
+    expect(isWorkdayLoadFailure(jobPage, [{ url: panel, errorText: "" }])).toBe(false);
+    expect(isWorkdayLoadFailure(jobPage, [])).toBe(false);
+    expect(isWorkdayLoadFailure("not a url", [{ url: panel, errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(false);
+    expect(isWorkdayLoadFailure("file:///tmp/workday-entry.html", [{ url: "file:///tmp/x", errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(false);
   });
 });
 

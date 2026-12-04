@@ -44,6 +44,10 @@ const RATE_LIMIT_WAIT_PREFIX = "Automatic browser run waiting: ";
 /** Rate-limited waits in the window after which the next rate-limited entry stops the job for the candidate. */
 const RATE_LIMIT_WAITS = 3;
 const RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1_000;
+/** (Track 150) The words every account-load wait and stop carry; the count reads them back from the job's wait events. */
+const WORKDAY_ACCOUNT_LOAD_MARK = "did not draw its Create Account/Sign In form because a request the page made to Workday failed (a network error)";
+/** Account-load waits in the window after which the next such entry stops the job. */
+const ACCOUNT_LOAD_WAITS = 3;
 
 /** Orchestrator helpers the Workday run reuses, passed in to keep one source of truth. */
 export type WorkdayRunDeps = {
@@ -88,20 +92,38 @@ export type WorkdayRunContext = {
 
 export { WorkdaySignInRequired };
 
+/** The job's wait events in the last 24 hours ("Automatic browser run waiting: …") that carry `mark`. */
+function recentWaits(context: WorkdayRunContext, mark: string): number {
+  const since = Date.now() - RATE_LIMIT_WINDOW_MS;
+  return listApplicationEvents(context.database, context.jobId).filter((event) => {
+    const detail = event.detail ?? "";
+    return detail.startsWith(RATE_LIMIT_WAIT_PREFIX) && detail.includes(mark) && Date.parse(event.createdAt) >= since;
+  }).length;
+}
+
 /**
  * Workday answered HTTP 429: a wait the next pass retries (SiteUnavailable, like Track 97's maintenance page), until the
  * job already waited this way RATE_LIMIT_WAITS times in the last 24 hours; then a site-safeguard stop for the candidate.
  */
 function workdayRateLimitError(context: WorkdayRunContext, company: string, applicationUrl: string): SiteUnavailable | WorkdayEntryStopped {
-  const since = Date.now() - RATE_LIMIT_WINDOW_MS;
-  const waits = listApplicationEvents(context.database, context.jobId).filter((event) => {
-    const detail = event.detail ?? "";
-    return detail.startsWith(RATE_LIMIT_WAIT_PREFIX) && detail.includes(WORKDAY_RATE_LIMIT_MARK) && Date.parse(event.createdAt) >= since;
-  }).length;
+  const waits = recentWaits(context, WORKDAY_RATE_LIMIT_MARK);
   if (waits >= RATE_LIMIT_WAITS) {
     return new WorkdayEntryStopped(`${company}'s Workday ${WORKDAY_RATE_LIMIT_MARK} on ${waits + 1} tries in a day instead of opening the application at ${applicationUrl}; the agent never works around a site's rate limit. Open the posting in your own browser to apply.`);
   }
   return new SiteUnavailable(`${company}'s Workday ${WORKDAY_RATE_LIMIT_MARK} instead of opening the application at ${applicationUrl}; the agent waits, and the next pass tries again.`);
+}
+
+/**
+ * (Track 150) Workday's Create Account/Sign In form never drew because a request to its own host failed: a wait the next
+ * pass retries (SiteUnavailable, no hold, so no Workday host is held as an unknown screen), until the job already waited
+ * this way ACCOUNT_LOAD_WAITS times in the last 24 hours; then a stop for the candidate.
+ */
+function workdayAccountLoadError(context: WorkdayRunContext, company: string, applicationUrl: string): SiteUnavailable | WorkdayEntryStopped {
+  const waits = recentWaits(context, WORKDAY_ACCOUNT_LOAD_MARK);
+  if (waits >= ACCOUNT_LOAD_WAITS) {
+    return new WorkdayEntryStopped(`${company}'s Workday ${WORKDAY_ACCOUNT_LOAD_MARK} on ${waits + 1} tries in a day at ${applicationUrl}; the agent stops retrying. Open the posting in your own browser to apply.`);
+  }
+  return new SiteUnavailable(`${company}'s Workday ${WORKDAY_ACCOUNT_LOAD_MARK} at ${applicationUrl}; the agent waits, and the next pass tries again.`);
 }
 
 /**
@@ -137,6 +159,7 @@ export async function walkWorkday(
     });
     const again = await page.enterApplication();
     if (again === "rate-limited") throw workdayRateLimitError(context, company, applicationUrl);
+    if (again === "account-load-failed") throw workdayAccountLoadError(context, company, applicationUrl);
     if (again !== "flow" || await page.signInRequired()) {
       throw new WorkdayAccountHeld(`Workday ${location?.host ?? "site"}: the application did not open after signing in.`);
     }
@@ -148,6 +171,7 @@ export async function walkWorkday(
   // Workday's planned-maintenance page: the site is down for a while, not the posting; the next pass tries again.
   if (entered === "unavailable") throw new SiteUnavailable(`Workday showed its planned-maintenance page ("Workday is currently unavailable") instead of ${company}'s application at ${applicationUrl}; the next pass tries again.`);
   if (entered === "rate-limited") throw workdayRateLimitError(context, company, applicationUrl);
+  if (entered === "account-load-failed") throw workdayAccountLoadError(context, company, applicationUrl);
   if (entered === "challenge") {
     throw new WorkdayEntryStopped(`${company}'s Workday showed a security check instead of the application at ${applicationUrl}; the agent never solves or bypasses CAPTCHAs or bot checks. Open the posting in your own browser to apply.`);
   }

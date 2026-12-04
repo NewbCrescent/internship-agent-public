@@ -25,6 +25,7 @@ import {
   isWorkdayAccountStep,
   readWorkdayAccountScreen,
   requestWorkdayPasswordReset,
+  workdayAccountStepBlank,
   resendWorkdayVerification,
   signInToWorkday,
   type WorkdayAccountOutcome,
@@ -60,9 +61,10 @@ export type WorkdayPage = BrowserPage & {
    * Opens the application (Apply → Apply Manually, or Continue Application for a saved draft) unless it is already open: `closed` when Workday shows its
    * closed-posting page, `challenge` when a security check shows instead (never solved), `unavailable` when Workday
    * shows its planned-maintenance page, `missing` when neither the application nor any of those pages appeared,
-   * `rate-limited` when neither appeared and Workday's own host answered HTTP 429 (too many requests) while the page was open (never worked around).
+   * `rate-limited` when neither appeared and Workday's own host answered HTTP 429 (too many requests) while the page was open (never worked around),
+   * `account-load-failed` when the account step's form never drew while a request to the career site's own host failed at the network level (Track 150; the agent waits and the next pass tries again).
    */
-  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge" | "unavailable" | "rate-limited">;
+  enterApplication(): Promise<"flow" | "sign-in" | "missing" | "closed" | "challenge" | "unavailable" | "rate-limited" | "account-load-failed">;
   activeStep(): Promise<WorkdayStep | null>;
   /** A sign-in or create-account form is showing instead of the application. */
   signInRequired(): Promise<boolean>;
@@ -137,6 +139,11 @@ export function isWorkdayMaintenancePage(url: string, text: string): boolean {
   return /\bworkday is (?:currently unavailable|performing planned maintenance)\b/i.test(text.replace(/\s+/g, " "));
 }
 
+/** An address's host name, lower-cased; empty when it is not an address. */
+const workdayHostOf = (address: string): string => {
+  try { return new URL(address).hostname.toLowerCase(); } catch { return ""; }
+};
+
 /**
  * (Track 129) Workday's career site answered "Too many requests": one of `answered429` (addresses that answered HTTP 429)
  * is on the page's own host. Seen live 2026-12-02: employer-a.wd115's job page stayed on its loading dots after its approot
@@ -144,12 +151,26 @@ export function isWorkdayMaintenancePage(url: string, text: string): boolean {
  * requests got 429. Another host's 429 (a CDN, LinkedIn's widget) never counts. Pure.
  */
 export function isWorkdayRateLimited(pageUrl: string, answered429: ReadonlyArray<string>): boolean {
-  const hostOf = (address: string): string => {
-    try { return new URL(address).hostname.toLowerCase(); } catch { return ""; }
-  };
-  const host = hostOf(pageUrl);
+  const host = workdayHostOf(pageUrl);
   if (!host) return false;
-  return answered429.some((address) => hostOf(address) === host);
+  return answered429.some((address) => workdayHostOf(address) === host);
+}
+
+/** A request the browser could not complete: Playwright's Request.failure() text (Chromium's "net::ERR_…"). */
+export type WorkdayFailedRequest = { url: string; errorText: string };
+
+/**
+ * (Track 150) A request to the career site's own host failed at the network level, neither cancelled (net::ERR_ABORTED)
+ * nor blocked (net::ERR_BLOCKED_BY_…). Seen live 2026-12-04: zebra.wd501's sign-in panel request (/wday/calypso/cxs/
+ * account/…/authproviders) failed with net::ERR_NETWORK_CHANGED and its Create Account/Sign In step never drew.
+ * Another host's failure (a CDN, an analytics tag) never counts. Pure.
+ */
+export function isWorkdayLoadFailure(pageUrl: string, failed: ReadonlyArray<WorkdayFailedRequest>): boolean {
+  const host = workdayHostOf(pageUrl);
+  if (!host) return false;
+  return failed.some((request) => workdayHostOf(request.url) === host
+    && /^net::ERR_[A-Z0-9_]+$/i.test(request.errorText.trim())
+    && !/^net::ERR_(?:ABORTED|BLOCKED_BY_[A-Z0-9_]+)$/i.test(request.errorText.trim()));
 }
 
 /**
@@ -571,6 +592,14 @@ export function createWorkdayPage(page: Page): WorkdayPage {
   page.on("response", (response) => {
     if (response.status() === 429 && answered429.length < 50) answered429.push(response.url());
   });
+  // (Track 150) Requests that failed since this adapter was made (at most 50).
+  const failedRequests: WorkdayFailedRequest[] = [];
+  page.on("requestfailed", (request) => {
+    if (failedRequests.length < 50) failedRequests.push({ url: request.url(), errorText: request.failure()?.errorText ?? "" });
+  });
+  /** (Track 150) The account step drew no form while a request to Workday's own host failed: its sign-in panel never loaded. */
+  const accountLoadFailed = async (): Promise<boolean> =>
+    isWorkdayLoadFailure(page.url(), failedRequests) && await workdayAccountStepBlank(page).catch(() => false);
   const rateLimited = async (): Promise<boolean> => {
     await ensureNameShim(page).catch(() => undefined);
     const timed = await page.evaluate(() => [...performance.getEntriesByType("navigation"), ...performance.getEntriesByType("resource")]
@@ -703,7 +732,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
     },
     enterApplication: async () => {
       if (await page.locator(APPLY_FLOW).count()) {
-        if (await onAccountStep(page)) { await waitForAccountForm(page); return "sign-in"; }
+        if (await onAccountStep(page)) { await waitForAccountForm(page); return (await accountLoadFailed()) ? "account-load-failed" : "sign-in"; }
         return "flow";
       }
       const apply = page.locator(APPLY_BUTTON).first();
@@ -755,7 +784,7 @@ export function createWorkdayPage(page: Page): WorkdayPage {
       ]).catch(() => "missing" as const);
       settled = true;
       if (reached === "missing" && await rateLimited()) return "rate-limited";
-      if (reached === "flow" && await onAccountStep(page)) { await waitForAccountForm(page); return "sign-in"; }
+      if (reached === "flow" && await onAccountStep(page)) { await waitForAccountForm(page); return (await accountLoadFailed()) ? "account-load-failed" : "sign-in"; }
       return reached;
     },
     activeStep: async () => {

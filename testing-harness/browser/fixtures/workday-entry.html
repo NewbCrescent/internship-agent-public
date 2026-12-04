@@ -5,7 +5,7 @@
   <!--
     A fictional Workday-style job page (Track 28). Markers mirror Workday's data-automation-id
     attributes as seen live on 2026-11-25; every name, id, and address here is synthetic.
-    ?entry=open|closed|other-error|security|security-page|continue|maintenance|rate-limited|rate-limited-apply|rate-limited-recovers
+    ?entry=open|closed|other-error|security|security-page|continue|maintenance|rate-limited|rate-limited-apply|rate-limited-recovers|account-load-failed|account-blank|account-failure-recovers
       open (default): the job page with a cookie banner; Apply opens the chooser (Autofill with Resume,
         Apply Manually, Use My Last Application, Apply with LinkedIn); Apply Manually opens the application.
       closed: Workday's own closed-posting page (errorContainer, "The page you are looking for doesn't exist.").
@@ -24,6 +24,15 @@
         HTTP 429 and the page stays blank (as on walmart.wd504, 2026-12-02, Track 129).
       rate-limited-recovers: one data request (sidebar) answers HTTP 429 but the job page opens and Apply Manually opens
         the application as usual (a control, Track 129).
+      account-load-failed: Apply Manually draws the application's Create Account/Sign In step (progress bar "current step
+        1 of 8 Create Account/Sign In" with the captured step names, "Back to Job Posting", the job title, and a loading
+        dot), and the step's sign-in panel request (/wday/calypso/cxs/account/fixture/External/authproviders?fail=1) fails
+        at the network level, so nothing more draws (as on zebra.wd501, 2026-12-04, Track 150; visible text and request
+        address from the capture and its trace; markup not captured). Served only over the routed https address.
+      account-blank: the same blank step, but its panel request answers and still nothing draws (a control: no failed
+        request, Track 150).
+      account-failure-recovers: a data request (/wday/cxs/fixture/External/sidebar?fail=1) fails, then the sign-in form
+        draws as usual (a control, Track 150).
     The page is drawn by script after ~400 ms (Workday renders on the client); clicks redraw after ~300 ms.
   -->
   <header>
@@ -95,6 +104,28 @@
         <h2 data-automation-id="errorMessage">Something went wrong. Please try again.</h2>
       </div>`;
     const loadingDots = '<div data-automation-id="loadingSpinner" role="progressbar"><span></span><span></span></div>';
+    const accountStep = `
+      <div data-automation-id="applyFlowPage">
+        <a href="#">Back to Job Posting</a>
+        <h2>Robotics Software Intern</h2>
+        <ol data-automation-id="progressBar">
+          <li data-automation-id="progressBarActiveStep">current step 1 of 8 Create Account/Sign In</li>
+          <li>step 2 of 8 My Information</li>
+          <li>step 3 of 8 My Experience</li>
+          <li>step 4 of 8 Application Questions 1 of 2</li>
+          <li>step 5 of 8 Application Questions 2 of 2</li>
+          <li>step 6 of 8 Voluntary Disclosures</li>
+          <li>step 7 of 8 Self Identify</li>
+          <li>step 8 of 8 Review</li>
+        </ol>
+        <div data-fixture-panel="account">${loadingDots}</div>
+      </div>`;
+    const signInForm = `
+      <div data-automation-id="signInContent">
+        <input data-automation-id="email" type="email" aria-label="Email Address">
+        <input data-automation-id="password" type="password" aria-label="Password">
+        <button data-automation-id="signInSubmitButton">Sign In</button>
+      </div>`;
     const workdayData = (path) => fetch("/wday/cxs/fixture/External/" + path).then((response) => response.ok, () => false);
 
     if (mode === "rate-limited") {
@@ -120,6 +151,22 @@
       if (id === "applyManually" && mode === "rate-limited-apply") {
         draw("");
         workdayData("userprofile").then((ok) => { if (ok) setTimeout(() => draw(application), 300); });
+        return;
+      }
+      if (id === "applyManually" && mode.startsWith("account-")) {
+        setTimeout(() => {
+          draw(accountStep);
+          const panel = app.querySelector('[data-fixture-panel="account"]');
+          if (mode === "account-load-failed") {
+            fetch("/wday/calypso/cxs/account/fixture/External/authproviders?fail=1")
+              .then((response) => { if (response.ok && panel) panel.innerHTML = signInForm; }, () => undefined);
+          } else if (mode === "account-blank") {
+            fetch("/wday/calypso/cxs/account/fixture/External/authproviders").catch(() => undefined);
+          } else if (mode === "account-failure-recovers") {
+            fetch("/wday/cxs/fixture/External/sidebar?fail=1").catch(() => undefined)
+              .finally(() => { if (panel) panel.innerHTML = signInForm; });
+          }
+        }, 300);
         return;
       }
       const next = id === "adventureButton" ? chooser

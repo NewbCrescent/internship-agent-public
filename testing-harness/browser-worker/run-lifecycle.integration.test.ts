@@ -3087,7 +3087,7 @@ describe("retrying a browser run", () => {
         expect(folders).toHaveLength(1);
         return { folder: folders[0]!, stored: JSON.parse(readFileSync(join(root, folders[0]!, "evidence.json"), "utf8")) as Record<string, unknown> };
       };
-      const entering = (entered: "closed" | "challenge" | "missing" | "unavailable" | "rate-limited") => async () => ({ ...fakeWorkday(), enterApplication: async () => entered });
+      const entering = (entered: "closed" | "challenge" | "missing" | "unavailable" | "rate-limited" | "account-load-failed") => async () => ({ ...fakeWorkday(), enterApplication: async () => entered });
 
       it("skips a posting Workday shows closed as \"Posting closed\", saves workday-entry evidence, and never runs it again", async () => {
         const database = disposableDatabase();
@@ -3235,6 +3235,58 @@ describe("retrying a browser run", () => {
         expect(fifth.stopped[0]!.reason).toContain("own browser");
         expect(fifth.waiting).toEqual([]);
         expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Automatic browser run needs you: ") && detail.includes("rate-limited the agent's browser"))).toBe(true);
+        expect(entryEvidence(dataDir, jobId).stored).toMatchObject({ runId: null, jobId, outcome: "workday-entry" });
+        expect(getDiscoverySkip(database, jobId)).toBeNull();
+        database.close();
+      });
+
+      it("waits when Workday's Create Account/Sign In form never drew because its own request failed, holds nothing, and starts the run again on the next pass (Track 150)", async () => {
+        const database = disposableDatabase();
+        const dataDir = disposableDataDir();
+        const jobId = workdayJob(database);
+        const report = await advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: entering("account-load-failed") });
+        expect(report.stopped).toEqual([]);
+        expect(report.errors).toEqual([]);
+        expect(report.skipped.filter((entry) => entry.jobId === jobId)).toEqual([]);
+        expect(report.waiting).toEqual([{ jobId, siteKey, reason: "site-unavailable", detail: expect.stringContaining("Create Account/Sign In") }]);
+        const details = eventDetails(database, jobId);
+        expect(details.some((detail) => detail.startsWith("Automatic browser run waiting: ") && detail.includes("did not draw its Create Account/Sign In form"))).toBe(true);
+        expect(details.some((detail) => detail.startsWith("Automatic browser run needs you: "))).toBe(false);
+        expect(details.some((detail) => detail.includes("the account step stopped"))).toBe(false);
+        expect(getDiscoverySkip(database, jobId)).toBeNull();
+        refreshApplicationHolds(database, dataDir);
+        expect(listApplicationHolds(database).filter((hold) => hold.jobId === jobId && hold.active === 1)).toEqual([]);
+        // An account-load wait saves no workday-entry evidence.
+        const root = submitEvidenceRoot(dataDir, jobId);
+        expect(existsSync(root) ? readdirSync(root) : []).toEqual([]);
+
+        let opened = 0;
+        const second = await advancePipeline({
+          database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null,
+          openPage: async () => { opened += 1; return fakeWorkday(); }
+        });
+        expect(opened).toBeGreaterThanOrEqual(1);
+        expect(second.started.map((entry) => entry.jobId)).toContain(jobId);
+        expect(second.waiting).toEqual([]);
+        database.close();
+      });
+
+      it("stops on the fourth account-load failure in a day with workday-entry evidence (Track 150)", async () => {
+        const database = disposableDatabase();
+        const dataDir = disposableDataDir();
+        const jobId = workdayJob(database);
+        const pass = () => advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: entering("account-load-failed") });
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const waited = await pass();
+          expect(waited.stopped).toEqual([]);
+          expect(waited.waiting).toEqual([{ jobId, siteKey, reason: "site-unavailable", detail: expect.stringContaining("Create Account/Sign In") }]);
+        }
+        const fourth = await pass();
+        expect(fourth.stopped).toHaveLength(1);
+        expect(fourth.stopped[0]!.reason).toContain("did not draw its Create Account/Sign In form");
+        expect(fourth.stopped[0]!.reason).toContain("own browser");
+        expect(fourth.waiting).toEqual([]);
+        expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Automatic browser run needs you: "))).toBe(true);
         expect(entryEvidence(dataDir, jobId).stored).toMatchObject({ runId: null, jobId, outcome: "workday-entry" });
         expect(getDiscoverySkip(database, jobId)).toBeNull();
         database.close();
