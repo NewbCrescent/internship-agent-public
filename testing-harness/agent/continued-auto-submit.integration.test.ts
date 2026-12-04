@@ -23,12 +23,13 @@ import {
   registerGitHubRepository,
   reviewEvidenceClaim,
   saveBrowserRun,
+  saveBrowserSession,
   saveCandidateFact,
   saveSemanticFit,
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, companyCapReason, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import { AUTO_SUBMIT_EVENT, companyCapReason, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
 import { FORM_CHANGED_FIELD, type BrowserPage, type RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
@@ -44,10 +45,15 @@ import {
   evaluateAndPersistMatch,
   PostingClosed,
   prepareApplication,
+  readSubmitEvidence,
   recheckPausedRuns,
+  sameWorkdayJob,
   savePostSubmitEvidence,
   startBrowserRun,
   UnavailableModelProvider,
+  WORKDAY_BEFORE_REVIEW_ERROR,
+  WORKDAY_BEFORE_REVIEW_NOTE,
+  WORKDAY_REAPPROVAL_LIMIT,
   type PageFactory,
   type PipelineSettings
 } from "@internship-agent/agent";
@@ -436,6 +442,236 @@ describe("answered automatic runs under the auto-submit policy", () => {
     expect(autoSubmitEvents(database, run.jobId)).toHaveLength(1);
     expect(flag.clicked).toBe(false);
     database.close();
+  });
+
+  describe("an earlier policy approval whose Workday walk stopped before Review (Track 147)", () => {
+    // Synthetic, shaped like Samsung <run id>'s 2026-12-03 record; tenant and requisition fictional.
+    const WD_RUN_URL = "https://acme.wd3.myworkdayjobs.com/Acme_Careers/job/100-Main-St-Plano-TX-USA/Data-Engineer-Intern_R100";
+    const WD_CAPTURE_URL = "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Careers/job/100-Main-St%2C-Plano%2C-TX%2C-USA/Data-Engineer-Intern_R100/apply";
+    const SELF_IDENTIFY_TEXT = "Data Engineer Intern\ncompleted step 4 of 6\nVoluntary Disclosures\ncurrent step 5 of 6\nSelf Identify\nstep 6 of 6\nReview\nErrors Found\nError-Date\nThe field Date is required and must have a value.\nBack\nSave and Continue";
+    const ALREADY = "its submission was already approved or attempted, so it is never submitted again automatically.";
+
+    type StoppedOptions = {
+      site?: "workday" | "greenhouse";
+      atsKind?: BrowserRun["atsKind"];
+      cycles?: number;
+      capture?: { url?: string; bodyText?: string; detail?: string } | null;
+      note?: string;
+      extraEvents?: Array<{ detail: string; atSeconds: number; toStatus?: string }>;
+      extraCaptures?: Array<{ outcome: "unknown"; atSeconds: number }>;
+      updatedAtSeconds?: number;
+    };
+
+    function insertEvent(database: DatabaseSync, jobId: string, detail: string, at: string, toStatus = "APPLYING") {
+      database.prepare("INSERT INTO application_events (id, job_id, from_status, to_status, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(randomUUID(), jobId, "APPLYING", toStatus, detail, at);
+    }
+
+    /** An answered automatic run whose policy approvals each ended in Workday's pre-Review failure, then was continued back to Review. */
+    async function stoppedBeforeReview(database: DatabaseSync, dataDir: string, options: StoppedOptions = {}) {
+      const flag = { clicked: false };
+      const { jobId, run } = await answeredRun(database, dataDir, flag);
+      const t = (seconds: number) => new Date(Date.parse(run.createdAt) + 60_000 + seconds * 1_000).toISOString();
+      if (options.site !== "greenhouse") {
+        database.prepare("UPDATE browser_runs SET application_url = ?, ats_kind = ? WHERE id = ?").run(WD_RUN_URL, options.atsKind ?? "workday", run.id);
+      } else if (options.atsKind) {
+        database.prepare("UPDATE browser_runs SET ats_kind = ? WHERE id = ?").run(options.atsKind, run.id);
+      }
+      for (let cycle = 0; cycle < (options.cycles ?? 1); cycle += 1) {
+        const base = 100 * cycle;
+        insertEvent(database, jobId, `${AUTO_SUBMIT_EVENT}: fixture.`, t(base));
+        if (options.capture !== null) {
+          await savePostSubmitEvidence({
+            database, dataDir, run: { id: run.id, jobId }, page: fakePage(), now: new Date(t(base + 55)),
+            evidence: {
+              outcome: "workday-errors", url: options.capture?.url ?? WD_CAPTURE_URL, bodyText: options.capture?.bodyText ?? SELF_IDENTIFY_TEXT,
+              invalidFields: [{ ref: "formField-dateSignedOn", label: "Date", error: "The field Date is required and must have a value." }],
+              alertText: "", challenge: null, detail: options.capture?.detail ?? "Workday could not save Self Identify."
+            }
+          });
+        }
+        insertEvent(database, jobId, options.note ?? WORKDAY_BEFORE_REVIEW_NOTE, t(base + 58));
+      }
+      for (const event of options.extraEvents ?? []) insertEvent(database, jobId, event.detail, t(event.atSeconds), event.toStatus);
+      for (const capture of options.extraCaptures ?? []) {
+        await savePostSubmitEvidence({
+          database, dataDir, run: { id: run.id, jobId }, page: fakePage(), now: new Date(t(capture.atSeconds)),
+          evidence: { outcome: capture.outcome, url: WD_CAPTURE_URL, bodyText: "", invalidFields: [], alertText: "", challenge: null }
+        });
+      }
+      database.prepare("UPDATE browser_runs SET updated_at = ? WHERE id = ?").run(t(options.updatedAtSeconds ?? 600), run.id);
+      return { jobId, run: getBrowserRun(database, run.id)!, flag };
+    }
+
+    it("approves a Workday run again when its only earlier approval is proven to have stopped before Review", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { run } = await stoppedBeforeReview(database, dataDir);
+      expect(run).toMatchObject({ status: "awaiting-approval", submissionApprovedAt: null, atsKind: "workday", applicationUrl: WD_RUN_URL });
+      expect(continuedAutoSubmitBlocker(database, dataDir, run)).toBeNull();
+      expect(continuedAutoSubmitRuns(database, dataDir).map((entry) => entry.id)).toEqual([run.id]);
+      database.close();
+    });
+
+    it("approves it again after two proven approvals but not after three", async () => {
+      const twice = disposableDatabase();
+      const twiceDir = disposableDirectory("internship-agent-continued-data-");
+      const { run: two } = await stoppedBeforeReview(twice, twiceDir, { cycles: 2 });
+      expect(continuedAutoSubmitBlocker(twice, twiceDir, two)).toBeNull();
+      twice.close();
+
+      const thrice = disposableDatabase();
+      const thriceDir = disposableDirectory("internship-agent-continued-data-");
+      const { run: three } = await stoppedBeforeReview(thrice, thriceDir, { cycles: WORKDAY_REAPPROVAL_LIMIT + 1 });
+      expect(continuedAutoSubmitBlocker(thrice, thriceDir, three)).toBe(ALREADY);
+      expect(continuedAutoSubmitRuns(thrice, thriceDir)).toEqual([]);
+      thrice.close();
+    });
+
+    it.each([
+      ["a run on another site", { site: "greenhouse" }],
+      ["no workday-errors capture", { capture: null }],
+      ["a capture of another Workday job", { capture: { url: "https://acme.wd3.myworkdayjobs.com/en-US/Acme_Careers/job/100-Main-St%2C-Plano%2C-TX%2C-USA/Data-Engineer-Intern_R101/apply" } }],
+      ["a capture of the Review step", { capture: { detail: "Workday could not save Review." } }],
+      ["confirmation text in the capture", { capture: { bodyText: `${SELF_IDENTIFY_TEXT}\nApplication submitted` } }],
+      ["another submit failure after the approval", { note: "Automatic submission failed: The Workday footer button is not Submit; the run is not on the Review step." }],
+      ["a possible-submission note after the approval", { extraEvents: [{ detail: `${POSSIBLE_SUBMISSION_NOTE}fixture.`, atSeconds: 59 }] }],
+      ["a SUBMITTED event after the approval", { extraEvents: [{ detail: "Submitted on Workday with confirmation: fixture.", atSeconds: 59, toStatus: "SUBMITTED" }] }],
+      ["post-submit evidence after the approval", { extraCaptures: [{ outcome: "unknown", atSeconds: 56 }] }],
+      ["a run not continued since the failure", { updatedAtSeconds: 30 }]
+    ] as Array<[string, StoppedOptions]>)("keeps the run out of the sweep with %s", async (_name, options) => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { run } = await stoppedBeforeReview(database, dataDir, options);
+      expect(continuedAutoSubmitBlocker(database, dataDir, run)).toBe(ALREADY);
+      expect(continuedAutoSubmitRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it("still refuses a SmartRecruiters run", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { run } = await stoppedBeforeReview(database, dataDir, { atsKind: "smartrecruiters" });
+      expect(continuedAutoSubmitBlocker(database, dataDir, run)).toContain("SmartRecruiters application sites are recognized");
+      expect(continuedAutoSubmitRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it("still refuses a proven run with an active possible-submission hold", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await stoppedBeforeReview(database, dataDir);
+      reconcileApplicationHolds(database, () => ({
+        observations: [{ jobId, runId: run.id, owner: "manager", reason: "possible-submission", identity: "fixture", evidenceRef: null, sourceEventId: null }],
+        resolved: new Set<string>()
+      }), new Date().toISOString());
+      expect(continuedAutoSubmitBlocker(database, dataDir, run)).toBe("it may already have reached the site.");
+      expect(continuedAutoSubmitRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it("still refuses it in manual checklist mode", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { run } = await stoppedBeforeReview(database, dataDir);
+      process.env.INTERNSHIP_AGENT_MANUAL_ONLY = "1";
+      expect(continuedAutoSubmitBlocker(database, dataDir, run)).toBe("manual checklist mode is on.");
+      expect(continuedAutoSubmitRuns(database, dataDir)).toEqual([]);
+      database.close();
+    });
+
+    it("matches Workday job URLs by host, site, and requisition", () => {
+      expect(sameWorkdayJob(WD_RUN_URL, WD_CAPTURE_URL)).toBe(true);
+      expect(sameWorkdayJob(WD_RUN_URL, WD_CAPTURE_URL.replace("_R100", "_R101"))).toBe(false);
+      expect(sameWorkdayJob(WD_RUN_URL, "https://other.wd3.myworkdayjobs.com/en-US/Acme_Careers/job/x/Data-Engineer-Intern_R100/apply")).toBe(false);
+      expect(sameWorkdayJob(WD_RUN_URL, "https://boards.greenhouse.io/example/jobs/2")).toBe(false);
+    });
+
+    it("re-approves and submits once a Workday run whose policy submit stopped before Review, after a continue reaches Review again", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const WD_E2E_URL = "https://acme.wd5.myworkdayjobs.com/External/job/US-CA/Data-Engineer-Intern_R200";
+      const jobId = seededJob(database);
+      database.prepare("UPDATE jobs SET source_url = ? WHERE id = ?").run(WD_E2E_URL, jobId);
+      saveBrowserSession(database, { site: "workday:acme.wd5.myworkdayjobs.com/External", status: "connected", detail: "Signed in.", checkedAt: new Date().toISOString() });
+
+      const steps: Array<{ name: string; controls: RawControl[] }> = [
+        { name: "My Information", controls: [{ tag: "input", type: "email", id: "formField-emailAddress", label: "Email", required: true }] },
+        { name: "Review", controls: [] }
+      ];
+      const state = { reviewReached: false, settled: false, clicks: 0, submitted: false };
+      const refusal = "The field Email is required and must have a value.";
+      const factory: PageFactory = async () => {
+        let index = 0;
+        const page = {
+          ...fakePage(),
+          url: () => WD_E2E_URL,
+          title: async () => "Workday",
+          collectControls: async () => steps[index]!.controls,
+          bodyText: async () => (state.submitted ? "Application Submitted. Thank you for applying." : "My Information\nSave and Continue"),
+          enterApplication: async () => "flow" as const,
+          signInRequired: async () => false,
+          activeStep: async () => {
+            if (steps[index]!.name === "Review") state.reviewReached = true;
+            return { index: index + 1, total: steps.length, name: steps[index]!.name };
+          },
+          footerAction: async () => (steps[index]!.name === "Review" ? "Submit" : "Save and Continue"),
+          fillHistory: async () => null,
+          backTo: async () => false,
+          nextStep: async () => {
+            if (state.reviewReached && !state.settled) {
+              return { moved: false, errors: [refusal], details: [{ fieldId: "formField-emailAddress", label: "Email", text: refusal, source: "field" as const }] };
+            }
+            index += 1;
+            return { moved: true, errors: [] };
+          },
+          clickSubmit: async () => { state.clicks += 1; state.submitted = true; }
+        };
+        return page as unknown as BrowserPage;
+      };
+
+      // Pass 1: the start reaches Review, the policy approves, and the submit walk is refused before Review.
+      const first = await pass(database, dataDir, factory);
+      expect(first.submitted).toEqual([]);
+      expect(state.clicks).toBe(0);
+      expect(first.errors).toContain(`Automatic submission failed for ${jobId}: ${WORKDAY_BEFORE_REVIEW_ERROR}`);
+      const runs = listBrowserRuns(database, jobId);
+      expect(runs).toHaveLength(1);
+      const run = runs[0]!;
+      expect(run).toMatchObject({ applicationUrl: WD_E2E_URL, status: "paused-needs-input" });
+      expect(autoSubmitEvents(database, jobId)).toHaveLength(1);
+      // The literal the proof waits for is the one the submit walk throws.
+      expect(listApplicationEvents(database, jobId).some((event) => event.detail === WORKDAY_BEFORE_REVIEW_NOTE)).toBe(true);
+      const captures = readSubmitEvidence(dataDir, run);
+      expect(captures.map((capture) => [capture.outcome, capture.detail])).toEqual([["workday-errors", "Workday could not save My Information."]]);
+
+      // The candidate's settlement: Workday now saves the step, and the error pause is closed without an answer (as Track 136 leaves it).
+      state.settled = true;
+      updateBrowserRun(database, run.id, { pauses: run.pauses.map((pause) => (pause.status === "open" ? { ...pause, status: "answered" as const, answer: null } : pause)) });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+
+      // Pass 2: the continue reaches Review again and the policy approves and submits it, once.
+      const second = await pass(database, dataDir, factory);
+      expect(second.errors).toEqual([]);
+      expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+      expect(second.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("Application Submitted") }]);
+      expect(state.clicks).toBe(1);
+      expect(getBrowserRun(database, run.id)?.status).toBe("submitted");
+      expect(getJobPosting(database, jobId)?.status).toBe("SUBMITTED");
+      const approvals = autoSubmitEvents(database, jobId);
+      expect(approvals).toHaveLength(2);
+      const failure = listApplicationEvents(database, jobId).find((event) => event.detail === WORKDAY_BEFORE_REVIEW_NOTE)!;
+      expect(approvals[1]!.createdAt > failure.createdAt).toBe(true);
+      // The approval is the policy's, never the candidate's.
+      expect(listApplicationEvents(database, jobId).some((event) => event.toStatus === "APPROVED")).toBe(false);
+
+      const third = await pass(database, dataDir, factory);
+      expect(third.submitted).toEqual([]);
+      expect(autoSubmitEvents(database, jobId)).toHaveLength(2);
+      expect(state.clicks).toBe(1);
+      database.close();
+    });
   });
 
   describe("re-checks the target, AI fit, company cap, and graduation profile on the later pass", () => {

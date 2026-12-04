@@ -16,7 +16,7 @@ Fix (Track 136):
 - `recheckRunPauses` (packages/agent `src/browser-orchestrator.ts`) settles the open CC-305 error once per run under the attestation setting when the existing planner authorizes the signature date, writing the answered pause with no answer and its run-specific marker (`signatureDateEventDetail`, packages/agent `src/pause-recheck.ts`) in the same transaction.
 - `pnpm questions:recheck` prints this as `Q<n> signature_date` with its own count line.
 - A later eligible pipeline pass can continue with the existing Workday account gate (Track 93) and the walk can enter the current date again.
-- The earlier approval still keeps this run out of the automatic-submission sweep.
+- The earlier approval still keeps this run out of the automatic-submission sweep (Track 147 lets the sweep approve it again once that approval is proven unsubmitted: bugs/open/an-earlier-auto-submit-approval-whose-workday-walk-stopped-before-review-kept-the-run-from-the-sweep.md).
 - After a Workday sign-in stop, `pnpm run:answer` describes conditional continuation with auto-apply enabled or gives instructions for the candidate to continue after Open sign-in.
 
 Regressions: the Track 136 cases in `pnpm test:agent:continued`, the Track 136 case in `pnpm test:domain` (`testing-harness/domain/question-answer-memory.test.ts`), and the Track 136 assertion in `pnpm test:browser-worker:local` (`testing-harness/browser-worker/run-lifecycle.integration.test.ts`).
@@ -24,6 +24,8 @@ Regressions: the Track 136 cases in `pnpm test:agent:continued`, the Track 136 c
 fixture: modelled (synthetic run rows shaped like <run id>'s pause record and timeline, 2026-12-03; no page involved)
 
 Resolved once a pass continues Samsung <run id> to Review after `pnpm questions:recheck --apply`.
+
+Resolved 2026-12-03 (live): after <run id>'s renewed date pause was settled under date entry 2 (21:36:25.130Z), the 21:45Z pass continued <run id> with the existing Workday account (signed in 21:46:46.838Z) to Review (awaiting approval at 21:47:35.550Z; pass log 21:51:12.587Z), and Member Solutions <run id>, settled the same way at 21:36:25.256Z, was continued, approved by the policy, and recorded submitted at 21:49:13.086Z.
 
 Live follow-up (2026-12-03): <run id> recorded its settlement at 12:34:22.982Z, and the scheduled pass continued with the existing Workday account. Workday refused to save Self Identify and flagged `formField-dateSignedOn` as required again (workday-errors capture at 12:36:57.457Z). The once-per-run guard left the renewed Date pause open, and the run did not reach Review. The screenshot and action trace were saved. The page closed without a separate stop-region capture or a DOM snapshot of the date container.
 

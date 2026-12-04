@@ -13,11 +13,14 @@ import {
   listJobSummaries,
   type ApplicationHold
 } from "@internship-agent/db";
+import { readConfirmationFromText } from "@internship-agent/browser";
 import {
   AUTO_SUBMIT_EVENT,
   AUTOMATIC_START_MARK,
   autoSubmitBlockers,
+  isPossibleSubmissionNote,
   manualOnly,
+  parseWorkdayUrl,
   profileOfRun,
   runStartedByPipeline,
   type BrowserRun
@@ -26,7 +29,7 @@ import {
 import { mayHaveSubmitted } from "./application-holds";
 import { profileLabel, type CompanyStanding } from "./company-policy";
 import { unverifiedRequirements } from "./fit-pursuit";
-import { readSubmitEvidence } from "./submit-evidence";
+import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } from "./submit-evidence";
 
 /**
  * Runs the pipeline started that reach the submit step clean after their
@@ -43,6 +46,99 @@ import { readSubmitEvidence } from "./submit-evidence";
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
 export const ANSWERED_CONTINUE_FAILURE = "Automatic browser run failed: the answered run could not be continued: ";
+
+/** (Track 147) What `submitBrowserRun` throws when a Workday submit walk returns before Review (browser-orchestrator.ts, the same literal). */
+export const WORKDAY_BEFORE_REVIEW_ERROR = "Workday asked for more before Review. Answer the new questions, continue the run, and approve again.";
+/** (Track 147) The pass's timeline note for it: submitAutomatically's "Automatic submission failed: " prefix and the error. */
+export const WORKDAY_BEFORE_REVIEW_NOTE = `Automatic submission failed: ${WORKDAY_BEFORE_REVIEW_ERROR}`;
+/** (Track 147) How many earlier policy approvals of one run may be proven never to have submitted; with more, the run waits for the candidate. */
+export const WORKDAY_REAPPROVAL_LIMIT = 2;
+
+const SUBMIT_FAILURE_PREFIX = "Automatic submission failed: ";
+/** Capture outcomes a Workday walk saves before any submit click. */
+const WORKDAY_STOP_OUTCOMES: ReadonlySet<string> = new Set(["workday-errors", "workday-account", "workday-entry"]);
+/** The detail of a workday-errors capture (browser-orchestrator.ts workdayErrorsDetail). */
+const WORKDAY_STEP_NOT_SAVED = /^Workday could not save (.+)\.$/;
+
+/** The requisition segment of a Workday job URL (the one before `apply`, else the last), decoded; null when it is not a Workday job URL. */
+function workdayJobSlug(url: string): string | null {
+  const path = parseWorkdayUrl(url)?.jobPath;
+  if (!path) return null;
+  const segments = path.split("/").filter(Boolean).map((segment) => {
+    try { return decodeURIComponent(segment); } catch { return segment; }
+  });
+  const apply = segments.findIndex((segment) => segment.toLowerCase() === "apply");
+  const slug = apply === -1 ? segments.at(-1) : apply > 0 ? segments[apply - 1] : undefined;
+  return slug ? slug : null;
+}
+
+/** (Track 147) Whether two URLs name the same Workday job: the same host and career site and the same requisition segment (locale, encoding, and `/apply…` ignored). Pure. */
+export function sameWorkdayJob(runUrl: string, captureUrl: string): boolean {
+  const run = parseWorkdayUrl(runUrl);
+  const capture = parseWorkdayUrl(captureUrl);
+  if (!run || !capture || run.host !== capture.host || run.site !== capture.site) return false;
+  const slug = workdayJobSlug(runUrl);
+  return slug !== null && slug === workdayJobSlug(captureUrl);
+}
+
+type TimelineEvent = { detail: string | null; toStatus: string; createdAt: string };
+type RunCapture = Pick<StoredSubmitEvidence, "outcome" | "url" | "text" | "challenge" | "detail" | "capturedAt">;
+
+/**
+ * (Track 147) Whether every auto-submit policy approval logged since the run began is proven never to have submitted,
+ * so the sweep may approve the run again; true when none was logged. Only a Workday run (its URL and confirmed kind)
+ * that is back at the submit step with no standing approval qualifies, with at most WORKDAY_REAPPROVAL_LIMIT earlier
+ * approvals, each of which, up to the next approval: logged WORKDAY_BEFORE_REVIEW_NOTE (submitBrowserRun throws it only
+ * when the walk returned before Review, and the walk clicks Submit only on Review) and no other submit outcome (another
+ * failure, a possible-submission note, post-submit evidence, a SUBMITTED event); kept only Workday stop captures, one of
+ * them a workday-errors capture of the same Workday job, taken at or after the approval and by the note, of a step other
+ * than Review, with no challenge and no confirmation text; and was followed by an update of the run after the note (a
+ * Workday run gets back to awaiting-approval only through a continue that reached Review). Every other sweep check
+ * still applies. Pure.
+ */
+export function workdayApprovalsNeverSubmitted(
+  run: Pick<BrowserRun, "applicationUrl" | "atsKind" | "status" | "submissionApprovedAt" | "createdAt" | "updatedAt">,
+  timeline: ReadonlyArray<TimelineEvent>,
+  captures: ReadonlyArray<RunCapture>
+): boolean {
+  const time = (iso: string) => Date.parse(iso);
+  const created = time(run.createdAt);
+  const updated = time(run.updatedAt);
+  if (Number.isNaN(created) || Number.isNaN(updated)) return false;
+  // An approval whose time cannot be read is kept, and refused below.
+  const approvals = timeline
+    .filter((event) => (event.detail ?? "").startsWith(AUTO_SUBMIT_EVENT) && !(time(event.createdAt) < created))
+    .sort((a, b) => time(a.createdAt) - time(b.createdAt));
+  if (approvals.length === 0) return true;
+  if (approvals.length > WORKDAY_REAPPROVAL_LIMIT || approvals.some((event) => Number.isNaN(time(event.createdAt)))) return false;
+  if (run.atsKind !== "workday" || parseWorkdayUrl(run.applicationUrl) === null) return false;
+  if (run.status !== "awaiting-approval" || run.submissionApprovedAt !== null) return false;
+  return approvals.every((approval, index) => {
+    const from = time(approval.createdAt);
+    const next = approvals[index + 1];
+    const until = next ? time(next.createdAt) : Number.POSITIVE_INFINITY;
+    const within = (iso: string) => {
+      const at = time(iso);
+      return !Number.isNaN(at) && at >= from && at < until;
+    };
+    const outcomes = timeline.filter((event) => within(event.createdAt) && (event.toStatus === "SUBMITTED"
+      || isPossibleSubmissionNote(event.detail)
+      || (event.detail ?? "").startsWith(SUBMIT_FAILURE_PREFIX)
+      || (event.detail ?? "").startsWith(SUBMIT_EVIDENCE_EVENT)));
+    if (outcomes.length === 0 || outcomes.some((event) => event.detail !== WORKDAY_BEFORE_REVIEW_NOTE)) return false;
+    const failedAt = Math.max(...outcomes.map((event) => time(event.createdAt)));
+    if (!(updated > failedAt)) return false;
+    const taken = captures.filter((capture) => within(capture.capturedAt));
+    if (taken.some((capture) => !WORKDAY_STOP_OUTCOMES.has(capture.outcome))) return false;
+    return taken.some((capture) => {
+      const step = WORKDAY_STEP_NOT_SAVED.exec(capture.detail ?? "")?.[1]?.trim();
+      return capture.outcome === "workday-errors" && time(capture.capturedAt) <= failedAt
+        && step !== undefined && step !== "" && !/^review$/i.test(step)
+        && sameWorkdayJob(run.applicationUrl, capture.url) && capture.challenge === null
+        && readConfirmationFromText(capture.text) === null;
+    });
+  });
+}
 
 /**
  * Whether the pipeline started this run. Unlike `runStartedByPipeline` alone
@@ -73,13 +169,13 @@ export function continuedAutoSubmitBlocker(
   }
   const blockers = autoSubmitBlockers(run);
   if (blockers.length > 0) return blockers.join(" ");
-  if (run.submissionApprovedAt !== null || listApplicationEvents(database, run.jobId)
-    .some((event) => event.detail?.startsWith(AUTO_SUBMIT_EVENT) && event.createdAt >= run.createdAt)) {
+  // Track 147: an earlier policy approval keeps the run out unless its Workday walk is proven to have stopped before Review.
+  const evidence = readSubmitEvidence(dataDir, run);
+  if (run.submissionApprovedAt !== null || !workdayApprovalsNeverSubmitted(run, listApplicationEvents(database, run.jobId), evidence)) {
     return "its submission was already approved or attempted, so it is never submitted again automatically.";
   }
   // Any post-submit evidence of this run counts, field errors included: stricter than application-holds'
   // explainsPriorSubmit on purpose, so a run whose submit was ever clicked is never re-submitted automatically.
-  const evidence = readSubmitEvidence(dataDir, run);
   if (mayHaveSubmitted(run, evidence) || applicationReceiptConfirmed(database, run.id)
     || holds.some((hold) => hold.jobId === run.jobId && Boolean(hold.active) && hold.reason === "possible-submission")) {
     return "it may already have reached the site.";

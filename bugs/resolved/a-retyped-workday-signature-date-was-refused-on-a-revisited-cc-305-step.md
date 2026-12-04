@@ -34,6 +34,8 @@ fixture: captured 2026-12-03 (Track 143: the Date container markup from run <run
 
 Resolved once a live continue or submit with the Track 143 entry saves Self Identify on Samsung <run id> or Member Solutions <run id>.
 
+Resolved 2026-12-03 (live, Track 143 entry): on the 21:45Z pass Member Solutions <run id>, whose date was settled under date entry 2 at 21:36:25.256Z, was continued to Review, approved by the auto-submit policy at 21:48:24.850Z, and its submit walk passed Self Identify again and was recorded submitted at 21:49:13.086Z; Samsung <run id>'s continue saved Self Identify and reached Review (awaiting approval at 21:47:35.550Z; pass log 21:51:12.587Z "continued Samsung — Data Engineer Intern: awaiting-approval"); neither run saved a workday-errors capture or a run trace on that pass.
+
 Not fixed here: Littelfuse <run id> (awaiting approval) will revisit its CC-305 step on its submit walk. If Workday refuses the Date again, capture the date container's DOM while the page is open for a captured fixture.
 
 ## Refuted causes

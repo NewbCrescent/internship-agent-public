@@ -11,7 +11,7 @@ Since Track 136, under `INTERNSHIP_AGENT_SIGN_ATTESTATIONS=1`, `pnpm questions:r
 Since Track 143 the settlement marker names the date entry, so a run settled before the entry changed can be settled once more under the new one.
 A later eligible continue can enter the current date through the existing attestation planner.
 A second refusal on the same run, or a refusal with the setting off, remains an open fault.
-The automatic-submission sweep still blocks a run with a prior automatic approval.
+The automatic-submission sweep still blocks a run with a prior automatic approval, unless that approval's Workday submit walk is proven to have stopped before Review and the run was continued back to Review since (Track 147, `070-target-auto-submit-and-the-list-doorbell.md`).
 Any other Workday error (for example "Select a value.") stays a fault filed under "needs a fix".
 The stop re-check (`pnpm questions:recheck`) may settle a required-field error pause from the saved answers, planned and logged by the field's own label under the field's own id; the AI pause review never sees a Workday error pause.
 An answered unattributed error pause that names its field (UMB's relocation locations) answers that field by its label on the next walk (`workdayErrorLabelAnswerKey`).
