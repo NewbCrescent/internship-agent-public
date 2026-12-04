@@ -950,6 +950,30 @@ export const suiteManifest = [
     description: "Track 113 in real Chromium against fictional, modelled fixtures (a Fixture Labs form and a cross-origin \"fixture challenge\" frame at a reCAPTCHA-shaped address; no network; the context traced with screenshots): the run's challenge read hands the page to the candidate and streams it as DevTools screencast JPEG frames; nothing clicks the challenge by itself; a press on the form's Submit and a key are refused; the candidate's relayed press and release is exactly one trusted click that clears it; an idle turn gives up and the challenge stays; after the agent's submit click the solve sends the form 6 s later and submitAndConfirm still confirms with one agent click (its wait restarts after the candidate's turn); while watching, the candidate's own relayed Submit click sends a form that came back (the page counts two clicks, the agent one); a checkbox widget that stays visible counts as solved by its filled token box, while the page read without a handoff still reports it. Track 114 (f)/(g) (fixture: modelled from the 2026-11-30 Lutron capture): an iCIMS-shaped account step in the career-site wrapper's content frame shows an invisible-hCaptcha-shaped challenge after Next; the account step hands it over, a click outside it is refused, the candidate's relay reaches the frame nested in the content frame as one trusted click, and the account is created and the application reached with no second Next or create click; an idle turn holds the host as before. Track 116 (h): on a Lever-shaped form (an hCaptcha-shaped frame address and an h-captcha-response box) whose solve sends nothing, the agent clicks Submit exactly once more after the solve under the policy's option and reads the confirmation (two agent clicks, two page clicks, one trusted click on the challenge), and without the option the tab is told to ask the candidate. Track 127 (i) (fixture: modelled from the 2026-12-02 Lifeway trace/screenshot): when an invisible-hCaptcha challenge on iCIMS's email step disables Next (`?fixture=invisible-disabled`) and clears without solving, the retried email step sees Next disabled and preserves `hold.kind = \"captcha\"` instead of `\"unexpected\"`."
   },
   {
+    id: "sign-in-session",
+    features: ["dashboard", "browser", "database"],
+    tier: "local",
+    script: "test:agent:sign-in:local",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 120_000,
+    reportPrefixes: [],
+    description: "Track 155 against disposable workspaces with a stub window and surface (no browser): the sign-in observation reads the choices, the form, another page, and nothing decisive, and never reads a visible password field as the form; a session refuses with no hold at the host, a second session, and a service with no display; waits for the pipeline lock (Cancel there opens and records nothing); relays only the candidate's clicks, keys, and text (nothing before a frame, a release without a press refused) at scaled coordinates; follows a switched page (a popup); ends by itself on two form reads, records signin:{host} connected, requeues the held job, closes the window, and releases the lock; Done records the last decisive read (choices signed_out, another page connected, none unknown); ends after the idle time; and stores nothing the candidate typed in events, session rows, the view, or any file."
+  },
+  {
+    id: "sign-in-session-fixture",
+    features: ["dashboard", "browser"],
+    tier: "browser",
+    script: "test:browser:sign-in-session",
+    requires: ["node", "pnpm", "node-sqlite", "playwright-chromium"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 300_000,
+    reportPrefixes: ["SIGN_IN_SESSION_REPORT"],
+    description: "Track 155 in real Chromium through openSignInWindow and startSignInSession against fictional, modelled fixtures (a Microsoft-Careers-shaped sign-in-choices page at careers.fixture-signin.test, a fictional identity provider, every request routed, no network, HEADLESS=1): the relayed click opens the provider's popup and the stream follows it, the relayed email reaches its field, the apply page then shows the form and the session ends by itself connected, requeues the held job, releases the lock, stores the typed text nowhere outside the browser profile, and the profile shows the form when opened again; Done on the same-tab provider records signed_out; a create-account page with a password field on the apply host never ends the session by itself."
+  },
+  {
     id: "browser-fixture-run",
     features: ["browser", "profile"],
     tier: "browser",

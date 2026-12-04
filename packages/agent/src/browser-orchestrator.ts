@@ -774,7 +774,7 @@ async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
 
 /** (Track 153) The stop for a no-form page that offers only named sign-in choices; application-holds.ts reads it (isSignInChoicesStop). */
 export function signInChoicesReason(url: string, choices: ReadonlyArray<string>): string {
-  return `No application form was reached at ${url}: the page shows only sign-in choices (${choices.map((choice) => `"${choice}"`).join(", ")}), and the agent does not sign in or create accounts for you. Sign in at ${hostOf(url)} in the agent's browser, then start the run yourself.`;
+  return `No application form was reached at ${url}: the page shows only sign-in choices (${choices.map((choice) => `"${choice}"`).join(", ")}), and the agent does not sign in or create accounts for you. Sign in at ${hostOf(url)} in the agent's browser from the dashboard's Sign-ins page; the next pass then starts it again.`;
 }
 
 /** A no-form page that offers only named sign-in choices (Microsoft Careers' apply page): named as a sign-in step instead of an Apply button the agent may have missed. */

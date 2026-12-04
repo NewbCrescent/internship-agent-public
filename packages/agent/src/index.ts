@@ -33,6 +33,8 @@ export * from "./answer-inbox";
 export * from "./captcha-handoff";
 export * from "./captcha-holds";
 export * from "./captcha-session";
+export * from "./sign-in-holds";
+export * from "./sign-in-session";
 export * from "./concurrency";
 export * from "./model/rate-limiter";
 export * from "./pipeline-lock";

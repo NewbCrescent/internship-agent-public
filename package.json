@@ -90,6 +90,7 @@
     "test:agent:aliases:local": "pnpm --filter @internship-agent/agent test:aliases:local",
     "test:agent:answer-inbox:local": "pnpm --filter @internship-agent/agent test:answer-inbox:local",
     "test:agent:captcha-session:local": "pnpm --filter @internship-agent/agent test:captcha-session:local",
+    "test:agent:sign-in:local": "pnpm --filter @internship-agent/agent test:sign-in:local",
     "test:agent:pause-review:local": "pnpm --filter @internship-agent/agent test:pause-review:local",
     "test:agent:profile-coursework": "pnpm --filter @internship-agent/agent test:profile-coursework",
     "test:agent:profile-address": "pnpm --filter @internship-agent/agent test:profile-address",
@@ -132,6 +133,7 @@
     "test:browser:stop-evidence": "tsx testing-harness/browser/stop-evidence-run.ts",
     "test:browser:oracle-apply": "tsx testing-harness/browser/oracle-apply-run.ts",
     "test:browser:captcha-handoff": "tsx testing-harness/browser/captcha-handoff-run.ts",
+    "test:browser:sign-in-session": "tsx testing-harness/browser/sign-in-session-run.ts",
     "test:harness": "node --test testing-harness/harness/*.test.mjs",
     "test:browser": "node testing-harness/browser/run.mjs",
     "verify:fit:model": "tsx --env-file-if-exists=.env testing-harness/matching/semantic-fit-model.acceptance.ts"

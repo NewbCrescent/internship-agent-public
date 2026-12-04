@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -40,6 +41,7 @@ import {
   seedDevelopmentData
 } from "@internship-agent/db";
 
+const MIGRATIONS = fileURLToPath(new URL("../../packages/db/migrations/", import.meta.url));
 const temporaryDirectories: string[] = [];
 
 afterEach(() => {
@@ -174,6 +176,25 @@ describe("base resumes and browser sessions", () => {
     saveBrowserSession(database, { site: "handshake", status: "signed_out", detail: "Login page.", checkedAt: "2026-09-22T12:00:00.000Z" });
     saveBrowserSession(database, { site: "handshake", status: "connected", detail: "Signed in.", checkedAt: "2026-09-22T12:05:00.000Z" });
     expect(getBrowserSession(database, "handshake")).toMatchObject({ status: "connected", checkedAt: "2026-09-22T12:05:00.000Z" });
+    database.close();
+  });
+
+  it("keeps one row per sign-in-choices host (migration 0039, Track 155)", () => {
+    const { database } = temporaryDatabase();
+    const site = "signin:careers.fixturesoft.example";
+    saveBrowserSession(database, { site, status: "connected", detail: "Signed in at careers.fixturesoft.example.", checkedAt: "2026-12-04T12:00:00.000Z" });
+    expect(getBrowserSession(database, site)).toEqual({ site, status: "connected", detail: "Signed in at careers.fixturesoft.example.", checkedAt: "2026-12-04T12:00:00.000Z" });
+    const insert = database.prepare("INSERT INTO browser_sessions (site, status, detail, checked_at) VALUES (?, 'unknown', 'Fixture.', '2026-12-04T12:00:00.000Z')");
+    expect(() => insert.run("signin:")).toThrow();
+    expect(() => insert.run("lever")).toThrow();
+
+    // Running the rebuild again keeps every kind of row.
+    saveBrowserSession(database, { site: "handshake", status: "signed_out", detail: "Login page.", checkedAt: "2026-12-04T12:01:00.000Z" });
+    saveBrowserSession(database, { site: "workday:fixture.wd1.myworkdayjobs.com/External", status: "connected", detail: "Signed in.", checkedAt: "2026-12-04T12:02:00.000Z" });
+    database.exec(readFileSync(join(MIGRATIONS, "0039_sign_in_sessions.sql"), "utf8"));
+    expect((database.prepare("SELECT site FROM browser_sessions ORDER BY site").all() as Array<{ site: string }>).map((row) => row.site))
+      .toEqual(["handshake", site, "workday:fixture.wd1.myworkdayjobs.com/External"]);
+    expect(getBrowserSession(database, site)?.status).toBe("connected");
     database.close();
   });
 });

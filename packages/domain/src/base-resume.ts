@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { SIGN_IN_SITE_KEY } from "./sign-in-session";
+
 /**
  * Candidate-supplied base resumes. The file bytes stay in the profile's local
  * data directory; the database keeps the channel, checksum, and size so an
@@ -49,10 +51,14 @@ export const candidateDocumentSchema = z.object({
   supersededAt: z.iso.datetime().nullable()
 });
 
-/** Handshake, or one Workday career site (`workday:{host}/{site}`); each keeps its own sign-in. */
+/**
+ * Handshake, one Workday career site (`workday:{host}/{site}`), or one host whose apply page offered only sign-in choices
+ * (`signin:{host}`, Track 155); each keeps its own sign-in.
+ */
 export const browserSessionSiteSchema = z.union([
   z.literal("handshake"),
-  z.string().regex(/^workday:[a-z0-9-]+\.wd\d{1,3}\.myworkdayjobs\.com\/[A-Za-z0-9_-]+$/)
+  z.string().regex(/^workday:[a-z0-9-]+\.wd\d{1,3}\.myworkdayjobs\.com\/[A-Za-z0-9_-]+$/),
+  z.string().regex(SIGN_IN_SITE_KEY)
 ]);
 export const browserSessionStatusSchema = z.enum(["connected", "signed_out", "unknown"]);
 

@@ -32,13 +32,14 @@ import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopp
   WorkdayAccountHeld, WorkdaySignInRequired, type PageFactory, type PdfRenderer } from "./browser-orchestrator";
 import { resolveWorkdayAccounts, workdayAccountGateOpenedAt, workdayAccountSettings, workdayAccountWait, type WorkdayAccountSettings } from "./workday-account-service";
 import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type IcimsAccountSettings } from "./icims-account-service";
+import { signInStopHost, signInWaitHosts, signInWaitNote, type SignInWait } from "./sign-in-holds";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
 import { companyStanding } from "./company-policy";
 import { ANSWERED_CONTINUE_FAILURE, answeredHeldRuns, continuedAutoSubmitRuns, profileMismatchReason } from "./continued-auto-submit";
 import type { VoiceDrafter } from "./voice-drafting";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
 import { AUTO_SUBMIT_EVENT, autoSubmitBlockers, autoSubmitSettings, combineTargetDecisions, isSteppedRun, manualOnly, parseWorkdayUrl,
-  workdaySiteKey, type AutoSubmitSettings, type BrowserRun, type TargetDecision, type TargetTerm } from "@internship-agent/domain";
+  signInSiteKey, workdaySiteKey, type AutoSubmitSettings, type BrowserRun, type TargetDecision, type TargetTerm } from "@internship-agent/domain";
 import { COMPANY_CAP_PREFIX, companyCapReason, companyCapSetting, DEFAULT_COMPANY_CAP, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, standingConsentSettings } from "@internship-agent/domain";
 import { icimsHostOf, resolveDataDir, SubmissionHeld, SubmissionUnverified } from "@internship-agent/browser";
 import { reviewPursuit } from "@internship-agent/matching";
@@ -239,9 +240,10 @@ export type PipelineReport = {
    * Workday applications held without opening a browser until the candidate
    * signs in to that site, or held by an account step (`detail` says why);
    * answered held Workday runs held the same way before or during their continue (Track 93);
-   * iCIMS applications held by their account step (siteKey `icims:<host>`).
+   * iCIMS applications held by their account step (siteKey `icims:<host>`);
+   * postings at a host whose apply page showed only sign-in choices, until the candidate signs in there (siteKey `signin:<host>`, Track 155).
    */
-  waiting: Array<{ jobId: string; siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account" | "site-unavailable"; detail?: string }>;
+  waiting: Array<{ jobId: string; siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account" | "site-unavailable" | "sign-in"; detail?: string }>;
   /**
    * Submitted by the auto-submit policy with the confirmation the site showed, or (added by the pass, Track 85)
    * confirmed by the employer's receipt email.
@@ -267,7 +269,7 @@ export type ReadyGate =
   | { kind: "quiet"; reason: string }
   | { kind: "target"; decision: TargetDecision }
   | { kind: "cap"; reason: string }
-  | { kind: "wait"; wait: { siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account"; detail?: string }; note: string }
+  | { kind: "wait"; wait: { siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account" | "sign-in"; detail?: string }; note: string }
   | { kind: "hold"; note: string; error?: string };
 
 export type ReadyGateContext = {
@@ -282,13 +284,24 @@ export type ReadyGateContext = {
   icimsAccounts: ReturnType<typeof resolveIcimsAccounts> | null;
   acceptDataConsent: boolean;
   signAttestations: boolean;
+  /** Hosts whose apply page showed only sign-in choices and that the candidate has not signed in to since (signInWaitHosts, Track 155). */
+  signInWaits: ReadonlyMap<string, SignInWait>;
 };
+
+/** A posting address's lower-cased host name, or "" when it does not parse. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
 
 /**
  * What the start step does with one READY_FOR_REVIEW job (Track 112): start it, or why not. The order of the checks is
  * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review decision, live run,
- * automatic stop since the latest retry, AI labels, application link, company cap, Workday sign-in or account wait,
- * iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
+ * automatic stop since the latest retry, AI labels, application link, company cap, a sign-in-choices host wait (Track 155),
+ * Workday sign-in or account wait, iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
  */
 export function readyStartGate(database: DatabaseSync, job: { id: string; status: string }, context: ReadyGateContext): ReadyGate {
   if (job.status !== "READY_FOR_REVIEW") return { kind: "quiet", reason: "not ready to apply" };
@@ -331,6 +344,10 @@ export function readyStartGate(database: DatabaseSync, job: { id: string; status
   if (!url) return { kind: "hold", note: NOT_STARTED_PREFIX + "no application link is stored for it." };
   const standing = companyStanding(database, job.id, { term: context.target });
   if (standing && standing.applications >= context.cap) return { kind: "cap", reason: companyCapReason(standing.company, standing.applications) };
+  // Track 155: another posting at this host showed only sign-in choices and the candidate has not signed in there since,
+  // so this one waits for the same sign-in instead of spending a run.
+  const signIn = context.signInWaits.get(hostOf(url));
+  if (signIn) return { kind: "wait", wait: { siteKey: signIn.siteKey, reason: "sign-in" }, note: NOT_STARTED_PREFIX + signInWaitNote(signIn.host) };
   // Workday applications need the candidate's own sign-in for that site;
   // until it is connected no window opens for them.
   const workday = parseWorkdayUrl(url);
@@ -400,7 +417,8 @@ export function explainReadyPackages(
     workdayAccounts: settings.workdayAccounts ? resolveWorkdayAccounts(settings.workdayAccounts, options.dataDir) : null,
     icimsAccounts: settings.icimsAccounts ? resolveIcimsAccounts(settings.icimsAccounts, options.dataDir) : null,
     acceptDataConsent: standingSettings.acceptDataConsent,
-    signAttestations: standingSettings.signAttestations
+    signAttestations: standingSettings.signAttestations,
+    signInWaits: signInWaitHosts(database)
   };
   const entries: ReadyExplanation["entries"] = [];
   for (const job of readyInFitOrder(database)) {
@@ -665,9 +683,10 @@ export async function advancePipeline(options: {
       }
     }
   }
+  const signInWaits = signInWaitHosts(database);
   const gateContext: ReadyGateContext = {
     candidateId, target, fitFloor, cap, retryStopped: options.retryStopped ?? false,
-    workdayAccounts: accounts, icimsAccounts, acceptDataConsent, signAttestations: standingSettings.signAttestations
+    workdayAccounts: accounts, icimsAccounts, acceptDataConsent, signAttestations: standingSettings.signAttestations, signInWaits
   };
   // Every ready package with no live run, higher current AI fit first (one company's postings compete for its cap); no per-pass limit.
   for (const job of readyInFitOrder(database)) {
@@ -729,6 +748,11 @@ export async function advancePipeline(options: {
       // Keep enough of the error to diagnose it (validation errors span lines).
       const prefix = waiting ? AUTOMATIC_WAIT : error instanceof AutomaticRunStopped ? AUTOMATIC_STOP : AUTOMATIC_FAILURE;
       const detail = prefix + reason.replace(/\s+/g, " ").trim().slice(0, 500);
+      // Track 155: later postings at the same host in this pass wait for the candidate's sign-in instead of each spending a run.
+      const signIn = error instanceof AutomaticRunStopped ? signInStopHost(detail) : null;
+      if (signIn) {
+        signInWaits.set(signIn.host, { host: signIn.host, siteKey: signInSiteKey(signIn.host), jobs: (signInWaits.get(signIn.host)?.jobs ?? 0) + 1 });
+      }
       // A failure after the run began must not strand the job in APPLYING.
       const status = getJobPosting(database, job.id)?.status;
       if (status === "APPLYING" && listBrowserRuns(database, job.id).length === 0) {

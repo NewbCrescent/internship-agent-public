@@ -150,6 +150,10 @@ export async function runPipelinePass(options: {
     if (icimsWaiting.length) {
       log(`iCIMS: ${icimsWaiting.length} applications wait on ${new Set(icimsWaiting.map((entry) => entry.siteKey)).size} sites.`);
     }
+    const signInWaiting = report.waiting.filter((entry) => entry.reason === "sign-in");
+    if (signInWaiting.length) {
+      log(`Sign-ins: ${signInWaiting.length} applications wait for your sign-in on ${new Set(signInWaiting.map((entry) => entry.siteKey)).size} sites (the dashboard's Sign-ins page).`);
+    }
     for (const entry of report.waiting) if (entry.reason === "site-unavailable") log(`  waiting ${name(entry.jobId)}: ${(entry.detail ?? "").replace(/\s+/g, " ").slice(0, 300)}`);
     for (const error of report.errors) log(`  ${error}`);
     writeStatus(dataDir, {

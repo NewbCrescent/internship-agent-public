@@ -24,6 +24,7 @@ import {
   registerGitHubRepository,
   reviewEvidenceClaim,
   saveBrowserRun,
+  saveBrowserSession,
   saveCandidateFact,
   saveCandidatePreferences,
   saveDiscoverySkip,
@@ -36,18 +37,28 @@ import type { BrowserPage, RawControl } from "@internship-agent/browser";
 import { DEGREE_WORDING_REVIEW_REASON, DOCTORAL_STUDY_REVIEW_REASON, MASTER_STUDY_REVIEW_REASON } from "@internship-agent/matching";
 import {
   advancePipeline,
+  AUTOMATIC_RETRY_PREFIX,
   evaluateAndPersistMatch,
   explainReadyPackages,
+  listSignInHolds,
   NOT_STARTED_PREFIX,
   postingTargetDecision,
   prepareApplication,
   putIcimsAccount,
   readyReportLines,
+  requeueSignInHolds,
+  SIGNED_IN_REQUEUE_PREFIX,
+  signInChoicesReason,
+  signInStopHost,
+  signInStopOf,
+  signInWaitHosts,
+  signInWaitNote,
   UnavailableModelProvider,
   unverifiedRequirements,
   type PageFactory,
   type PipelineSettings
 } from "@internship-agent/agent";
+import { observeApplicationHolds } from "../../packages/agent/src/application-holds";
 
 /**
  * Needs-review postings pursued on their AI fit (candidate approval,
@@ -675,5 +686,143 @@ describe("ready packages the start step passes over (Track 112)", () => {
       .toBe("Auto-apply is off (INTERNSHIP_AGENT_AUTO_APPLY=1 turns it on), so no browser run starts.");
     expect(eventCount()).toBe(events);
     database.close();
+  });
+});
+
+describe("sign-in-choices hosts (Track 155)", () => {
+  const HOST = "careers.fixturesoft.example";
+  const SITE = `signin:${HOST}`;
+  const SIGN_IN_URL = `https://${HOST}/careers/apply?pid=0000000000001`;
+  const WAIT_NOTE = NOT_STARTED_PREFIX + signInWaitNote(HOST);
+  const notes = (database: DatabaseSync, jobId: string) => listApplicationEvents(database, jobId)
+    .filter((event) => event.detail?.startsWith(NOT_STARTED_PREFIX)).map((event) => event.detail);
+  const stopOf = (database: DatabaseSync, jobId: string) => signInStopOf(listApplicationEvents(database, jobId));
+
+  /** Shaped like Microsoft Careers' apply page for a signed-out browser (captured 2026-11-27): named sign-in choices and no form. */
+  function signInChoicesPages(opened: string[]): PageFactory {
+    return async (url) => {
+      opened.push(url);
+      return {
+        ...fakePage(),
+        url: () => SIGN_IN_URL,
+        title: async () => "Careers at Fixture Soft",
+        collectControls: async () => [{ tag: "button", label: "Sign in using Microsoft" }, { tag: "button", label: "Sign in using Google" }],
+        bodyText: async () => "Sign in\nSelect a method below to Sign in.\nSign in using Microsoft\nSign in using Google\nFirst time here? Create an account"
+      };
+    };
+  }
+
+  function formPages(opened: string[]): PageFactory {
+    return async (url) => {
+      opened.push(url);
+      return fakePage();
+    };
+  }
+
+  /** A qualified "Fixture Soft" posting at the host with a current AI fit at the bar. */
+  function fixtureSoftJob(database: DatabaseSync, seededId: string, index: number): string {
+    const jobId = postingWith(database, seededId, { companyName: "Fixture Soft", sourceUrl: `https://${HOST}/careers/job/${index}` });
+    fit(database, jobId, 86);
+    return jobId;
+  }
+
+  it("spends one run per host, holds later postings there on the same sign-in, and starts them all once you signed in", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const seededId = seededJob(database);
+    const first = fixtureSoftJob(database, seededId, 1);
+    const second = fixtureSoftJob(database, seededId, 2);
+    const prepared = await pass(database, dataDir, policy);
+    expect(prepared.prepared.map((entry) => entry.jobId).sort()).toEqual([first, second].sort());
+    for (const jobId of [first, second]) expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+
+    // (a) One page opens; the other posting at the host waits on the same sign-in.
+    const opened: string[] = [];
+    const settings: PipelineSettings = { ...policy, autoApply: true };
+    const report = await pass(database, dataDir, settings, signInChoicesPages(opened));
+    expect(opened).toHaveLength(1);
+    const stopped = [first, second].find((jobId) => stopOf(database, jobId) !== null)!;
+    const waiting = stopped === first ? second : first;
+    expect(stopOf(database, stopped)).toMatchObject({ url: SIGN_IN_URL, host: HOST });
+    expect(stopOf(database, waiting)).toBeNull();
+    expect(notes(database, waiting)).toEqual([WAIT_NOTE]);
+    expect(report.waiting).toEqual([{ jobId: waiting, siteKey: SITE, reason: "sign-in" }]);
+    expect(report.started).toEqual([]);
+    for (const jobId of [first, second]) expect(listBrowserRuns(database, jobId)).toEqual([]);
+
+    // (b) A posting at the host prepared later opens no page either; pnpm pipeline:ready says so and writes nothing.
+    const third = fixtureSoftJob(database, seededId, 3);
+    await pass(database, dataDir, policy);
+    expect(statusOf(database, third)).toBe("READY_FOR_REVIEW");
+    const later: string[] = [];
+    const next = await pass(database, dataDir, settings, signInChoicesPages(later));
+    expect(later).toEqual([]);
+    expect(notes(database, third)).toEqual([WAIT_NOTE]);
+    expect(next.waiting).toEqual(expect.arrayContaining([{ jobId: third, siteKey: SITE, reason: "sign-in" }]));
+    const eventCount = () => (database.prepare("SELECT COUNT(*) AS count FROM application_events").get() as { count: number }).count;
+    const events = eventCount();
+    expect(explainReadyPackages(database, { settings, dataDir }).entries.find((entry) => entry.jobId === third))
+      .toMatchObject({ kind: "wait", reason: signInWaitNote(HOST) });
+    expect(eventCount()).toBe(events);
+
+    // (c) The Sign-ins tab lists the host with the stopped job and the stop's address; the start step waits on it.
+    const holds = listSignInHolds(database);
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({ host: HOST, siteKey: SITE, url: SIGN_IN_URL, session: null });
+    expect(holds[0]!.jobs.map((job) => job.jobId)).toEqual([stopped]);
+    expect(signInWaitHosts(database).get(HOST)).toEqual({ host: HOST, siteKey: SITE, jobs: 1 });
+    expect(observeApplicationHolds(database, dataDir).observations.filter((entry) => entry.jobId === stopped))
+      .toEqual([expect.objectContaining({ reason: "account-stop", owner: "candidate" })]);
+
+    // (d) After your sign-in the stopped job is requeued and every ready posting at the host starts.
+    saveBrowserSession(database, { site: SITE, status: "connected", detail: "Signed in at the fixture host.", checkedAt: new Date().toISOString() });
+    expect(requeueSignInHolds(database, HOST)).toEqual([stopped]);
+    expect(listApplicationEvents(database, stopped).at(-1)?.detail?.startsWith(SIGNED_IN_REQUEUE_PREFIX)).toBe(true);
+    expect(listSignInHolds(database)).toEqual([]);
+    expect(signInWaitHosts(database).size).toBe(0);
+    expect(observeApplicationHolds(database, dataDir).observations.filter((entry) => entry.jobId === stopped)).toEqual([]);
+    const started: string[] = [];
+    const after = await pass(database, dataDir, { ...settings, companyCap: 10 }, formPages(started));
+    // Each posting's page opens (the policy's submit opens it again).
+    expect(new Set(started).size).toBe(3);
+    expect(after.started.map((entry) => entry.jobId).sort()).toEqual([first, second, third].sort());
+    expect(after.waiting.filter((entry) => entry.reason === "sign-in")).toEqual([]);
+    for (const jobId of [first, second, third]) expect(notes(database, jobId).filter((note) => note === WAIT_NOTE).length).toBeLessThanOrEqual(1);
+    database.close();
+  });
+
+  it("waits on the host again after a sign-in-choices stop newer than the confirmed session", () => {
+    const database = disposableDatabase();
+    const jobId = historyJob(database, { companyName: "Fixture Soft", status: "READY_FOR_REVIEW", sourceUrl: `https://${HOST}/careers/job/9` });
+    logApplicationEvent(database, {
+      jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW",
+      detail: "Automatic browser run needs you: " + signInChoicesReason(SIGN_IN_URL, ["Sign in using Microsoft", "Sign in using Google"])
+    });
+    saveBrowserSession(database, { site: SITE, status: "connected", detail: "Signed in earlier.", checkedAt: "2026-01-01T00:00:00.000Z" });
+    expect(signInWaitHosts(database).get(HOST)).toEqual({ host: HOST, siteKey: SITE, jobs: 1 });
+    saveBrowserSession(database, { site: SITE, status: "connected", detail: "Signed in since.", checkedAt: "2999-01-01T00:00:00.000Z" });
+    expect(signInWaitHosts(database).has(HOST)).toBe(false);
+    saveBrowserSession(database, { site: SITE, status: "signed_out", detail: "Still the choices.", checkedAt: "2999-01-01T00:00:00.000Z" });
+    expect(signInWaitHosts(database).has(HOST)).toBe(true);
+    database.close();
+  });
+
+  it("requeues with a retry event, and reads a stop only while nothing newer decides", () => {
+    expect(SIGNED_IN_REQUEUE_PREFIX.startsWith(AUTOMATIC_RETRY_PREFIX)).toBe(true);
+    const stop = {
+      detail: "Automatic browser run needs you: " + signInChoicesReason(SIGN_IN_URL, ["Sign in using Microsoft", "Sign in using Google"]),
+      createdAt: "2026-12-04T10:00:00.000Z"
+    };
+    expect(signInStopOf([stop])).toEqual({ url: SIGN_IN_URL, host: HOST, at: stop.createdAt });
+    expect(signInStopHost(stop.detail)).toEqual({ url: SIGN_IN_URL, host: HOST });
+    const later = (detail: string) => [stop, { detail, createdAt: "2026-12-04T11:00:00.000Z" }];
+    expect(signInStopOf(later("Not pursued for your target: Fixture reason."))).toBeNull();
+    expect(signInStopOf(later(AUTOMATIC_RETRY_PREFIX + "fixture fix."))).toBeNull();
+    expect(signInStopOf(later("Automatic browser run failed: fixture failure."))).toBeNull();
+    // Not-started notes and status changes do not decide.
+    expect(signInStopOf(later(WAIT_NOTE))).toEqual({ url: SIGN_IN_URL, host: HOST, at: stop.createdAt });
+    expect(signInStopOf(later("Verified package ready to apply."))).toEqual({ url: SIGN_IN_URL, host: HOST, at: stop.createdAt });
+    expect(signInStopOf([{ detail: "Automatic browser run needs you: No application form was found at https://example.test/.", createdAt: stop.createdAt }]))
+      .toBeNull();
   });
 });
