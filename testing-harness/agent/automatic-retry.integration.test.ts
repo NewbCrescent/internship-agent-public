@@ -109,7 +109,9 @@ import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
 import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
-import { judgeSubmitCapture, NEVER_TAKEN_TEXT, WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-evidence";
+import {
+  DISABLED_CLICK_TEXT, judgeSubmitCapture, NEVER_TAKEN_TEXT, SUBMIT_DISABLED_NOTE_PREFIX, WORKDAY_NOT_REVIEW_NOTE
+} from "../../packages/agent/src/unsubmitted-evidence";
 import { runPipelinePass } from "../../packages/agent/scripts/pipeline-pass";
 
 /**
@@ -2621,6 +2623,114 @@ describe("daily auto-submit cap", () => {
       expect(details(database, jobId).some((detail) => detail.startsWith(
         "Automatic submission failed: 2 answer(s) the approval covered are no longer on the application form"
       ))).toBe(true);
+      database.close();
+    });
+  });
+
+  describe("Track 151: a submit the site kept disabled", () => {
+    const REASON = "Track 151: the site kept its submit disabled, so nothing was sent.";
+    /** A fictional Rippling application page (the run's address carries the step query; captures drop it). */
+    const RIPPLING_RUN_URL = "https://ats.rippling.com/fixture-careers/jobs/7d2f4c1a-0b3e-4f5a-9c8d-1e2f3a4b5c6d/apply?step=application";
+    const RIPPLING_PAGE_URL = "https://ats.rippling.com/fixture-careers/jobs/7d2f4c1a-0b3e-4f5a-9c8d-1e2f3a4b5c6d/apply";
+    /** The application page after the timed-out click, shaped like run <run id>'s capture: the form unchanged, its Apply line. */
+    const RIPPLING_FORM = [
+      "Systems Intern", "Fixture Hire", "Resume", "resume-fixture.pdf", "First name", "Last name", "Email",
+      "Did an employee refer you to this position?", "Strong No", "No", "Yes", "Strong Yes", "Apply"
+    ].join("\n");
+    /** Playwright's click-timeout note on an aria-disabled submit, shaped exactly like run <run id>'s (fictional class), clipped at 600. */
+    const disabledClickNote = (resolved = '<button type="submit" data-testid="Apply" data-disabled="true" aria-disabled="true" class="css-fixture0 fixture1">', extra = "") =>
+      ("Automatic submission failed: locator.click: Timeout 30000ms exceeded. Call log: - waiting for locator('body').locator('button, input[type=\"submit\"]').nth(3) "
+        + `- locator resolved to ${resolved}…</button> - attempting click action ${extra}`
+        + "2 × waiting for element to be visible, enabled and stable - element is not enabled - retrying click action - waiting 20ms "
+        + "2 × waiting for element to be visible, enabled and stable - element is not enabled - retrying click action - waiting 100ms "
+        + "58 × waiting for element to be visible, enabled and stable - element is not enabled - retrying click action - waiting 500ms").slice(0, 600);
+
+    it("fails a fresh auto-submit whose submit stays disabled as never clicked: a manager fault, reopened with no receipt check", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-disabled-submit-");
+      const jobId = qualifiedForAutoSubmit(database);
+      const flag = { clicked: false };
+      const openPage: PageFactory = async () => ({ ...fakePage({ submitted: flag }), submitControlDisabled: async () => true });
+      const report = await autoPass(database, dataDir, openPage);
+      expect(report.submitted).toEqual([]);
+      expect(flag.clicked).toBe(false);
+      const run = listBrowserRuns(database, jobId)[0]!;
+      expect(run.status).toBe("failed");
+      expect(run.submissionApprovedAt).not.toBeNull();
+      expect(details(database, jobId).filter((detail) => detail.startsWith("Automatic submission failed: ")).at(-1)!
+        .startsWith(SUBMIT_DISABLED_NOTE_PREFIX)).toBe(true);
+      expect(details(database, jobId).some((detail) => detail.startsWith("Post-submit evidence saved"))).toBe(false);
+      expect(readSubmitEvidence(dataDir, run)).toEqual([]);
+      expect(activeHolds(database, dataDir, jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "automation-fault", owner: "manager" })]);
+      expect(unsubmittedEvidence(database, dataDir, run)?.kind).toBe("never-clicked-evidence");
+      expect(reopenUnsubmittedBlocker(database, dataDir, run)).toBeNull();
+      expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
+      const reopened = reopenUnsubmittedRun(database, dataDir, run.id, { reason: REASON });
+      expect(reopened.run.status).toBe("cancelled");
+      expect(reopened.evidence.kind).toBe("never-clicked-evidence");
+      expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+      database.close();
+    }, 30_000);
+
+    /** A failed approved Rippling run from before Track 151: one capture of the unchanged form, then the click-timeout note. */
+    async function legacyRun(database: DatabaseSync, dataDir: string, options: {
+      note?: string; capturedAfterNote?: boolean; bodyText?: string; url?: string; invalid?: boolean; secondFailure?: boolean; possibleNote?: boolean;
+    } = {}): Promise<BrowserRun> {
+      const run = failedSubmit(database, { company: "Fixture Hire", applicationUrl: RIPPLING_RUN_URL, atsKind: "rippling" });
+      const evidence = {
+        outcome: "unknown" as const, url: options.url ?? RIPPLING_PAGE_URL, bodyText: options.bodyText ?? RIPPLING_FORM,
+        invalidFields: options.invalid ? [{ ref: "input-70", label: "Did an employee refer you to this position?", error: "Required" }] : []
+      };
+      if (!options.capturedAfterNote) await capture(database, dataDir, run, { ...evidence, now: new Date(Date.now() - 30_000) });
+      logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: options.note ?? disabledClickNote() });
+      if (options.capturedAfterNote) await capture(database, dataDir, run, { ...evidence, now: new Date(Date.now() + 5_000) });
+      if (options.secondFailure) {
+        logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: "Automatic submission failed: The page did not confirm the submit." });
+      }
+      if (options.possibleNote) {
+        logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `${POSSIBLE_SUBMISSION_NOTE}the policy clicked the final submit.` });
+      }
+      return run;
+    }
+
+    it("reads the stored note's shape: exactly 600 characters, only not-enabled retries", () => {
+      const note = disabledClickNote();
+      expect(note).toHaveLength(600);
+      expect(note).toContain('aria-disabled="true"');
+      expect(note).toContain("element is not enabled");
+      expect(note).not.toContain("performing click action");
+    });
+
+    it("gives a pre-Track-151 disabled-submit click reopen evidence, kept a possible submission until a fresh receipt check", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-disabled-submit-");
+      const run = await legacyRun(database, dataDir);
+      expect(unsubmittedEvidence(database, dataDir, run)).toEqual({ kind: "disabled-submit-evidence", text: DISABLED_CLICK_TEXT });
+      expect(activeHolds(database, dataDir, run.jobId)).toEqual([expect.objectContaining({ runId: run.id, reason: "possible-submission", owner: "manager" })]);
+      expect(reopenUnsubmittedBlocker(database, dataDir, run)).toBe(`a completed receipt check for this attempt is required (pnpm mail:scan --receipt ${run.id.slice(0, 8)}).`);
+      receiptCheck(database, run);
+      expect(reopenUnsubmittedBlocker(database, dataDir, run)).toBeNull();
+      const reopened = reopenUnsubmittedRun(database, dataDir, run.id, { reason: REASON });
+      expect(reopened.run.status).toBe("cancelled");
+      expect(reopened.evidence.kind).toBe("disabled-submit-evidence");
+      expect(statusOf(database, run.jobId)).toBe("READY_FOR_REVIEW");
+      database.close();
+    });
+
+    it.each([
+      ["its note shows a performed click", { note: disabledClickNote(undefined, "- performing click action ") }],
+      ["the resolved control is not aria-disabled", { note: disabledClickNote('<button type="submit" data-testid="Apply" class="css-fixture0 fixture1">') }],
+      ["its capture is after the note", { capturedAfterNote: true }],
+      ["its capture shows a confirmation", { bodyText: "Thank you for applying! Your application was received." }],
+      ["its capture is on another page", { url: "https://ats.rippling.com/fixture-careers/jobs" }],
+      ["its capture has an invalid field", { invalid: true }],
+      ["a second submit failure was logged", { secondFailure: true }],
+      ["a possible-submission note was logged after the approval", { possibleNote: true }]
+    ] as const)("gives no disabled-submit evidence when %s", async (_name, options) => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-disabled-submit-");
+      const run = await legacyRun(database, dataDir, options);
+      expect(unsubmittedEvidence(database, dataDir, run)?.kind).not.toBe("disabled-submit-evidence");
       database.close();
     });
   });

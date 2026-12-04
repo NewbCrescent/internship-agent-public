@@ -110,6 +110,46 @@ describe("the standing whitelist", () => {
   });
 });
 
+describe("AI and biometric consent (Track 151)", () => {
+  /** Fictional statements; Fixture Hire and Fixture AI are not real employers. */
+  const BASE = "I consent to the processing of my personal data as described in the Fixture Hire Privacy Policy.";
+
+  it("accepts the plain data-processing consent the AI and biometric statements build on", () => {
+    expect(standingStatementDecision(BASE, DATA_ONLY)).toMatchObject({ verdict: "accept", setting: "accept_data_consent" });
+    expect(classifyStandingStatement(BASE).aiOrBiometric).toBe(false);
+  });
+
+  it.each([
+    ["biometric processing", `${BASE.slice(0, -1)}, including biometric information such as facial geometry from my video interviews.`],
+    ["AI recording and analysis of interviews",
+      "I consent to Fixture Hire's use of AI tools to record and analyze my interviews and to the processing of my personal data as described in the Privacy Policy."]
+  ])("never accepts consent to %s, even with both settings on", (_name, statement) => {
+    expect(classifyStandingStatement(statement).aiOrBiometric).toBe(true);
+    expect(standingStatementDecision(statement, DATA_ONLY)).toEqual({ verdict: "none" });
+    expect(standingStatementDecision(statement, BOTH)).toEqual({ verdict: "none" });
+  });
+
+  it("never accepts an AI employment candidate notice and consent form (APEX Analytix's wording, capital E)", () => {
+    const statement = "I confirm that I have read and understood the Fixture Hire AI Employment Candidate Notice and Consent Form and provide my consent to the activities described in the notice.";
+    expect(classifyStandingStatement(statement).aiOrBiometric).toBe(true);
+    expect(standingStatementDecision(statement, DATA_ONLY)).toEqual({ verdict: "none" });
+    expect(standingStatementDecision(statement, BOTH)).toEqual({ verdict: "none" });
+  });
+
+  it.each([
+    "I have read and agree to the Fixture AI Privacy Policy",
+    "I consent to the processing of my personal data by Fixture AI as described in its Privacy Policy"
+  ])("does not veto a company name containing AI alone: %s", (statement) => {
+    expect(classifyStandingStatement(statement).aiOrBiometric).toBe(false);
+    expect(standingStatementDecision(statement, DATA_ONLY)).toMatchObject({ verdict: "accept", setting: "accept_data_consent" });
+  });
+
+  it("keeps the privacy-policy group for a company named Fixture AI", () => {
+    expect(standingStatementDecision("I have read and agree to the Fixture AI Privacy Policy", DATA_ONLY))
+      .toMatchObject({ verdict: "accept", groups: expect.arrayContaining(["privacy-policy"]) });
+  });
+});
+
 describe("statements of fact about the candidate", () => {
   const facts: Array<[string, string]> = [
     ["U.S. citizen", "I certify that I am a U.S. citizen."],

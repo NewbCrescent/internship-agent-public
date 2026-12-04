@@ -27,17 +27,23 @@ import {
   oracleApplyScreenOf,
   planAutofill,
   recognizeForm,
+  requiredFieldsWithoutAnswer,
   signInChoicesNotice,
   siteWallReason,
   smartRecruitersOneClickReason,
+  SUBMIT_DISABLED_PREFIX,
+  SubmitControlDisabled,
+  submitDisabledHold,
+  submitDisabledMessage,
   submitTargetHoldReason,
   type ApplyEntryCandidate,
+  type BrowserPage,
   type ConsentCandidate,
   type NavigationEntryCandidate,
   type OracleInspection,
   type RawControl
 } from "@internship-agent/browser";
-import { ATS_KINDS_NEEDING_APPROVAL, atsKindOwnsUrl, type BrowserField } from "@internship-agent/domain";
+import { ATS_KINDS_NEEDING_APPROVAL, atsKindOwnsUrl, type BrowserField, type FillDecision, type RecognizedForm } from "@internship-agent/domain";
 import { applicationUrlFor } from "@internship-agent/agent";
 
 describe("ATS classification", () => {
@@ -665,6 +671,82 @@ describe("site ownership (Track 38)", () => {
       expect(reason).toContain("careers.fixturelabs.example");
       if (label) expect(reason).not.toContain(label);
     }
+  });
+});
+
+describe("Track 151: a submit the site keeps disabled", () => {
+  /** Fictional labels; Fixture Hire is not a real employer. */
+  const field = (id: string, label: string, required: boolean, kind: BrowserField["kind"] = "text"): BrowserField => ({ id, label, kind, required });
+  const decision = (fieldId: string, action: FillDecision["action"]): FillDecision => ({
+    fieldId,
+    action,
+    value: action === "fill" || action === "choose" ? "fixture" : null,
+    basis: null,
+    reason: "fixture",
+    pause: null
+  });
+  const LONG = `Please describe ${"x".repeat(90)}`;
+  const shape: RecognizedForm = {
+    url: "https://jobs.fixturehire.example/fixture/jobs/3/apply",
+    title: "Apply",
+    fields: [
+      field("none", "No decision at all", true),
+      field("filled", "First name", true),
+      field("skipped", "Skipped question", true),
+      field("chosen", "Chosen list", true, "select"),
+      field("paused", "Paused question", true, "radio"),
+      field("checked", "Checked box", true, "checkbox"),
+      field("uploaded", "Resume", true, "file"),
+      field("kept", "Kept phone code", true, "select"),
+      field("optional", "Optional question", false),
+      field("long", LONG, true)
+    ]
+  };
+  const decisions: FillDecision[] = [
+    decision("filled", "fill"),
+    decision("skipped", "skip"),
+    decision("chosen", "choose"),
+    decision("paused", "pause"),
+    decision("checked", "check"),
+    decision("uploaded", "upload"),
+    decision("kept", "keep")
+  ];
+  const REOPEN = "reopen it with pnpm pipeline:retry --reopen-unsubmitted.";
+
+  it("lists required fields with no decision, a skip, or a pause, in form order, labels clipped to 80 characters", () => {
+    const labels = requiredFieldsWithoutAnswer(shape, decisions);
+    expect(labels).toEqual(["No decision at all", "Skipped question", "Paused question", `${LONG.slice(0, 79)}…`]);
+    expect(labels[3]).toHaveLength(80);
+  });
+
+  it("names the empty required fields in its note, at most five, and points to the reopen", () => {
+    const none = submitDisabledMessage([]);
+    expect(none.startsWith(SUBMIT_DISABLED_PREFIX)).toBe(true);
+    expect(none).toContain("the form likely has a required question the agent did not read");
+    expect(none.endsWith(REOPEN)).toBe(true);
+    const two = submitDisabledMessage(["Question one", "Question two"]);
+    expect(two.startsWith(SUBMIT_DISABLED_PREFIX)).toBe(true);
+    expect(two).toContain('("Question one", "Question two")');
+    expect(two.endsWith(REOPEN)).toBe(true);
+    const seven = submitDisabledMessage(["q1", "q2", "q3", "q4", "q5", "q6", "q7"]);
+    expect(seven.startsWith(SUBMIT_DISABLED_PREFIX)).toBe(true);
+    expect(seven).toContain('"q5", and 2 more)');
+    expect(seven).not.toContain('"q6"');
+    expect(seven.endsWith(REOPEN)).toBe(true);
+  });
+
+  it("holds only a submit control that stays disabled, and treats a page that cannot tell as enabled", async () => {
+    const page = (submitControlDisabled?: () => Promise<boolean>): BrowserPage => ({ submitControlDisabled } as unknown as BrowserPage);
+    const input = { form: shape, decisions, waitMs: 0, pollMs: 1 };
+    expect(await submitDisabledHold(page(), input)).toBeNull();
+    expect(await submitDisabledHold(page(async () => false), input)).toBeNull();
+    let reads = 0;
+    expect(await submitDisabledHold(page(async () => (reads += 1) === 1), { ...input, waitMs: 1_000 })).toBeNull();
+    expect(reads).toBe(2);
+    const held = await submitDisabledHold(page(async () => true), input);
+    expect(held).toBeInstanceOf(SubmitControlDisabled);
+    expect(held?.message).toBe(submitDisabledMessage(requiredFieldsWithoutAnswer(shape, decisions)));
+    expect(await submitDisabledHold(page(async () => { throw new Error("detached"); }), input)).toBeNull();
   });
 });
 

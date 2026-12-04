@@ -63,6 +63,19 @@
  *     option and the list was left with "the field did not respond in time"),
  *     and when the toast stays for the whole click (the dispatched click
  *     chooses it); the toast's close button is never clicked.
+ * Track 151 (2026-12-04), modelled on APEX Analytix run <run id>'s trace text,
+ * screenshot, and failure note (fixtures/rippling-custom-questions.html; no DOM
+ * was captured):
+ * (l) Rippling's input-less `div role="combobox"` lists, its button-group
+ *     radios (`div role="radiogroup"` of `div role="radio"`), and its custom
+ *     radio question with hidden native radios and a CSS-drawn required star
+ *     are read with their question text and required flags, never "Unlabeled
+ *     …", a UUID, or "sms_opt_in"; with both standing settings on the plan
+ *     pauses the AI consent list, the location question, and the referral
+ *     question; on that unanswered form the submit gate finds Apply kept
+ *     aria-disabled and names exactly those three questions, and Apply is never
+ *     clicked; with fixture-only choices the three are filled and read back,
+ *     Apply turns enabled, and the gate lets the submit through.
  *
  * Usage: pnpm test:browser:unrecognized-forms
  */
@@ -85,7 +98,12 @@ import {
   planAutofill,
   UNLABELED_CONTROL_LABEL,
   recognizeCurrentForm,
+  requiredFieldsWithoutAnswer,
+  SUBMIT_DISABLED_PREFIX,
+  submitDisabledHold,
+  submitDisabledMessage,
   submitTargetHoldReason,
+  textMessageConsentDecision,
   type FieldResolution,
   type PostSubmitEvidence,
   type StandingDialogAcceptance,
@@ -101,6 +119,7 @@ const PICKER = "Contact_Information_phone-country-code-picker";
 const EIGHTFOLD_URL = "https://careers.fixtureaero.example/careers/apply?pid=2002";
 const PHENOM_URL = "https://careers.fixturelabs.example/us/en/apply?jobSeqNo=R200002&step=1&stepname=personalInformation";
 const RIPPLING_URL = "https://jobs.fixturehire.example/fixture/jobs/2/apply";
+const RIPPLING_CUSTOM_URL = "https://jobs.fixturehire.example/fixture/jobs/3/apply";
 const PHENOM_STEPS_URL = "https://careers.fixturelabs.example/us/en/apply?jobSeqNo=R300003&step=1&stepname=personalInformation";
 const US_PICKER = "🇺🇸 (+1) United States of America";
 /** Fictional saved answers for the live-shaped Eightfold form (Track 37); never a candidate's. */
@@ -123,7 +142,7 @@ const EXPECTED: Record<string, string> = {
   "input-27": "Job Board"
 };
 
-type FixtureState = { chosen: Record<string, string>; opened: number; dialogClicks?: number; agreed?: number; chosenAtAgree?: number; toast?: string | null; toastCloses?: number };
+type FixtureState = { chosen: Record<string, string>; opened: number; dialogClicks?: number; agreed?: number; chosenAtAgree?: number; toast?: string | null; toastCloses?: number; applyClicks?: number };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -141,6 +160,8 @@ async function main(): Promise<void> {
       "careers.fixtureaero.example/careers/apply?pid=2002": fixture("eightfold-application.html"),
       "careers.fixturelabs.example/us/en/apply?jobSeqNo=R200002": fixture("phenom-application.html"),
       "jobs.fixturehire.example/fixture/jobs/2/apply": fixture("rippling-application.html"),
+      // Track 151: Rippling's input-less lists and button-group questions (modelled).
+      "jobs.fixturehire.example/fixture/jobs/3/apply": fixture("rippling-custom-questions.html"),
       // Track 38: picked by jobSeqNo, so the `&banner=0` variant routes here too.
       "careers.fixturelabs.example/us/en/apply?jobSeqNo=R300003": fixture("phenom-steps-application.html")
     };
@@ -582,6 +603,95 @@ async function main(): Promise<void> {
       check(await listsOpen(tab) === 0, `(k ${mode}) a list was left open after filling`);
       await tab.close();
     }
+
+    // (l) Track 151: Rippling's input-less lists and button-group questions (APEX Analytix run <run id>; fixture modelled).
+    {
+      const tab = await open(RIPPLING_CUSTOM_URL);
+      const page = createPlaywrightPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const byId = (id: string) => form.fields.find((field) => field.id === id);
+      const shape = (id: string) => { const field = byId(id); return field && { kind: field.kind, required: field.required, label: field.label, options: field.options }; };
+      const consent = byId("field-55");
+      check(consent?.kind === "select" && consent.required && JSON.stringify(consent.options) === JSON.stringify(["Yes, I consent", "No, I do not consent"])
+        && consent.label.includes("Candidate Notice and Consent Form"), `(l) consent list read as ${JSON.stringify(shape("field-55"))}`);
+      // The location question's native radios share a UUID name, which names the field (the fixture's group id is field-61).
+      const WHERE_ID = "customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac";
+      const where = byId(WHERE_ID);
+      check(where?.kind === "radio" && where.required && where.label === "Are you able to work in Fixtureville, ST May 2027 through August 2027?"
+        && JSON.stringify(where.options) === JSON.stringify(["Yes", "No", "I plan to relocate."]), `(l) location question read as ${JSON.stringify(shape(WHERE_ID))}`);
+      const referral = byId("input-70");
+      check(referral?.kind === "radio" && referral.required && referral.label === "Did an employee refer you to this position?"
+        && JSON.stringify(referral.options) === JSON.stringify(["Strong No", "No", "Yes", "Strong Yes"]), `(l) referral question read as ${JSON.stringify(shape("input-70"))}`);
+      // (Track 152's rule) The long consent notice keeps its whole text as fullLabel; the label stays at 300 characters.
+      check(consent?.fullLabel !== undefined && consent.fullLabel.length > consent.label.length && consent.fullLabel.includes("fictional recruiting team")
+        && consent.label.includes("Candidate Notice and Consent Form") && consent.label.length <= 300,
+      `(l) consent list fullLabel ${JSON.stringify(consent && { label: consent.label.length, fullLabel: consent.fullLabel?.length ?? null })}`);
+      check(where !== undefined && where.fullLabel === undefined && referral !== undefined && referral.fullLabel === undefined,
+        `(l) short questions got a fullLabel: ${JSON.stringify({ where: where?.fullLabel ?? null, referral: referral?.fullLabel ?? null })}`);
+      const gender = byId("field-76");
+      check(gender?.kind === "select" && !gender.required && gender.label === "Gender" && gender.options?.length === 4, `(l) gender list read as ${JSON.stringify(shape("field-76"))}`);
+      const sms = form.fields.find((field) => field.label.startsWith("Check Yes or No to indicate your agreement to receive text message"));
+      check(sms !== undefined && !sms.required, `(l) text-message question read as ${JSON.stringify(sms && shape(sms.id))}`);
+      const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const badLabels = form.fields.filter((field) => UNLABELED_CONTROL_LABEL.test(field.label) || /^unlabeled\b/i.test(field.label)
+        || UUID.test(field.label) || field.label === "sms_opt_in").map((field) => `${field.id}: ${field.label}`);
+      check(badLabels.length === 0, `(l) fields without their question: ${JSON.stringify(badLabels)}`);
+      check(await listsOpen(tab) === 0, "(l) a list menu was left open after reading the form");
+
+      const REQUIRED = ["field-55", WHERE_ID, "input-70"];
+      const plan = planAutofill(form, {
+        profile: PROFILE, resolutions: new Map(), packageAnswers: [], variantId: null, standing: { acceptDataConsent: true, signAttestations: true }
+      });
+      const paused = plan.pauses.map((pause) => pause.fieldId);
+      check(REQUIRED.every((id) => paused.includes(id)), `(l) pauses: ${JSON.stringify(paused)}`);
+      const answered = plan.decisions.filter((decision) => REQUIRED.includes(decision.fieldId) && decision.action !== "pause");
+      check(answered.length === 0, `(l) a required question was answered: ${JSON.stringify(answered.map(({ fieldId, action }) => ({ fieldId, action })))}`);
+      // The optional gender list has no saved self-identification answer here, so the existing demographic rule pauses it
+      // for the candidate (never the standing settings, never an answer).
+      const genderDecision = plan.decisions.find((decision) => decision.fieldId === "field-76");
+      check(genderDecision?.action === "pause" && plan.pauses.some((pause) => pause.fieldId === "field-76" && pause.sensitive),
+        `(l) gender decision: ${JSON.stringify(genderDecision && { action: genderDecision.action, basis: genderDecision.basis })}`);
+      if (sms) {
+        // The candidate's text-message rule (2026-11-20) decides this optional question; it never pauses it.
+        const decision = plan.decisions.find((entry) => entry.fieldId === sms.id);
+        const rule = textMessageConsentDecision(sms);
+        check(!paused.includes(sms.id) && decision !== undefined && decision.action !== "pause"
+          && decision.action === rule?.action && decision.value === rule.value,
+          `(l) text-message decision ${JSON.stringify(decision && { action: decision.action, value: decision.value })}, rule ${JSON.stringify(rule && { action: rule.action, value: rule.value })}`);
+      }
+
+      // The submit gate on the unanswered form: Apply stays aria-disabled, so nothing is clicked.
+      const clip = (label: string) => { const text = label.replace(/\s+/g, " ").trim(); return text.length > 80 ? `${text.slice(0, 79)}…` : text; };
+      const held = await submitDisabledHold(page, { form, decisions: plan.decisions, waitMs: 500 });
+      const expectedLabels = REQUIRED.map((id) => clip(byId(id)?.label ?? id));
+      check(held !== null && held.message.startsWith(SUBMIT_DISABLED_PREFIX) && held.message === submitDisabledMessage(expectedLabels)
+        && JSON.stringify(requiredFieldsWithoutAnswer(form, plan.decisions)) === JSON.stringify(expectedLabels),
+        `(l) submit gate on the unanswered form: ${JSON.stringify(held?.message ?? null)}`);
+      check(((await fixtureState(tab)).applyClicks ?? 0) === 0, "(l) Apply was clicked on the unanswered form");
+
+      // Fill mechanics with fixture-only choices (not candidate facts).
+      const choices = [
+        { fieldId: "field-55", action: "choose" as const, value: "Yes, I consent", basis: null, reason: "fixture", pause: null },
+        { fieldId: WHERE_ID, action: "choose" as const, value: "No", basis: null, reason: "fixture", pause: null },
+        { fieldId: "input-70", action: "choose" as const, value: "No", basis: null, reason: "fixture", pause: null }
+      ];
+      const applied = await applyDecisions(page, form, choices);
+      check(applied.unfilled.length === 0, `(l) unfilled: ${JSON.stringify(applied.unfilled)}`);
+      const state = await fixtureState(tab);
+      check(state.chosen["field-55"] === "Yes, I consent" && state.chosen["field-61"] === "No" && state.chosen["input-70"] === "No",
+        `(l) chosen: ${JSON.stringify(state.chosen)}`);
+      const shown = await tab.evaluate(() => ({
+        referralNo: document.querySelector('#input-70 [aria-label="No"]')?.getAttribute("aria-checked") ?? null,
+        consent: (document.getElementById("field-55")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+        apply: document.querySelector('[data-testid="Apply"]')?.getAttribute("aria-disabled") ?? null
+      }));
+      check(shown.referralNo === "true" && shown.consent === "Yes, I consent" && shown.apply === "false", `(l) page shows ${JSON.stringify(shown)}`);
+      check(await listsOpen(tab) === 0, "(l) a list was left open after filling");
+      const cleared = await submitDisabledHold(page, { form, decisions: [...plan.decisions.filter((decision) => !REQUIRED.includes(decision.fieldId)), ...choices], waitMs: 500 });
+      check(cleared === null, `(l) the submit gate held an enabled Apply: ${JSON.stringify(cleared?.message ?? null)}`);
+      check(((await fixtureState(tab)).applyClicks ?? 0) === 0, "(l) Apply was clicked by the submit gate");
+      await tab.close();
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -591,7 +701,7 @@ async function main(): Promise<void> {
     console.error(`UNRECOGNIZED_FORMS_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`UNRECOGNIZED_FORMS_REPORT {"status":"passed","scenarios":11}`);
+  console.log(`UNRECOGNIZED_FORMS_REPORT {"status":"passed","scenarios":12}`);
 }
 
 main().catch((error) => {

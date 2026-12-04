@@ -91,6 +91,7 @@ import {
   startRunTrace,
   steppedWalkEligible,
   submitAndConfirm,
+  submitDisabledHold,
   submitTargetHoldReason,
   submitTargetPause,
   finalSubmitHoldReason,
@@ -2245,7 +2246,11 @@ export async function submitBrowserRun(
     /** The company's pinned profile (the auto-submit path); a Workday walk that meets a transcript step on a default-pinned company stops instead of switching. */
     companyProfile?: ApplicationProfile | null;
     /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms; Track 113: at least 2 minutes after the candidate's turn). */
-    submitWait?: { timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number; resubmitSettleMs?: number };
+    submitWait?: {
+      timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number; resubmitSettleMs?: number;
+      /** (Track 151) Tests only: how long a disabled submit control is waited for before the run fails (default SUBMIT_ENABLE_WAIT_MS). */
+      submitEnableMs?: number;
+    };
     /**
      * Reads Greenhouse's emailed security code after a submit click. Default:
      * the Gmail mailbox from INTERNSHIP_AGENT_GMAIL_* (none when unset); null
@@ -2462,6 +2467,11 @@ export async function submitBrowserRun(
         throw holdSubmitTarget(database, runId, keyedRun, final);
       }
     }
+    // (Track 151) A submit control the site keeps disabled is never clicked: the run fails before the click with no
+    // capture, read as never clicked (unsubmitted-evidence.ts isPreClickFailureNote). On APEX Analytix run <run id> the
+    // click waited out Playwright's 30 s on a disabled Apply and the run became a possible submission.
+    const disabled = await submitDisabledHold(page, { form, decisions: approved.decisions, waitMs: options.submitWait?.submitEnableMs });
+    if (disabled) throw disabled;
     // Greenhouse's emailed security-code step: the code is read from the candidate's mailbox (read only, in memory).
     const securityCode = greenhouseSecurityCodeLookup({
       mailbox: options.securityCodeMailbox === undefined ? gmailMailboxFactory(process.env) : options.securityCodeMailbox,

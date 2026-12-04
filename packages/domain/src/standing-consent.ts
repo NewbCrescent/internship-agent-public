@@ -269,7 +269,30 @@ export function factGroupsOf(text: string): FactGroup[] {
   return FACT_GROUPS.filter(({ pattern }) => pattern.test(statement)).map(({ group }) => group);
 }
 
-export type StandingClassification = { groups: StandingGroup[]; fact: boolean; factGroups: FactGroup[]; marketing: boolean; truncated: boolean };
+/**
+ * (Track 151) Consent to biometric processing (facial geometry, face matching, voice characteristics), to recording or
+ * analysis of interviews, or to the use of artificial intelligence ("AI" itself case-sensitive, followed by a use word
+ * such as tools, screening, interviews or employment, or written as "use of AI"). It is not the data-processing consent
+ * INTERNSHIP_AGENT_ACCEPT_DATA_CONSENT covers (the candidate's decision; APEX Analytix's AI consent form, decided
+ * conservatively), so the standing settings never accept it and the usual rules apply: a required one pauses. A company
+ * name containing "AI" alone ("the Fixture AI Privacy Policy") does not veto.
+ */
+const BIOMETRIC = /\bbiometric\w*|\bfacial (?:geometry|images?|recognition|scans?|analysis)\b|\bface (?:scan\w*|geometry|recognition|match\w*)\b|\bvoice ?prints?\b|\bvoice characteristics\b/i;
+const INTERVIEW_ANALYSIS = /\b(?:record\w*|analy[sz]\w*)\b[^.!?]{0,60}\binterviews?\b/i;
+const AI_TERM = String.raw`(?:\bAI\b|\b[Aa]rtificial [Ii]ntelligence\b(?:\s*\(AI\))?)`;
+/** A word whose first letter may be either case (the regex below is case-sensitive so "AI" stays case-sensitive). */
+const anyCaseFirst = (word: string): string => `[${word[0]!.toUpperCase()}${word[0]!.toLowerCase()}]${word.slice(1)}`;
+const AI_USE_WORDS = [
+  "tools?", "technolog(?:y|ies)", "systems?", "software", "screening", "assessments?", "interviews?", "analysis", "review",
+  "powered", "driven", "based", "assisted", "enabled", "generated", "employment"
+].map(anyCaseFirst).join("|");
+const AI_USE = new RegExp(`${AI_TERM}[\\s-]+(?:${AI_USE_WORDS})\\b|\\b${anyCaseFirst("us")}(?:e|es|ed|ing)\\s+(?:of\\s+)?${AI_TERM}`);
+
+export type StandingClassification = {
+  groups: StandingGroup[]; fact: boolean; factGroups: FactGroup[]; marketing: boolean; truncated: boolean;
+  /** (Track 151) Names biometric processing, recording or analysis of interviews, or the use of AI (BIOMETRIC, INTERVIEW_ANALYSIS, AI_USE). */
+  aiOrBiometric: boolean;
+};
 
 /** Which whitelisted kinds a statement is, and whether a fact or marketing veto or a clipped label applies. */
 export function classifyStandingStatement(text: string): StandingClassification {
@@ -294,7 +317,8 @@ export function classifyStandingStatement(text: string): StandingClassification 
     fact: factGroups.length > 0,
     factGroups,
     marketing: MARKETING.test(statement),
-    truncated: statement.endsWith("…")
+    truncated: statement.endsWith("…"),
+    aiOrBiometric: BIOMETRIC.test(statement) || INTERVIEW_ANALYSIS.test(statement) || AI_USE.test(statement)
   };
 }
 
@@ -309,12 +333,18 @@ export type StandingDecision =
  * Whether the candidate's settings accept a statement. A clipped label is
  * never accepted; a fact statement and a marketing opt-in always veto; a
  * statement spanning data consent and an attestation needs both settings.
+ * (Track 151) Consent to the use of AI, to recording or analysis of
+ * interviews, or to biometric processing is not the data-processing consent
+ * INTERNSHIP_AGENT_ACCEPT_DATA_CONSENT covers (the candidate's decision,
+ * decided conservatively): it is never accepted, so the usual rules apply;
+ * a company name containing "AI" alone does not veto.
  */
 export function standingStatementDecision(text: string, settings: StandingConsentSettings): StandingDecision {
   const classified = classifyStandingStatement(text);
   if (classified.truncated) return { verdict: "none" };
   if (classified.fact) return { verdict: "fact" };
   if (classified.marketing) return { verdict: "marketing" };
+  if (classified.aiOrBiometric) return { verdict: "none" };
   if (classified.groups.length === 0) return { verdict: "none" };
   const needsData = classified.groups.some((group) => DATA_CONSENT_GROUPS.has(group));
   const needsAttestation = classified.groups.some((group) => ATTESTATION_GROUPS.has(group));

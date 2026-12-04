@@ -1,4 +1,4 @@
-import { ATS_KIND_LABELS, atsKindOwnsUrl, type FillDecision, type PauseRecord } from "@internship-agent/domain";
+import { ATS_KIND_LABELS, atsKindOwnsUrl, type FillDecision, type PauseRecord, type RecognizedForm } from "@internship-agent/domain";
 import type { StepButtons } from "./site-navigation";
 
 /**
@@ -74,4 +74,57 @@ export function submitTargetPause(reason: string): { decision: FillDecision; pau
       safeguard: true, sensitive: false, upload: false, status: "open", answer: null, draft: null
     }
   };
+}
+
+/**
+ * Track 151: a submit control the site keeps disabled (`:disabled` or aria-disabled) is never clicked. The run fails
+ * before the click with no capture and a note starting with this text, so it reads as never clicked (not sent).
+ */
+export const SUBMIT_DISABLED_PREFIX = "The site kept its submit button disabled, so nothing was clicked";
+/** Track 151: how long a disabled submit control is waited for before the run fails with nothing clicked. */
+export const SUBMIT_ENABLE_WAIT_MS = 5_000;
+
+/** Track 151: the failure of a submit whose control the site kept disabled; nothing was clicked. */
+export class SubmitControlDisabled extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SubmitControlDisabled";
+  }
+}
+
+const ANSWERED_ACTIONS: ReadonlySet<FillDecision["action"]> = new Set(["fill", "choose", "check", "upload", "keep"]);
+const LABEL_CLIP = 80;
+
+/**
+ * Track 151: the labels (each clipped to 80 characters) of the form's required fields that have no answer: no decision,
+ * or one that does not fill, choose, check, upload, or keep. In form order; labels only, never values. Pure.
+ */
+export function requiredFieldsWithoutAnswer(form: RecognizedForm, decisions: ReadonlyArray<FillDecision>): string[] {
+  const byField = new Map(decisions.map((decision) => [decision.fieldId, decision] as const));
+  return form.fields
+    .filter((field) => field.required)
+    .filter((field) => {
+      const decision = byField.get(field.id);
+      return !decision || !ANSWERED_ACTIONS.has(decision.action);
+    })
+    .map((field) => {
+      const label = field.label.replace(/\s+/g, " ").trim();
+      return label.length > LABEL_CLIP ? `${label.slice(0, LABEL_CLIP - 1)}…` : label;
+    });
+}
+
+const SUBMIT_DISABLED_NEXT = "The run is not marked submitted; fix the cause, then reopen it with pnpm pipeline:retry --reopen-unsubmitted.";
+
+/**
+ * Track 151: the failure note of a submit whose control the site kept disabled, naming the required fields without an
+ * answer (at most five, then a count), or saying the form likely has a required question the agent did not read.
+ * Labels only, never values. Pure.
+ */
+export function submitDisabledMessage(labels: ReadonlyArray<string>): string {
+  if (labels.length === 0) {
+    return `${SUBMIT_DISABLED_PREFIX}: every required field the agent read has an answer, so the form likely has a required question the agent did not read. ${SUBMIT_DISABLED_NEXT}`;
+  }
+  const shown = labels.slice(0, 5).map((label) => `"${label}"`).join(", ");
+  const more = labels.length > 5 ? `, and ${labels.length - 5} more` : "";
+  return `${SUBMIT_DISABLED_PREFIX}: required fields are still empty (${shown}${more}). ${SUBMIT_DISABLED_NEXT}`;
 }

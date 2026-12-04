@@ -516,3 +516,19 @@ describe("one-option acknowledgment lists in the planner (Track 67)", () => {
     expect(decisionOf(form(one("usage", "Candidate AI Usage Attestation:", "select", "I agree")), "usage", BOTH_ON).action).toBe("pause");
   });
 });
+
+describe("AI and biometric consent lists in the planner (Track 151)", () => {
+  it("gives no standing decision for an AI employment candidate notice and consent list, even with both settings on", () => {
+    const list: BrowserField = {
+      id: "ai-consent",
+      label: "Fixture Hire AI Employment Candidate Notice and Consent Form",
+      kind: "select",
+      required: true,
+      options: ["Yes, I consent", "No, I do not consent"]
+    };
+    for (const standing of [DATA_ON, ATTEST_ON, BOTH_ON]) {
+      expect(standingFieldDecision(list, form(list), standing)).toBeNull();
+    }
+    expect(decisionOf(form(list), "ai-consent", BOTH_ON).action).toBe("pause");
+  });
+});

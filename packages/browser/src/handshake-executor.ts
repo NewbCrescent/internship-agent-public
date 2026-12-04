@@ -70,6 +70,7 @@ import {
   type SecurityCodeLookup,
   type SecurityCodeLookupResult
 } from "./submission-outcome";
+import { requiredFieldsWithoutAnswer, SUBMIT_ENABLE_WAIT_MS, SubmitControlDisabled, submitDisabledMessage } from "./submit-gate";
 import { listStopPartsIn, readStopRegionIn, type StopPartRef, type StopPartTarget, type StopRegion, type StopRegionRequest } from "./stop-evidence";
 import {
   clickStandingDialogButton,
@@ -122,6 +123,11 @@ export type BrowserPage = {
   submitControlShown?(): Promise<boolean>;
   /** The visible text of the control `clickSubmit` would click (the same `findSubmitIndex` pick), or null when none (Track 80). */
   submitControlLabel?(): Promise<string | null>;
+  /**
+   * (Track 151) Whether the control `clickSubmit` would click (the same submitMark / `findSubmitIndex` pick) is
+   * disabled (`:disabled` or aria-disabled); false when none is found or it is Ashby's own submit button.
+   */
+  submitControlDisabled?(): Promise<boolean>;
   /**
    * Handshake Quick apply: clicks the page's "Quick apply" button and scopes
    * every later read, fill, and submit to the "Apply to …" dialog. Resolves
@@ -1148,6 +1154,23 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         await chooseOraclePill(page, within(), root(), field, option);
         return;
       }
+      // (Track 151) A `role="radiogroup"` of `role="radio"` options with no native radio (Rippling's Strong No…Strong Yes,
+      // collectControlsIn ariaRadioQuestion): the option is clicked and read back from aria-checked, never the page-wide
+      // radio fallback below. Groups with native radios (Rippling's location question) keep the native-radio path.
+      if (field.kind === "radio") {
+        await ensureScopeShim();
+        const tagged = within().locator(`[data-ia-aria-radio-group="${cssValue(field.id)}"]`);
+        let ariaGroup: Locator | null = (await tagged.count().catch(() => 0)) === 1 ? tagged : null;
+        if (!ariaGroup) {
+          const byId = within().locator(idSelector(field.id));
+          if ((await byId.count().catch(() => 0)) === 1 && await byId.evaluate((element) => element.getAttribute("role") === "radiogroup"
+            && !element.querySelector('input[type="radio"]')).catch(() => false)) ariaGroup = byId;
+        }
+        if (ariaGroup) {
+          await chooseAriaRadio(page, ariaGroup, option);
+          return;
+        }
+      }
       if (field.widget === "autocomplete") {
         await chooseSuggestion(page, await locateField(field), field, option);
         return;
@@ -1441,6 +1464,22 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         return label.slice(0, 200) || null;
       } catch {
         return null;
+      }
+    },
+    submitControlDisabled: async () => {
+      // Track 151: the same pick as submitControlLabel and clickSubmit, read for a disabled state; nothing is clicked.
+      try {
+        let target: Locator | null;
+        if (submitMark) {
+          target = await markedSubmit(submitMark);
+        } else {
+          await ensureScopeShim();
+          const index = await root().evaluate(findSubmitIndex);
+          target = index < 0 ? null : root().locator(SUBMIT_SELECTOR).nth(index);
+        }
+        return target ? await target.evaluate(isSubmitControlDisabledIn) : false;
+      } catch {
+        return false;
       }
     },
     openApplicationDialog: async () => {
@@ -1869,6 +1908,43 @@ async function chooseOraclePill(page: Page, scope: Page | Locator, rootLocator: 
   await target.click({ timeout: 10_000 });
   const kept = () => target.evaluate((element) => element.getAttribute("aria-checked") === "true" || element.getAttribute("aria-pressed") === "true"
     || element.classList.contains("cx-select-pill-section--selected"), undefined, { timeout: 2_000 }).catch(() => false);
+  let seen = false;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const now = await kept();
+    if (now && seen) return;
+    seen = now;
+    await page.waitForTimeout(200);
+  }
+  throw new FieldUnfillable("the site did not keep the choice");
+}
+
+/**
+ * (Track 151) Picks `option` in a `role="radiogroup"` of `role="radio"` options with no native radio (Rippling's Strong
+ * No…Strong Yes buttons; collectControlsIn ariaRadioQuestion tags the group and each option): the one option of this
+ * group (not a `<button>`, not one of a nested group) whose text is the option (none, or two, is unfillable); an option
+ * already chosen is left alone, a disabled one is unfillable, otherwise it is clicked once and read back until two reads
+ * 200 ms apart show aria-checked="true"; a choice the site does not keep is unfillable, never clicked again.
+ */
+async function chooseAriaRadio(page: Page, group: Locator, option: string): Promise<void> {
+  const radios = group.locator('[role="radio"]');
+  await ensureNameShim(page);
+  const states = await group.evaluate((owner) => Array.from(owner.querySelectorAll('[role="radio"]')).map((element) => ({
+    own: !(element instanceof HTMLButtonElement) && element.closest('[role="radiogroup"]') === owner,
+    text: element.getAttribute("data-ia-aria-radio-option") || element.getAttribute("aria-label")
+      || ((element as HTMLElement).innerText ?? element.textContent ?? "").replace(/\s+/g, " ").trim(),
+    chosen: element.getAttribute("aria-checked") === "true",
+    disabled: element.getAttribute("aria-disabled") === "true"
+  })), undefined, { timeout: 10_000 });
+  const wanted = choiceText(option);
+  const matches = states.flatMap((state, index) => (state.own && choiceText(state.text) === wanted ? [index] : []));
+  if (matches.length === 0) throw new FieldUnfillable("the option was not found");
+  if (matches.length > 1) throw new FieldUnfillable("more than one option matched");
+  const index = matches[0]!;
+  if (states[index]!.chosen) return;
+  if (states[index]!.disabled) throw new FieldUnfillable("the site does not let this choice be changed");
+  const target = radios.nth(index);
+  await target.click({ timeout: 10_000 });
+  const kept = async (): Promise<boolean> => (await target.getAttribute("aria-checked", { timeout: 2_000 }).catch(() => null)) === "true";
   let seen = false;
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const now = await kept();
@@ -2443,15 +2519,28 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
     return {
       single: box?.querySelector('[class*="single-value"]')?.textContent?.trim() ?? "",
       multi: Array.from(box?.querySelectorAll('[class*="multi-value__label"]') ?? []).map((chip) => chip.textContent?.trim() ?? ""),
-      // A bare ARIA list (Eightfold's Octuple Select) shows the chosen option's text as the input's value.
-      value: element instanceof HTMLInputElement ? element.value.replace(/\s+/g, " ").trim() : ""
+      // A bare ARIA list (Eightfold's Octuple Select) shows the chosen option's text as the input's value; (Track 151)
+      // Rippling's input-less `div role="combobox"` shows it as its own text, which reads empty while it shows only its
+      // aria-label or a "Select" placeholder.
+      value: element instanceof HTMLInputElement
+        ? element.value.replace(/\s+/g, " ").trim()
+        : !box && element.getAttribute("role") === "combobox" && !(element instanceof HTMLSelectElement)
+          && !(element instanceof HTMLTextAreaElement) && !(element instanceof HTMLButtonElement)
+          ? (() => {
+            const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+            const aria = (element.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+            return text === aria || /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select)$/i.test(text) ? "" : text;
+          })()
+          : ""
     };
   });
   // Already chosen: react-select hides chosen options from a multi menu.
   if ((await shown()).multi.includes(option)) return;
-  // React-select keeps its own path; only a bare ARIA list gets clickBareList and the typing fallback.
-  const bare = await control.evaluate((element) => element instanceof HTMLInputElement
-    && element.getAttribute("role") === "combobox" && !element.closest('[class*="select__control"]')).catch(() => false);
+  // React-select keeps its own path; only a bare ARIA list (an input, or (Track 151) Rippling's input-less div) gets
+  // clickBareList and the typing fallback.
+  const bare = await control.evaluate((element) => element.getAttribute("role") === "combobox" && !element.closest('[class*="select__control"]')
+    && (element instanceof HTMLInputElement || !(element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement
+      || element instanceof HTMLButtonElement))).catch(() => false);
   await ensureNameShim(page).catch(() => undefined);
   const geography = (await control.evaluate(oracleAddressBoxIn).catch(() => "other")) === "geography";
   if (bare) {
@@ -2503,7 +2592,8 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
   };
   let target = await optionIn(await ownListboxOf());
   if (!target && bare) {
-    const editable = await control.evaluate((element) => !(element as HTMLInputElement).readOnly).catch(() => false);
+    // (Track 151) Only an input that is not read-only is typed into; an input-less list (a div) never is.
+    const editable = await control.evaluate((element) => element instanceof HTMLInputElement && !element.readOnly).catch(() => false);
     if (editable) {
       // An editable list that does not show the option on opening is searched for it.
       await control.fill("", { timeout: 5_000 });
@@ -2836,7 +2926,11 @@ export function attachedNamesFromText(text: string): string[] {
  * (`ul.cx-select-pills-container[role=radiogroup]` of `button[role=radio]`) is
  * one radio question, its buttons never button controls, and a required Oracle
  * question whose row holds no control read here becomes an
- * `unread-question-<tag>` control.
+ * `unread-question-<tag>` control. (Track 151) Rippling's input-less
+ * `div role="combobox"` lists (listQuestion) and `role="radiogroup"` groups of
+ * `role="radio"` elements with no native radio (ariaRadioQuestion) are read as
+ * questions, and a custom radio group with no title takes the question written
+ * before it, whose CSS-drawn asterisk marks it required (questionBefore).
  */
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
@@ -2968,22 +3062,38 @@ export function collectControlsIn(root: Element): RawControl[] {
     }
     return "";
   };
+  /** (Track 151) A required star drawn by CSS (Rippling's `div.css-… ::after { content: "*" }`): the content of `::after` or `::before`. */
+  const STAR_CONTENT = /^["'][*∗✱＊]["']$/;
+  /** (Track 151) Whether the block, or one of its first 300 descendants, is an empty element showing a CSS-drawn required star. */
+  const cssStarIn = (block: Element): boolean => {
+    for (const element of [block, ...Array.from(block.querySelectorAll("*")).slice(0, 300)]) {
+      if ((element.textContent ?? "").trim()) continue;
+      for (const pseudo of ["::after", "::before"]) {
+        if (STAR_CONTENT.test((getComputedStyle(element, pseudo).content ?? "").trim())) return true;
+      }
+    }
+    return false;
+  };
   /**
    * The question text written before a control with no label, aria name, or placeholder: in the closest
    * ancestor holding the control and no other question's control, the text of its children before the one
    * holding the control. Rippling's custom questions draw `div > [div > p "Question?"] + [div[data-testid=field]
    * > … > input]` with a random `name` and nothing else naming the control (Track 37, read-only capture of
    * 2026-11-25). An option's own label, aria-hidden text, and buttons or links are never the question.
+   * (Track 151) `marked` says a block whose text was read holds a CSS-drawn required star (cssStarIn: Rippling
+   * draws the asterisk with `::after`, no text and no aria-required); the element's own descendants (a radio
+   * group's radios) are never another question.
    */
-  const questionTextBefore = (element: Element, max = LABEL_MAX): string => {
+  const questionBefore = (element: Element, max = LABEL_MAX): { text: string; marked: boolean } => {
     const name = (element as HTMLInputElement).name;
-    const sameQuestion = (other: Element): boolean => other === element
+    const sameQuestion = (other: Element): boolean => other === element || element.contains(other)
       || (Boolean(name) && (other as HTMLInputElement).name === name && other.tagName === element.tagName);
     let child: Element = element;
     let node: Element | null = element.parentElement;
     for (let depth = 0; node && depth < 6 && node !== document.body; depth += 1, child = node, node = node.parentElement) {
-      if (Array.from(node.querySelectorAll(CONTROL)).some((other) => isQuestion(other) && !sameQuestion(other))) return "";
+      if (Array.from(node.querySelectorAll(CONTROL)).some((other) => isQuestion(other) && !sameQuestion(other))) return { text: "", marked: false };
       const before: string[] = [];
+      let marked = false;
       for (const sibling of Array.from(node.children)) {
         if (sibling === child) break;
         if (sibling.matches(CONTROL) || sibling.querySelector(CONTROL) || sibling.closest(ACTION) || notQuestionText(sibling)) continue;
@@ -2992,13 +3102,17 @@ export function collectControlsIn(root: Element): RawControl[] {
         const blocks = sibling.children.length > 1 && !ownText ? Array.from(sibling.children) : [sibling];
         for (const block of blocks) {
           const text = notQuestionText(block) ? "" : textOf(block);
-          if (text) before.push(text);
+          if (text) {
+            before.push(text);
+            if (!marked && cssStarIn(block)) marked = true;
+          }
         }
       }
-      if (before.length > 0) return collapse(before.join(" ")).slice(0, max);
+      if (before.length > 0) return { text: collapse(before.join(" ")).slice(0, max), marked };
     }
-    return "";
+    return { text: "", marked: false };
   };
+  const questionTextBefore = (element: Element, max = LABEL_MAX): string => questionBefore(element, max).text;
   const DATE_PART = /^(month|year)\s*(?:\.\.\.|…)?$/i;
   /** "month" or "year" for a list whose first option is "Month..." or "Year..." (Ashby's date lists); else null. */
   const datePartOf = (element: Element): string | null => {
@@ -3297,9 +3411,19 @@ export function collectControlsIn(root: Element): RawControl[] {
     element.setAttribute("data-ia-control", tag);
     return tag;
   };
+  /**
+   * (Track 151) The name of the `role="radio"` element holding a native radio (Rippling hides each radio inside a
+   * `div role="radio"` named by aria-labelledby, with no label element); "" when none.
+   */
+  const roleRadioName = (box: HTMLInputElement): string => {
+    const holder = box.closest('[role="radio"]');
+    if (!holder) return "";
+    return collapse(holder.getAttribute("aria-label")) || byIds(holder.getAttribute("aria-labelledby"));
+  };
   const optionLabel = (box: HTMLInputElement): string => {
     const owner = box.id ? document.querySelector(`label[for="${CSS.escape(box.id)}"]`) : null;
-    return unstar(textOf(owner) || textOf(box.closest("label")) || collapse(box.getAttribute("aria-label")) || nameLabel(box.value) || "");
+    return unstar(textOf(owner) || textOf(box.closest("label")) || collapse(box.getAttribute("aria-label")) || roleRadioName(box)
+      || nameLabel(box.value) || "");
   };
   /** A type-ahead input: a combobox, an aria-autocomplete list, a datalist, Lever's location box, or a "Start typing..." box. */
   const typeAhead = (input: HTMLInputElement): boolean => (input.type === "text" || input.type === "search")
@@ -3322,9 +3446,91 @@ export function collectControlsIn(root: Element): RawControl[] {
     (Array.from(root.querySelectorAll(`input[type="${type}"]`)) as HTMLInputElement[]).filter((box) => box.name === name);
   const groupsDone = new Set<Element>();
   const namesDone = new Set<string>();
-  for (const element of Array.from(root.querySelectorAll(CONTROL))) {
+  /** (Track 151) A list's placeholder text ("Select", "Select...", "Choose one"): never its label or its value. */
+  const PICK_PLACEHOLDER = /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select)$/i;
+  const hiddenWidget = (element: Element): boolean => Boolean(element.closest('[aria-hidden="true"]'))
+    || element.getClientRects().length === 0 || getComputedStyle(element).visibility === "hidden";
+  /**
+   * (Track 151) Rippling's input-less list: a `div role="combobox"` (aria-haspopup=listbox, aria-label "Select") whose
+   * options are drawn only while it is open (Track 37's capture note; APEX Analytix run <run id>'s trace, 2026-12-04;
+   * the fixture is modelled). Read as a list ("readonly" listbox: collectControls opens it for its options) labelled by its
+   * aria-labelledby, an aria-label that is not a placeholder, else the question written before it (questionBefore,
+   * whose CSS-drawn star marks it required), else the question text near it. Null for a hidden one, one in a signup
+   * box, a wrapper around an input (an ARIA 1.1 combobox, read through its input), or react-select's.
+   */
+  const listQuestion = (element: Element): RawControl | null => {
+    if (hiddenWidget(element) || inSignupBox(element)) return null;
+    if (element.querySelector("input, select, textarea") || element.closest('[class*="select__control"]')) return null;
+    const labelledBy = byIds(element.getAttribute("aria-labelledby"));
+    const aria = collapse(element.getAttribute("aria-label"));
+    const own = aria && !PICK_PLACEHOLDER.test(unstar(aria)) ? aria : "";
+    const before = labelledBy || own ? null : questionBefore(element);
+    const rawLabel = labelledBy || own || before?.text || questionLabelNear(element) || "";
+    const readLabel = (max: number): string => labelledBy || own || (before ? questionBefore(element, max).text : "") || questionLabelNear(element, max) || "";
+    const fullRaw = fullerLabel(rawLabel, readLabel);
+    const shown = collapse(element.textContent);
+    return {
+      tag: "select",
+      id: element.id || undefined,
+      ref: element.id ? undefined : refOf(element),
+      label: unstar(rawLabel) || undefined,
+      ...(fullRaw ? { fullLabel: unstar(fullRaw) } : {}),
+      required: element.getAttribute("aria-required") === "true" || MARKER.test(rawLabel) || Boolean(before?.marked),
+      options: [],
+      value: shown && shown !== aria && !PICK_PLACEHOLDER.test(shown) ? shown : undefined,
+      listbox: "readonly"
+    };
+  };
+  /**
+   * (Track 151) A `role="radiogroup"` of `role="radio"` elements with no native radio (Rippling's Strong No / No / Yes /
+   * Strong Yes buttons, seen in APEX Analytix run <run id>'s trace on 2026-12-04; fixture modelled): one radio question. Options are each radio's aria-label, aria-labelledby
+   * text, or own text (`<button>` radios and those of a nested group are not its options); the label is the group's
+   * aria name, else the question written before it (questionBefore, whose CSS-drawn star marks it required), else the
+   * question text near it. The group is tagged `data-ia-aria-radio-group="<field id>"` and each option
+   * `data-ia-aria-radio-option="<text>"` (chooseAriaRadio). Null for Oracle's pill list, a group already read, one with
+   * a native radio (read by the native-radio branch), a hidden one, or one with fewer than two options.
+   */
+  const ariaRadioQuestion = (group: Element): RawControl | null => {
+    if (group.matches(ORACLE_PILLS) || groupsDone.has(group) || group.querySelector('input[type="radio"]') || hiddenWidget(group)) return null;
+    const radios = Array.from(group.querySelectorAll('[role="radio"]'))
+      .filter((radio) => !(radio instanceof HTMLButtonElement) && radio.closest('[role="radiogroup"]') === group);
+    if (radios.length < 2) return null;
+    const textOfRadio = (radio: Element): string => collapse(radio.getAttribute("aria-label")) || byIds(radio.getAttribute("aria-labelledby")) || textOf(radio);
+    const texts = radios.map(textOfRadio);
+    const options = texts.filter(Boolean);
+    if (options.length < 2) return null;
+    const labelledBy = byIds(group.getAttribute("aria-labelledby")) || collapse(group.getAttribute("aria-label"));
+    const before = labelledBy ? null : questionBefore(group);
+    const rawLabel = labelledBy || before?.text || questionLabelNear(group) || "";
+    const readLabel = (max: number): string => labelledBy || (before ? questionBefore(group, max).text : "") || questionLabelNear(group, max) || "";
+    const fullRaw = fullerLabel(rawLabel, readLabel);
+    const id = group.id || refOf(group);
+    group.setAttribute("data-ia-aria-radio-group", id);
+    radios.forEach((radio, index) => radio.setAttribute("data-ia-aria-radio-option", texts[index]!));
+    groupsDone.add(group);
+    const chosen = radios.findIndex((radio) => radio.getAttribute("aria-checked") === "true");
+    return {
+      tag: "input",
+      type: "radio",
+      id,
+      label: unstar(rawLabel) || undefined,
+      ...(fullRaw ? { fullLabel: unstar(fullRaw) } : {}),
+      required: group.getAttribute("aria-required") === "true" || MARKER.test(rawLabel) || Boolean(before?.marked),
+      options,
+      value: chosen >= 0 ? texts[chosen] || undefined : undefined
+    };
+  };
+  for (const element of Array.from(root.querySelectorAll('input, textarea, select, button, [role="combobox"], [role="radiogroup"]'))) {
     // A cookie-consent manager's buttons and toggles are never the application's.
     if (element.closest(CONSENT_ROOTS)) continue;
+    // (Track 151) Rippling's input-less list (`div role="combobox"`) and button-group radios (`div role="radiogroup"` of
+    // `div role="radio"`) are questions too; a native control is read below as before.
+    if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement
+      || element instanceof HTMLButtonElement)) {
+      const question = element.getAttribute("role") === "radiogroup" ? ariaRadioQuestion(element) : listQuestion(element);
+      if (question) controls.push(question);
+      continue;
+    }
     if (element instanceof HTMLButtonElement) {
       // (Track 106) A button of Oracle's single-choice pill list: the list is read once, as one radio question, at its first
       // button; its buttons are never button controls.
@@ -3399,9 +3605,14 @@ export function collectControlsIn(root: Element): RawControl[] {
       const radioIds = new Set(radios.map((radio) => radio.id).filter(Boolean));
       const titleLabel = group ? Array.from(group.querySelectorAll("label")).find((label) =>
         !label.querySelector(CONTROL) && !radioIds.has(label.getAttribute("for") ?? "")) : undefined;
-      const radioLabel = (max: number): string => textingConsentQuestion(input)
+      const ownTitle = (max: number): string => textingConsentQuestion(input)
         || (group ? textOf(group.querySelector("legend")) || byIds(group.getAttribute("aria-labelledby")) || collapse(group.getAttribute("aria-label")) || textOf(titleLabel) || "" : "")
-        || questionLabelNear(input, max) || nameLabel(input.name);
+        || questionLabelNear(input, max);
+      const titleText = ownTitle(LABEL_MAX);
+      // (Track 151) A custom radio group with no title of its own (Rippling's location and text-message questions, named by
+      // a UUID or a bare key) takes the question written before the group; a CSS-drawn star there marks it required.
+      const before = !titleText && group ? questionBefore(group) : null;
+      const radioLabel = (max: number): string => ownTitle(max) || (before && group ? questionBefore(group, max).text : "") || nameLabel(input.name);
       const rawLabel = radioLabel(LABEL_MAX);
       const fullRaw = fullerLabel(rawLabel, radioLabel);
       // Ashby draws a chosen option from its own state (the option's `data-checked`); a DOM-only `checked` is not its answer.
@@ -3425,7 +3636,8 @@ export function collectControlsIn(root: Element): RawControl[] {
         name: input.name,
         label: (consentBlock ? unstar(rawLabel) : ashbyDescribed(input, unstar(rawLabel))) || undefined,
         ...(fullRaw ? { fullLabel: consentBlock ? unstar(fullRaw) : ashbyDescribed(input, unstar(fullRaw)) } : {}),
-        required: radios.some((radio) => radio.required) || group?.getAttribute("aria-required") === "true" || (!consentBlock && ashbyRequired(input)) || MARKER.test(rawLabel),
+        required: radios.some((radio) => radio.required) || group?.getAttribute("aria-required") === "true" || (!consentBlock && ashbyRequired(input)) || MARKER.test(rawLabel)
+          || Boolean(before?.marked),
         options: options.filter(Boolean),
         value: checked ? optionLabel(checked) || undefined : undefined
       });
@@ -3716,4 +3928,36 @@ function findSecurityCodeSubmitIndex(root: Element): number {
   return -1;
 }
 
-export { findSubmitIndex, isSubmitControl };
+/**
+ * (Track 151) Whether a submit control is disabled: natively (`:disabled`) or by aria-disabled="true" on it or an
+ * ancestor. Ashby's own submit button never counts (Ashby disables it while saving, and its click path waits for it).
+ * Runs in the page.
+ */
+function isSubmitControlDisabledIn(element: Element): boolean {
+  if (element.matches(".ashby-application-form-submit-button")) return false;
+  return element.matches(":disabled") || element.closest('[aria-disabled="true"]') !== null;
+}
+
+/**
+ * (Track 151) Before the submit click: when the control the click would go to stays disabled for `waitMs` (default
+ * SUBMIT_ENABLE_WAIT_MS), the failure to throw (SubmitControlDisabled, naming the required fields without an answer);
+ * null when the control is or becomes enabled, or the page cannot report it. Read at once and then every `pollMs`
+ * (default 250) until the deadline; a read that throws counts as not disabled. Clicks nothing.
+ */
+export async function submitDisabledHold(
+  page: BrowserPage,
+  input: { form: RecognizedForm; decisions: ReadonlyArray<FillDecision>; waitMs?: number; pollMs?: number }
+): Promise<SubmitControlDisabled | null> {
+  if (!page.submitControlDisabled) return null;
+  const read = (): Promise<boolean> => page.submitControlDisabled!().catch(() => false);
+  const deadline = Date.now() + (input.waitMs ?? SUBMIT_ENABLE_WAIT_MS);
+  const pollMs = input.pollMs ?? 250;
+  for (;;) {
+    if (!(await read())) return null;
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+  return new SubmitControlDisabled(submitDisabledMessage(requiredFieldsWithoutAnswer(input.form, input.decisions)));
+}
+
+export { findSubmitIndex, isSubmitControlDisabledIn, isSubmitControl };

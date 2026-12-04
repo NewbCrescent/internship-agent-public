@@ -41,7 +41,9 @@ import {
   SubmissionNeedsInput,
   SubmissionRefused,
   SubmissionUnconfirmed,
+  SUBMIT_DISABLED_PREFIX,
   SUBMIT_TARGET_FIELD,
+  SubmitControlDisabled,
   submitEvidenceRoot,
   WORKDAY_TEXT_NOT_KEPT_REASON,
   type BrowserPage,
@@ -831,6 +833,28 @@ describe("browser run lifecycle", () => {
     expect(run.status).toBe("paused-needs-input");
     expect(run.submissionApprovedAt).toBeNull();
     expect(run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
+    expect((database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string }).status).not.toBe("SUBMITTED");
+    database.close();
+  });
+
+  it("fails an approved run whose submit control the site keeps disabled, clicking nothing and saving no evidence (Track 151)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = approvedJobId(database);
+    const started = await startBrowserRun(jobId, "https://app.joinhandshake.com/apply/900001", { database, dataDir, openPage: async () => fakePage() });
+    expect(started.run.status).toBe("awaiting-approval");
+    approveRunSubmission(started.run.id, undefined, { database });
+    const flag = { clicked: false };
+    // Like Rippling's Apply on APEX Analytix run <run id>: aria-disabled while required questions stay empty.
+    const page = { ...fakePage({ submitted: flag }), submitControlDisabled: async () => true };
+    const failure = await submitBrowserRun(started.run.id, {
+      database, dataDir, submitWait: { submitEnableMs: 0 }, openPage: async () => page
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SubmitControlDisabled);
+    expect(String((failure as Error).message).startsWith(SUBMIT_DISABLED_PREFIX)).toBe(true);
+    expect(flag.clicked).toBe(false);
+    expect(getBrowserRuns(jobId, database)[0]!.status).toBe("failed");
+    expect(existsSync(submitEvidenceRoot(dataDir, jobId))).toBe(false);
     expect((database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string }).status).not.toBe("SUBMITTED");
     database.close();
   });

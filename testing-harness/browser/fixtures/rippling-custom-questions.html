@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Apply - Systems Intern | Fixture Hire</title>
+<style>
+  .menuList { position: absolute; background: #fff; border: 1px solid #888; z-index: 10; list-style: none; margin: 0; padding: 0; }
+  .menuList [role="option"] { padding: 4px 8px; cursor: pointer; }
+  .marginY--36 { margin: 24px 0; }
+  .req-star { display: inline-block; }
+  .req-star::after { content: "*"; color: #bc2c00; }
+  [role="combobox"] { display: inline-block; min-width: 240px; padding: 4px 8px; border: 1px solid #888; cursor: pointer; }
+  [role="combobox"] p { margin: 0; }
+  [role="radio"] { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; margin: 2px; border: 1px solid #888; cursor: pointer; }
+  [role="radio"][aria-checked="true"] { background: #cde; }
+  [role="radio"] p { margin: 0; }
+  [role="radio"] input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+</style>
+</head>
+<body>
+  <!--
+    A synthetic Rippling-style application form ("Fixture Hire", job 3; Track 151). MODELLED, not captured: no DOM was
+    captured. It is modelled on APEX Analytix run <run id>'s submit-load trace text and screenshot (question and option
+    texts, and the CSS-drawn required star: the trace's innerText has no "*" while the screenshot shows one), on the
+    stored failure note's Apply markup (button type=submit data-testid=Apply data-disabled=true aria-disabled=true), and
+    on Track 37's capture note in docs/technical/09-resumes-and-browser-sessions/076 (div role=combobox lists, and
+    div role=radiogroup groups of div role=radio). Attribute details beyond those, and Apply enabling once the required
+    questions are answered, are modelled. Every name, host, id, and question text is fictional.
+    Shapes it models:
+    - an input-less list: `div[role=combobox][aria-haspopup=listbox][aria-label="Select"][aria-required][tabindex=0] > p
+      "Select"`, its options drawn only while open in `ul#<id>-list[role=listbox] > li[role=option] … p`, named by
+      aria-controls while open; a chosen option replaces the div's text;
+    - a custom radio question: native radios hidden (aria-hidden, tabindex -1, a UUID name and value) inside
+      `div[role=radio][aria-labelledby]` options of a `div[role=radiogroup]`, the question a `p` in a block before the
+      field, its required asterisk drawn by CSS (`::after { content: "*" }`, no text, no aria-required);
+    - a button-group question: `div[role=radiogroup] > div[role=radio][aria-label]` with no input at all;
+    - a text-message consent question named only `sms_opt_in`, its question a `p` before the group;
+    - Apply: `button[type=submit][data-testid=Apply][aria-disabled=true][data-disabled=true]`, not natively disabled.
+  -->
+  <main>
+    <h1>Application: Systems Intern</h1>
+    <form id="application" onsubmit="return false">
+      <div data-testid="field">
+        <div><span id="field-8-label">First name</span><span>*</span></div>
+        <div><div><input id="field-8" aria-required="true" autocomplete="off" placeholder="First name" aria-labelledby="field-8-label" name="Zk3rWq8pTn"></div></div>
+      </div>
+      <div class="marginY--36">
+        <div class="paddingX--16">
+          <div class="marginBottom--4"><p>Candidate Notice and Consent Form </p><div class="req-star"></div></div>
+          <div class="marginBottom--4"><div class="ATS_htmlPreview">
+            <p>Fixture Hire uses artificial intelligence (AI) to record and analyze video interviews, including facial geometry and voice biometrics, and to review applications.</p>
+            <p>These tools compare the face shown in an interview with the identification document you provide.</p>
+            <p>You may ask for a review by a person at any time by writing to the fictional recruiting team.</p>
+          </div></div>
+        </div>
+        <div data-testid="field"><div><div data-testid="customQuestions.fixture.0004"><div data-testid="select-controller"><div>
+          <div id="field-55" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-label="Select" aria-required="true" tabindex="0"
+            data-options="Yes, I consent|No, I do not consent"><p>Select</p></div>
+        </div></div></div></div></div>
+      </div>
+      <div class="marginY--36">
+        <div class="paddingX--16"><div class="marginBottom--4"><p>Are you able to work in Fixtureville, ST May 2027 through August 2027? </p><div class="req-star"></div></div></div>
+        <div data-testid="field"><div>
+          <div id="field-61" role="radiogroup">
+            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a01" aria-checked="false" tabindex="0" aria-labelledby="label-q61-1">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a01" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+              <div id="label-q61-1"><div><div><p>Yes</p></div></div></div>
+            </div>
+            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a02" aria-checked="false" tabindex="-1" aria-labelledby="label-q61-2">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a02" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+              <div id="label-q61-2"><div><div><p>No</p></div></div></div>
+            </div>
+            <div role="radio" data-value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a03" aria-checked="false" tabindex="-1" aria-labelledby="label-q61-3">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="0f6d2c1e-7a41-4c9b-9a51-6b2e3f1d0a03" name="customQuestions.fixture.5b3e9f0c-cf91-4ae2-9a7f-ad4f492f78ac"></div></div>
+              <div id="label-q61-3"><div><div><p>I plan to relocate.</p></div></div></div>
+            </div>
+          </div>
+        </div></div>
+        <div><button type="button" data-clear="field-61">Clear selection</button></div>
+      </div>
+      <div class="marginY--36">
+        <div class="paddingX--16"><div class="marginBottom--4"><p>Did an employee refer you to this position? </p><div class="req-star"></div></div></div>
+        <div data-testid="field"><div>
+          <div id="input-70" role="radiogroup">
+            <div role="radio" aria-label="Strong No" aria-checked="false" tabindex="0"><span aria-hidden="true">●</span><p>Strong No</p></div>
+            <div role="radio" aria-label="No" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>No</p></div>
+            <div role="radio" aria-label="Yes" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>Yes</p></div>
+            <div role="radio" aria-label="Strong Yes" aria-checked="false" tabindex="-1"><span aria-hidden="true">●</span><p>Strong Yes</p></div>
+          </div>
+        </div></div>
+      </div>
+      <div class="marginY--36">
+        <div class="paddingX--16"><div class="marginBottom--4"><p>If yes, please provide the name of the referring employee.</p></div></div>
+        <div data-testid="field"><div>
+          <div data-testid="customQuestions.fixture.0006"><input data-input="customQuestions.fixture.0006" id="field-72" aria-required="false" autocomplete="off" value="" name="Rw7_nQ2xLp"></div>
+        </div></div>
+      </div>
+      <div data-testid="field">
+        <div><span id="field-76-label">Gender</span></div>
+        <div>
+          <div id="field-76" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="field-76-label" aria-label="Select..." aria-required="false" tabindex="0"
+            data-options="Man|Woman|Non-binary|I don't wish to answer"><p>Select...</p></div>
+        </div>
+      </div>
+      <div>
+        <p>Check Yes or No to indicate your agreement to receive text message updates from fixturehire regarding your job application. Frequency may vary. Message and data rates may apply.</p>
+        <div data-testid="field"><div>
+          <div id="field-101" role="radiogroup">
+            <div role="radio" aria-checked="false" tabindex="0" aria-labelledby="label-q101-1">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="true" name="sms_opt_in"></div></div>
+              <div id="label-q101-1"><div><div><p>Yes - I consent to receiving text messages</p></div></div></div>
+            </div>
+            <div role="radio" aria-checked="false" tabindex="-1" aria-labelledby="label-q101-2">
+              <div><div><input type="radio" aria-hidden="true" tabindex="-1" value="false" name="sms_opt_in"></div></div>
+              <div id="label-q101-2"><div><div><p>No - I do not consent to receiving text messages</p></div></div></div>
+            </div>
+          </div>
+        </div></div>
+      </div>
+      <button type="submit" data-testid="Apply" aria-disabled="true" data-disabled="true">Apply</button>
+    </form>
+  </main>
+  <script>
+    window.fixture = { chosen: {}, opened: 0, applyClicks: 0 };
+    let open = null;
+    const apply = document.querySelector('[data-testid="Apply"]');
+    apply.addEventListener("click", () => { window.fixture.applyClicks += 1; });
+    // Modelled: Apply is enabled once the three required questions are answered.
+    function updateApply() {
+      const answered = Boolean(window.fixture.chosen["field-55"]) && Boolean(window.fixture.chosen["field-61"]) && Boolean(window.fixture.chosen["input-70"]);
+      apply.setAttribute("aria-disabled", answered ? "false" : "true");
+      apply.setAttribute("data-disabled", answered ? "false" : "true");
+    }
+    function close() {
+      if (!open) return;
+      open.control.setAttribute("aria-expanded", "false");
+      open.control.removeAttribute("aria-controls");
+      open.list.remove();
+      open = null;
+    }
+    function openFor(control) {
+      if (open && open.control === control) return;
+      close();
+      const list = document.createElement("ul");
+      list.id = `${control.id}-list`;
+      list.className = "menuList";
+      list.setAttribute("role", "listbox");
+      const box = control.getBoundingClientRect();
+      list.style.left = `${box.left + window.scrollX}px`;
+      list.style.top = `${box.bottom + window.scrollY}px`;
+      let n = 0;
+      for (const text of control.dataset.options.split("|")) {
+        const option = document.createElement("li");
+        option.id = `${list.id}-option-${n++}`;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.innerHTML = "<div><div><div><p></p></div></div></div>";
+        option.querySelector("p").textContent = text;
+        option.addEventListener("mousedown", (event) => event.preventDefault());
+        option.addEventListener("click", () => {
+          const shown = document.createElement("p");
+          shown.textContent = text;
+          control.replaceChildren(shown);
+          window.fixture.chosen[control.id] = text;
+          close();
+          updateApply();
+        });
+        list.appendChild(option);
+      }
+      document.body.appendChild(list);
+      open = { control, list };
+      control.setAttribute("aria-expanded", "true");
+      control.setAttribute("aria-controls", list.id);
+      window.fixture.opened += 1;
+    }
+    for (const control of document.querySelectorAll('div[role="combobox"]')) {
+      control.addEventListener("click", () => (open && open.control === control ? close() : openFor(control)));
+    }
+    for (const group of document.querySelectorAll('[role="radiogroup"]')) {
+      for (const radio of group.querySelectorAll('[role="radio"]')) {
+        radio.addEventListener("click", () => {
+          for (const other of group.querySelectorAll('[role="radio"]')) {
+            other.setAttribute("aria-checked", other === radio ? "true" : "false");
+            const native = other.querySelector('input[type="radio"]');
+            if (native) native.checked = other === radio;
+          }
+          window.fixture.chosen[group.id] = radio.getAttribute("aria-label") || radio.innerText.replace(/\s+/g, " ").trim();
+          updateApply();
+        });
+      }
+    }
+    for (const button of document.querySelectorAll("[data-clear]")) {
+      button.addEventListener("click", () => {
+        const group = document.getElementById(button.dataset.clear);
+        for (const radio of group.querySelectorAll('[role="radio"]')) {
+          radio.setAttribute("aria-checked", "false");
+          const native = radio.querySelector('input[type="radio"]');
+          if (native) native.checked = false;
+        }
+        delete window.fixture.chosen[group.id];
+        updateApply();
+      });
+    }
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+    document.addEventListener("mousedown", (event) => {
+      if (open && !open.control.contains(event.target) && !open.list.contains(event.target)) close();
+    });
+  </script>
+</body>
+</html>

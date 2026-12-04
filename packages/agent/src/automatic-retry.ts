@@ -57,7 +57,8 @@ import {
 import { catchUpSubmissionReceipt, type ReceiptStore } from "./submission-receipts";
 import { readJobEvidence, readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } from "./submit-evidence";
 import {
-  CHALLENGE_NOT_SENT_KINDS, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE, showsClosedPosting, solvedInDashboard,
+  CHALLENGE_NOT_SENT_KINDS, DISABLED_CLICK_TEXT, disabledClickNote, judgeSubmitCapture, NEVER_TAKEN_TEXT, neverClickedNote, NO_SUBMIT_CONTROL_NOTE,
+  showsClosedPosting, solvedInDashboard,
   type CaptureVerdict, type NeverTakenKind
 } from "./unsubmitted-evidence";
 import { resolveWorkdayAccounts, workdayAccountSettings } from "./workday-account-service";
@@ -189,7 +190,8 @@ export function retryAutomaticRun(
 
 /** Why a failed submit is known not to have completed on the site (shown in output and the event). */
 export type UnsubmittedEvidence = {
-  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | "form-changed-hold" | "never-clicked-evidence" | NeverTakenKind;
+  kind: "security-code-email" | "verification-code-evidence" | "security-code-hold" | "form-changed-hold" | "never-clicked-evidence"
+    | "disabled-submit-evidence" | NeverTakenKind;
   text: string;
 };
 
@@ -241,6 +243,10 @@ export function unsubmittedEvidence(database: DatabaseSync, dataDir: string, run
       kind: "never-clicked-evidence",
       text: `its submit was never clicked ("${note.slice("Automatic submission failed: ".length)}"), and no post-submit evidence was saved after its approval`
     };
+  }
+  // Track 151: a run failed before Track 151 whose click waited out its timeout on a submit the site kept disabled.
+  if (disabledClickNote(run, listApplicationEvents(database, run.jobId), readSubmitEvidence(dataDir, run)) !== null) {
+    return { kind: "disabled-submit-evidence", text: DISABLED_CLICK_TEXT };
   }
   const verdicts = captures.map(({ verdict }) => verdict);
   const newest = verdicts[0]!;
@@ -374,7 +380,8 @@ const CAPTCHA_REOPENED_ONCE = "it was already reopened once after a CAPTCHA bloc
  * the submit click (formChangedHoldBlocker; no receipt check). Since Track 100 a
  * CAPTCHA-blocked submit (CHALLENGE_NOT_SENT_KINDS, Dover's Turnstile
  * included) is reopened at most once per posting, and a never-clicked submit
- * needs no receipt check. `skipReceiptCheck` leaves out only the receipt
+ * needs no receipt check; a Track 151 disabled-submit click (its stored note
+ * clipped at 600 characters) still does. `skipReceiptCheck` leaves out only the receipt
  * check, so the command can tell whether that is all that is missing.
  * `candidateSolving` (Track 113) leaves out only the once-per-posting CAPTCHA
  * rule: the candidate solves the CAPTCHA themselves in the dashboard now.

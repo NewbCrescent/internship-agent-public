@@ -5,7 +5,8 @@ import {
   isAshbyApplicationUrl,
   isAshbySpamCheck,
   isOracleCandidateExperienceUrl,
-  readConfirmationFromText
+  readConfirmationFromText,
+  SUBMIT_DISABLED_PREFIX
 } from "@internship-agent/browser";
 import { isPossibleSubmissionNote, type BrowserRun } from "@internship-agent/domain";
 
@@ -119,6 +120,17 @@ export const NO_SUBMIT_CONTROL_NOTE = "Automatic submission failed: No submit co
 /** Submit failures logged before any submit click. */
 export const PRE_CLICK_FAILURE_NOTES: readonly string[] = [WORKDAY_NOT_REVIEW_NOTE, NO_SUBMIT_CONTROL_NOTE];
 const SUBMIT_FAILURE_PREFIX = "Automatic submission failed: ";
+/**
+ * (Track 151) The note's start when the site kept its submit control disabled, so nothing was clicked
+ * (handshake-executor.ts submitDisabledHold); the rest names the required fields without an answer.
+ */
+export const SUBMIT_DISABLED_NOTE_PREFIX = `${SUBMIT_FAILURE_PREFIX}${SUBMIT_DISABLED_PREFIX}`;
+
+/** A submit failure logged before any submit click: one of PRE_CLICK_FAILURE_NOTES, or (Track 151) the disabled-submit note. */
+export function isPreClickFailureNote(detail: string | null | undefined): boolean {
+  if (detail === null || detail === undefined) return false;
+  return PRE_CLICK_FAILURE_NOTES.includes(detail) || detail.startsWith(SUBMIT_DISABLED_NOTE_PREFIX);
+}
 
 export type CaptureVerdict = { kind: NeverTakenKind; text: string } | { refusal: string };
 
@@ -369,9 +381,10 @@ export function challengeNotSent(
 }
 
 /**
- * (Track 100) The pre-click submit failure (PRE_CLICK_FAILURE_NOTES) logged at or after the run's submit approval, when
- * no capture was saved at or after it and no other submit failure or possible-submission note was logged at or after
- * it (a run clicked once and later failed before a click stays a possible submission); null otherwise. Pure.
+ * (Track 100) The pre-click submit failure (isPreClickFailureNote: PRE_CLICK_FAILURE_NOTES or, since Track 151, the
+ * disabled-submit note) logged at or after the run's submit approval, when no capture was saved at or after it and no
+ * other submit failure or possible-submission note was logged at or after it (a run clicked once and later failed
+ * before a click stays a possible submission); null otherwise. Pure.
  */
 export function neverClickedNote(
   run: Pick<BrowserRun, "submissionApprovedAt">,
@@ -383,7 +396,60 @@ export function neverClickedNote(
   if (captures.some((capture) => Date.parse(capture.capturedAt) >= approvedAt)) return null;
   const since = timeline.filter((event) => Date.parse(event.createdAt) >= approvedAt);
   const otherAttempt = since.some(({ detail }) => isPossibleSubmissionNote(detail)
-    || (detail !== null && detail.startsWith(SUBMIT_FAILURE_PREFIX) && !PRE_CLICK_FAILURE_NOTES.includes(detail)));
+    || (detail !== null && detail.startsWith(SUBMIT_FAILURE_PREFIX) && !isPreClickFailureNote(detail)));
   if (otherAttempt) return null;
-  return since.find(({ detail }) => detail !== null && PRE_CLICK_FAILURE_NOTES.includes(detail))?.detail ?? null;
+  return since.find(({ detail }) => isPreClickFailureNote(detail))?.detail ?? null;
+}
+
+/**
+ * (Track 151) A run failed before Track 151 whose submit click waited out Playwright's timeout on a submit control the
+ * site kept aria-disabled (APEX Analytix run <run id>, 2026-12-04): the stored note (clipped at 600 characters) holds
+ * the click's call log.
+ */
+const DISABLED_CLICK_NOTE = /^Automatic submission failed: locator\.click: Timeout \d+ms exceeded\. Call log: - waiting for locator\('body'\)\.locator\('button, input\[type="submit"\]'\)\.nth\(\d+\) - locator resolved to <(?:button|input)\b[^>]*\baria-disabled="true"[^>]*>/;
+/** Playwright's retry line while the control stays disabled. */
+const NOT_ENABLED_LOG = /\belement is not enabled\b/;
+/** Lines Playwright logs once it dispatches the click (any of them means the click may have reached the page). */
+const CLICK_PERFORMED_LOG = /\bperforming click action\b|\bclick action done\b|\bwaiting for scheduled navigations\b/;
+/** The submit control's own line in a capture's text. */
+const SUBMIT_CONTROL_LINE = /^(?:apply|submit|submit application|submit your application)$/i;
+/** (Track 151) Why such a run was not sent, for the reopen and the hold refresh. */
+export const DISABLED_CLICK_TEXT = "its submit click waited out its timeout on a submit button the site kept disabled (the stored part of its click log shows only \"element is not enabled\" retries, never a performed click), and its post-submit evidence shows the form unchanged on the application page";
+
+/**
+ * (Track 151) The failure note of a run failed before Track 151 whose submit click never happened: at or after its
+ * approval no possible-submission note and exactly one submit failure, Playwright's click timeout on an aria-disabled
+ * submit control whose log shows only "element is not enabled" retries and never a performed click; and at least one
+ * capture at or after the approval, every one taken no later than that note, with outcome "unknown", no detail,
+ * challenge, invalid field, alert text, or confirmation text, on the run's own application page, still showing a
+ * submit control line. Null otherwise. Pure.
+ */
+export function disabledClickNote(
+  run: Pick<BrowserRun, "applicationUrl" | "submissionApprovedAt">,
+  timeline: ReadonlyArray<{ detail: string | null; createdAt: string }>,
+  captures: ReadonlyArray<TimedCapture>
+): string | null {
+  const approvedAt = Date.parse(run.submissionApprovedAt ?? "");
+  if (Number.isNaN(approvedAt)) return null;
+  const since = timeline.filter((event) => Date.parse(event.createdAt) >= approvedAt);
+  if (since.some(({ detail }) => isPossibleSubmissionNote(detail))) return null;
+  const failures = since.filter(({ detail }) => (detail ?? "").startsWith(SUBMIT_FAILURE_PREFIX));
+  if (failures.length !== 1) return null;
+  const failure = failures[0]!;
+  const note = failure.detail ?? "";
+  if (!DISABLED_CLICK_NOTE.test(note) || !NOT_ENABLED_LOG.test(note) || CLICK_PERFORMED_LOG.test(note)) return null;
+  const failedAt = Date.parse(failure.createdAt);
+  if (Number.isNaN(failedAt)) return null;
+  const after = captures.filter((capture) => Date.parse(capture.capturedAt) >= approvedAt);
+  if (after.length === 0) return null;
+  const unchanged = after.every((capture) => Date.parse(capture.capturedAt) <= failedAt
+    && capture.outcome === "unknown"
+    && (capture.detail === null || capture.detail === undefined)
+    && capture.challenge === null
+    && capture.invalidFields.length === 0
+    && capture.alertText.trim() === ""
+    && sameApplicationPage(run.applicationUrl, capture.url)
+    && readConfirmationFromText(capture.text) === null
+    && capture.text.split("\n").some((line) => SUBMIT_CONTROL_LINE.test(line.trim())));
+  return unchanged ? note : null;
 }
