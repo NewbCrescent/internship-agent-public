@@ -96,6 +96,10 @@ import {
   submitTargetPause,
   finalSubmitHoldReason,
   unverifiedSubmission,
+  CHALLENGE_FIELD_ID,
+  FORM_CHANGED_FIELD,
+  SECURITY_CODE_FIELD_ID,
+  SUBMIT_TARGET_FIELD,
   SubmissionChallenged,
   SubmissionCodeNotFound,
   SubmissionHeld,
@@ -720,6 +724,9 @@ function onHandshakeHost(url: string): boolean {
 
 export const ATTACHED_RESUME_FIELD = "handshake-attached-resume";
 
+/** (Track 168) Decision ids that name no field of the page (Handshake's attached resume, a challenge, a changed form, a security code, the submit button). */
+const NON_PAGE_FIELD_IDS: ReadonlySet<string> = new Set([ATTACHED_RESUME_FIELD, CHALLENGE_FIELD_ID, FORM_CHANGED_FIELD, SECURITY_CODE_FIELD_ID, SUBMIT_TARGET_FIELD]);
+
 /**
  * The Quick apply dialog attaches the resume stored on the candidate's
  * Handshake account; the agent never removes or replaces it. The run keeps it
@@ -779,6 +786,19 @@ export function closedPostingReason(url: string, notice: string): string {
 async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
   if (hasPostingClosedNotice(page)) return page.postingClosedNotice().catch(() => null);
   return closedPostingNotice(await page.bodyText().catch(() => ""), page.url());
+}
+
+/**
+ * (Track 132, Track 168) A reopened page that is not the run's form: PostingClosed when it says the posting closed, else the
+ * no-form error with its stop capture. Nothing is saved for the run.
+ */
+async function stopOnUnreachedForm(database: DatabaseSync, dataDir: string, run: { id: string; jobId: string }, page: BrowserPage): Promise<never> {
+  const notice = await closedNoticeOn(page);
+  if (notice) throw new PostingClosed(closedPostingReason(page.url(), notice));
+  const error = new Error(noFormReachedReason(page.url()));
+  const stop = failureStop(error);
+  if (stop) await saveStopEvidenceQuietly({ database, dataDir, run, page, stops: [stop] });
+  throw error;
 }
 
 /** (Track 153) The stop for a no-form page that offers only named sign-in choices; application-holds.ts reads it (isSignInChoicesStop). */
@@ -2107,6 +2127,14 @@ export async function continueBrowserRun(
     // (Track 146) A site that renumbers its controls between loads (Rippling, Oracle) keeps the run's answers on the same questions.
     const current = form;
     const keyed = rekeyToForm(current, run.decisions, run.pauses);
+    // (Track 168) A reopened page that shows none of the run's fields is not its form (a closed Greenhouse posting's job board):
+    // read its closed-posting notice before anything is planned, since a stop that opens again below would keep the run held.
+    // Decisions that name no page field (Handshake's attached resume, a challenge) do not count.
+    const onPage = new Set(current.fields.map((field) => field.id));
+    const pageDecisions = keyed.decisions.filter((decision) => !NON_PAGE_FIELD_IDS.has(decision.fieldId));
+    if (pageDecisions.length > 0 && !pageDecisions.some((decision) => onPage.has(decision.fieldId))) {
+      await stopOnUnreachedForm(database, dataDir, { id: runId, jobId: run.jobId }, page);
+    }
     const identities = fieldIdentities(current);
     // A field whose id now names another question is not the decision's field.
     const fieldOf = (decision: FillDecision) => {
@@ -2261,12 +2289,7 @@ export async function continueBrowserRun(
     if (stillOpen === 0 && applied === 0 && !filled.decisions.some((decision) => decision.action === "keep")) {
       // Track 132: a reopened page that says the posting is closed is a PostingClosed, as on a start, so the pass
       // closes the job ("Posting closed") instead of holding a failed continue; nothing is saved for the run.
-      const notice = await closedNoticeOn(page);
-      if (notice) throw new PostingClosed(closedPostingReason(page.url(), notice));
-      const error = new Error(noFormReachedReason(page.url()));
-      const stop = failureStop(error);
-      if (stop) await saveStopEvidenceQuietly({ database, dataDir, run: { id: runId, jobId: run.jobId }, page, stops: [stop] });
-      throw error;
+      await stopOnUnreachedForm(database, dataDir, { id: runId, jobId: run.jobId }, page);
     }
     const updated = updateBrowserRun(database, runId, {
       decisions: withFieldIdentities(form, filled.decisions),

@@ -1031,6 +1031,134 @@ describe("answered held runs (Track 78)", () => {
     database.close();
   });
 
+  describe("a continue whose reopened page shows none of the run's fields (Track 168, fictional answers)", () => {
+    /** Greenhouse's page for a closed job (EQT <run id>'s and ParetoHealth <run id>'s run traces of 2026-12-05; board fictional). */
+    const GREENHOUSE_CLOSED_TEXT = "The job you are looking for is no longer open.\n\nCurrent openings at Fixture Energy\n\nSearch\nOffice";
+    const closedGreenhousePage = (): BrowserPage => ({
+      ...fakePage({
+        controls: [
+          { tag: "input", type: "text", id: "keyword-filter", label: "Search" },
+          { tag: "input", type: "text", id: "office-filter", label: "Office" }
+        ]
+      }),
+      bodyText: async () => GREENHOUSE_CLOSED_TEXT
+    });
+    const MILITARY_SERVICE = "Are you a veteran or active member of the United States Armed Forces?";
+    const SERVICE_ID = "4000000008";
+    const serviceControls: RawControl[] = [
+      { tag: "input", type: "text", id: "q1", label: "What is your available start date?", required: true },
+      { tag: "select", id: SERVICE_ID, label: MILITARY_SERVICE, required: true, options: ["Yes", "No", "I don't wish to answer"] },
+      { tag: "button", label: "Submit application" }
+    ];
+
+    /** A pipeline-started run that paused on the military service question, which the re-check then settled from a fictional saved answer. */
+    async function settledServiceRun(database: DatabaseSync, dataDir: string, flag: { clicked: boolean }, chosen: Map<string, string>) {
+      const page: PageFactory = async () => ({
+        ...fakePage({ controls: serviceControls, submitted: flag }),
+        chooseOption: async (field, option) => { chosen.set(field.id, option); }
+      });
+      const jobId = seededJob(database);
+      const first = await pass(database, dataDir, page);
+      expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+      const run = listBrowserRuns(database, jobId)[0]!;
+      expect(run.pauses.filter((pause) => pause.status === "open").map((pause) => [pause.label, pause.sensitive])).toEqual([[MILITARY_SERVICE, true]]);
+
+      saveCandidateFact(database, {
+        candidateId: LOCAL_CANDIDATE_ID, key: "eeo_military_service", scope: { kind: "global" }, value: "serving_now", source: "user",
+        sourceDetail: { kind: "profile" }, confidence: 1, rememberedAt: "2026-11-28T00:00:00.000Z"
+      });
+      const rechecked = await recheckPausedRuns(database, { apply: true });
+      expect(rechecked.flatMap((result) => result.matches.map((match) => match.kind))).toEqual(["self_identification"]);
+      const settled = getBrowserRun(database, run.id)!;
+      expect(settled.pauses.some((pause) => pause.status === "open")).toBe(false);
+      expect(settled.pauses.find((pause) => pause.label === MILITARY_SERVICE)).toMatchObject({ status: "answered", answer: null, sensitive: true });
+      expect(answeredContinueBlocker(database, dataDir, settled)).toBeNull();
+      return { jobId, run: settled, page };
+    }
+
+    it("throws PostingClosed on Greenhouse's closed-job page even when a self-identification stop the re-check settled is the run's last question, and leaves the run as it was", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const flag = { clicked: false };
+      const { run } = await settledServiceRun(database, dataDir, flag, new Map());
+
+      const continuing = continueBrowserRun(run.id, { database, dataDir, openPage: async () => closedGreenhousePage(), voiceDrafter: null, pauseReviewer: null });
+      await expect(continuing).rejects.toBeInstanceOf(PostingClosed);
+      await expect(continuing).rejects.toThrow(/^The posting page at boards\.greenhouse\.io says "The job you are looking for is no longer open": the posting looks closed/);
+      const after = getBrowserRun(database, run.id)!;
+      expect(after.status).toBe("paused-needs-input");
+      expect(after.updatedAt).toBe(run.updatedAt);
+      expect(after.pauses.find((pause) => pause.label === MILITARY_SERVICE)).toMatchObject({ status: "answered", answer: null });
+      expect(flag.clicked).toBe(false);
+      database.close();
+    });
+
+    it("the pass closes the answered run as Posting closed instead of holding it again on the settled question", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const flag = { clicked: false };
+      const { jobId, run } = await settledServiceRun(database, dataDir, flag, new Map());
+
+      const second = await pass(database, dataDir, async () => closedGreenhousePage());
+      const mine = <T extends { jobId: string }>(entries: T[] | undefined) => (entries ?? []).filter((entry) => entry.jobId === jobId);
+      expect(mine(second.continued)).toEqual([]);
+      expect(mine(second.stopped)).toEqual([]);
+      expect(mine(second.started)).toEqual([]);
+      const skipped = mine(second.skipped);
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]!.reasons[0]!.startsWith('Posting closed: The posting page at boards.greenhouse.io says "The job you are looking for is no longer open"')).toBe(true);
+      expect(listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE))).toHaveLength(0);
+      expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+      expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+      expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+      const details = listApplicationEvents(database, jobId).map((event) => event.detail ?? "");
+      expect(details.join("\n")).not.toMatch(/serving_now|serving now/i);
+      expect(details).toContain(`Answer to "${MILITARY_SERVICE}" settled by your saved voluntary self-identification answer; it no longer waits for you.`);
+      expect(flag.clicked).toBe(false);
+      database.close();
+    });
+
+    it("continues the settled military service question on the open form with the saved option", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const flag = { clicked: false };
+      const chosen = new Map<string, string>();
+      const { jobId, page } = await settledServiceRun(database, dataDir, flag, chosen);
+
+      const second = await pass(database, dataDir, page);
+      expect(second.errors).toEqual([]);
+      expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+      expect(chosen.get(SERVICE_ID)).toBe("Yes");
+      const details = listApplicationEvents(database, jobId).map((event) => event.detail ?? "");
+      expect(details.join("\n")).not.toMatch(/serving_now|serving now/i);
+      database.close();
+    });
+
+    it("throws PostingClosed on the closed page for a run that still has an open question, and saves nothing", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const flag = { clicked: false };
+      const jobId = seededJob(database);
+      const first = await pass(database, dataDir, formPage(flag));
+      expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+      const run = listBrowserRuns(database, jobId)[0]!;
+      expect(run.pauses.filter((pause) => pause.status === "open").map((pause) => pause.label)).toEqual(["Favorite color?"]);
+
+      const continuing = continueBrowserRun(run.id, { database, dataDir, openPage: async () => closedGreenhousePage(), voiceDrafter: null, pauseReviewer: null });
+      await expect(continuing).rejects.toBeInstanceOf(PostingClosed);
+      const after = getBrowserRun(database, run.id)!;
+      expect(after.status).toBe("paused-needs-input");
+      expect(after.updatedAt).toBe(run.updatedAt);
+      expect(after.pauses.find((pause) => pause.label === "Favorite color?")?.status).toBe("open");
+      expect(flag.clicked).toBe(false);
+      database.close();
+    });
+  });
+
   describe("a Workday error pause on the CC-305 signature date (Track 136)", () => {
     const WORKDAY_URL = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply";
     const DATE_ERROR_ID = "Self Identify::workday-error::formField-dateSignedOn";
