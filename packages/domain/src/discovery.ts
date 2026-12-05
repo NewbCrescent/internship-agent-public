@@ -34,7 +34,9 @@ export const discoveredItemSchema = z.object({
   companyName: z.string().min(1).max(200),
   text: z.string().min(1).max(60_000),
   sourceUrl: z.string().max(2_000).nullable(),
-  publication: postingPublicationSchema.nullable().optional()
+  publication: postingPublicationSchema.nullable().optional(),
+  /** The ATS application address a career-site wrapper page names (Track 167); recorded as the posting-page application address. */
+  applicationUrl: z.string().max(2_000).nullable().optional()
 });
 
 export const discoveryRunSchema = z.object({

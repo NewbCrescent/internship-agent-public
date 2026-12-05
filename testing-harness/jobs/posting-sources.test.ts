@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { employerGreenhouseJobId, fetchEmployerPublication, fetchGitHubJobList, findGreenhouseEmbed, greenhouseBoardSlugs, pacePerHost, postingLinkKey, readJobPostingJsonLd } from "@internship-agent/agent";
+import {
+  applicationKeyOf, employerGreenhouseJobId, fetchEmployerPublication, fetchGitHubJobList, findGreenhouseEmbed, greenhouseBoardSlugs, pacePerHost,
+  postingLinkKey, readJobPostingJsonLd, readPostingApplyUrl, type DiscoveryRowEvent
+} from "@internship-agent/agent";
 import { extractDeterministically, normalizePostingText } from "@internship-agent/jobs";
 
 // Synthetic fixtures for fictional employers; no candidate data and no network.
@@ -469,6 +472,99 @@ describe("posting identities for the new sources", () => {
     expect(await fetchEmployerPublication("https://app.dover.io/apply/job/" + DOVER_ID + "/", fetcher)).toBeNull();
     expect(await fetchEmployerPublication("https://careers.larchsystems.example.com/jobs/9995?icims=1", fetcher)).toBeNull();
     expect(requested).toBe(false);
+  });
+});
+
+describe("ATS application keys (Track 167)", () => {
+  const ICIMS = "https://careers-larchsystems.icims.com/jobs/9996/job";
+  const ICIMS_LOGIN = "https://careers-larchsystems.icims.com/jobs/9996/login";
+  const WRAPPER = "https://careers.larchwater.example.com/jobs/9996?icims=1&lang=en-us";
+  const description = "Fixture Workday posting for one requisition listed on two career sites of the same tenant. ".repeat(4);
+
+  it("gives every address of one ATS application the same key and other applications other keys", () => {
+    const icims = applicationKeyOf("https://careers-kestrel.icims.com/jobs/4242/job");
+    expect(icims).toBe("icims:careers-kestrel.icims.com:4242");
+    expect(applicationKeyOf("https://careers-kestrel.icims.com/jobs/4242/software-engineer-intern/job?mobile=true")).toBe(icims);
+    expect(applicationKeyOf("https://careers-kestrel.icims.com/jobs/4242/login")).toBe(icims);
+    expect(icims).toBe(postingLinkKey("https://careers-kestrel.icims.com/jobs/4242/job"));
+    expect(applicationKeyOf("https://www.icims.com/jobs/4242/job")).toBeNull();
+
+    const workday = applicationKeyOf("https://acme.wd5.myworkdayjobs.com/en-US/University/job/US-CA-San-Jose/Software-Intern_JR100200");
+    expect(workday).toBe("workday:acme:jr100200");
+    expect(applicationKeyOf("https://acme.wd1.myworkdayjobs.com/External/job/Remote/Software-Intern_JR100200/apply/applyManually")).toBe(workday);
+    expect(applicationKeyOf("https://birch.wd5.myworkdayjobs.com/External/job/Remote/Software-Intern_JR100200")).not.toBe(workday);
+
+    expect(applicationKeyOf("https://job-boards.greenhouse.io/alder/jobs/4000001")).toBe("greenhouse:alder/4000001");
+    expect(applicationKeyOf("https://boards.greenhouse.io/birch/jobs/4000001")).not.toBe(applicationKeyOf("https://job-boards.greenhouse.io/alder/jobs/4000001"));
+    expect(applicationKeyOf("https://careers.alder.example.com/jobs/intern?gh_jid=4000001")).toBeNull();
+
+    const lever = applicationKeyOf("https://jobs.lever.co/Beacon/" + LEVER_EU_ID.toUpperCase());
+    expect(lever).toBe("lever:beacon/" + LEVER_EU_ID);
+    expect(applicationKeyOf("https://jobs.lever.co/beacon/" + LEVER_EU_ID + "/apply")).toBe(lever);
+    const ashby = applicationKeyOf("https://jobs.ashbyhq.com/cedar/" + RIPPLING_ID);
+    expect(ashby).toBe("ashby:cedar/" + RIPPLING_ID);
+    expect(applicationKeyOf("https://jobs.ashbyhq.com/cedar/" + RIPPLING_ID + "/application")).toBe(ashby);
+    expect(applicationKeyOf("https://jobs.ashbyhq.com/cedar/ab12")).toBeNull();
+
+    expect(applicationKeyOf(WRAPPER)).toBeNull();
+    expect(applicationKeyOf("http://careers-kestrel.icims.com/jobs/4242/job")).toBeNull();
+  });
+
+  it("reads only a Jibe page's jobDescriptionConfig.job.apply_url", () => {
+    expect(readPostingApplyUrl(fixture("jibe-job-apply-url.html"))).toBe(ICIMS_LOGIN);
+    expect(readPostingApplyUrl(fixture("jibe-job.html"))).toBeNull();
+    expect(readPostingApplyUrl("<script> window.jobDescriptionConfig = {\"job\":{\"apply_url\":}; </script>")).toBeNull();
+    expect(readPostingApplyUrl("<script> window.jobDescriptionConfig = {\"job\":{\"apply_url\":\"http://careers-larchsystems.icims.com/jobs/9996/login\"}}; </script>")).toBeNull();
+  });
+
+  function rows() {
+    const events: DiscoveryRowEvent[] = [];
+    return { events, onRow: (event: DiscoveryRowEvent) => events.push(event) };
+  }
+
+  it("drops a wrapper page whose ATS application is already in the workspace", async () => {
+    const trace = rows();
+    const result = await run(row("Larch Water Systems", "Controls Software Intern", WRAPPER), (url) =>
+      url === WRAPPER ? html(fixture("jibe-job-apply-url.html")) : unexpected(url),
+    { knownLinkKeys: new Set([postingLinkKey(ICIMS)!]), onRow: trace.onRow });
+    expect(result.items).toEqual([]);
+    expect(trace.events).toHaveLength(1);
+    expect(trace.events[0]).toMatchObject({ decision: "already-known", postingUrl: WRAPPER });
+    expect(trace.events[0]!.reason).toContain("icims:careers-larchsystems.icims.com:9996");
+  });
+
+  it("keeps one item when a list names both the wrapper page and the iCIMS posting", async () => {
+    const trace = rows();
+    const readme = [row("Larch Water Systems", "Controls Software Intern", WRAPPER), row("Larch Systems", "Software Engineer Intern", ICIMS)].join("\n");
+    const result = await run(readme, (url) => {
+      if (url === WRAPPER) return html(fixture("jibe-job-apply-url.html"));
+      if (url === ICIMS + "?in_iframe=1") return html(fixture("icims-job.html"));
+      return unexpected(url);
+    }, { onRow: trace.onRow });
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]!.sourceUrl).toBe(ICIMS);
+    expect(trace.events.find((event) => event.url === WRAPPER)).toMatchObject({ decision: "duplicate-row" });
+  });
+
+  it("records the wrapper page's ATS application address on the item", async () => {
+    const result = await run(row("Larch Water Systems", "Controls Software Intern", WRAPPER), (url) =>
+      url === WRAPPER ? html(fixture("jibe-job-apply-url.html")) : unexpected(url));
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ sourceUrl: WRAPPER, applicationUrl: ICIMS_LOGIN });
+  });
+
+  it("fetches one Workday requisition once when two career sites of the tenant list it", async () => {
+    const trace = rows();
+    const university = "https://acme.wd5.myworkdayjobs.com/en-US/University/job/US-CA-San-Jose/Software-Intern_JR100200";
+    const external = "https://acme.wd5.myworkdayjobs.com/External/job/Remote/Software-Intern_JR100200";
+    const endpoint = "https://acme.wd5.myworkdayjobs.com/wday/cxs/acme/University/job/US-CA-San-Jose/Software-Intern_JR100200";
+    const readme = [row("Acme", "Software Intern", university), row("Acme", "Software Intern", external)].join("\n");
+    const result = await run(readme, (url) => url === endpoint
+      ? new Response(JSON.stringify({ jobPostingInfo: { title: "Software Intern", location: "San Jose, CA", jobDescription: "<p>" + description + "</p>" } }))
+      : unexpected(url), { onRow: trace.onRow });
+    expect(result.urls).toEqual([endpoint]);
+    expect(result.items).toHaveLength(1);
+    expect(trace.events.find((event) => event.url === external)).toMatchObject({ decision: "duplicate-row" });
   });
 });
 

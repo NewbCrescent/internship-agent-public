@@ -40,7 +40,8 @@ import { prepareApplication } from "./application-orchestrator";
 import { evaluateAndPersistMatch } from "./match-orchestrator";
 import { fetchPublicBoard, parsePublicBoardUrl, PublicBoardError } from "./public-board-source";
 import { BOARD_CHECK_CONCURRENCY, BOARD_CHECKS_PER_PASS, BOARD_MIN_CHECKS_PER_PASS, boardRetryAfter, isPublicBoardSource, planBoardChecks } from "./board-polling";
-import { canonicalGitHubJobListUrl, fetchGitHubJobList, postingLinkKey } from "./github-job-list-source";
+import { canonicalGitHubJobListUrl, fetchGitHubJobList } from "./github-job-list-source";
+import { knownPostingLinkKeys, notePostingPageApplyUrl } from "./application-identity";
 import { pipelineSettings } from "./pipeline-orchestrator";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
 import { mapWithConcurrency, modelConcurrency } from "./concurrency";
@@ -154,8 +155,8 @@ export async function fetchCompanySource(
     const fetchBatch = options.fetchBatch ?? defaultFetchBatch;
     // Every current posting, whatever its status, is known; its link is not re-fetched.
     // The board path never reads these keys, so a board check does not load them.
-    const knownLinkKeys = board ? new Set<string>() : new Set(listCurrentPostingIdentities(database)
-      .flatMap((posting) => postingLinkKey(posting.sourceUrl) ?? []));
+    // Track 167: application keys too, including the ATS addresses posting pages named.
+    const knownLinkKeys = board ? new Set<string>() : knownPostingLinkKeys(database);
     let fetched: Awaited<ReturnType<FetchBatch>>;
     try {
       fetched = await fetchBatch(
@@ -416,6 +417,8 @@ async function processDiscoveredItems(
         sourceUrl,
         publication: item.publication ?? null
       }, { database, provider: options.provider, protectedStatuses: LIVE_STATUSES });
+      // Track 167: the ATS application a career-site wrapper page named; idempotent.
+      if (item.applicationUrl) notePostingPageApplyUrl(database, jobId, item.applicationUrl);
       return { kind: "ingested", jobId, updated: Boolean(existing) };
     } catch (error) {
       if (error instanceof ProtectedJobError) return { kind: "skipped", jobId: error.jobId, duplicate: false };

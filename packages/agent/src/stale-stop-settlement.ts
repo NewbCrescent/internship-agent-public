@@ -10,6 +10,7 @@ import {
   getProfileDatabase,
   listApplicationEvents,
   listBrowserRuns,
+  listJobSummaries,
   listOutcomeEvents,
   logApplicationEvent,
   resolveProfileDataDirectory,
@@ -21,6 +22,10 @@ import { closedPostingNotice, smartRecruitersOneClickReason } from "@internship-
 import { normalizeCompanyName, QUICK_SKIP_REASONS, workspaceProfileSchema, type JobPosting, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { mayHaveSubmitted, observeApplicationHolds } from "./application-holds";
+import {
+  applicationClaimState, applicationIdentity, describeApplicationKey, DUPLICATE_CLOSE_PREFIX, DUPLICATE_SKIP_PREFIX,
+  recordDuplicateClose, type ApplicationIdentity
+} from "./application-identity";
 import { jobSubmitAttempt } from "./automatic-retry";
 import { applicationUrlFor, cancelBrowserRun, closedPostingReason } from "./browser-orchestrator";
 import { ANSWERED_CONTINUE_FAILURE } from "./continued-auto-submit";
@@ -37,6 +42,10 @@ import { readStopEvidence, readSubmitEvidence } from "./submit-evidence";
  * code gives it (Track 102). `--duplicate-of` closes a posting listed at a
  * second address as a duplicate of the record that applies to the same
  * application. Neither sends anything nor uses a candidate fact.
+ * Since Track 167, `--duplicate-of` accepts two records with the same ATS
+ * application key (application-identity.ts) whatever their company names or
+ * titles, refuses two records with different keys, and `--duplicates` lists
+ * the current duplicates by key, read-only.
  * Since Track 132, `--from-capture` also closes an answered run whose continue
  * stopped with no form on a page its own capture shows closed
  * (runCaptureSettlement / settleRunFromCapture).
@@ -47,10 +56,8 @@ import { readStopEvidence, readSubmitEvidence } from "./submit-evidence";
 const AUTOMATIC_STOP = "Automatic browser run needs you: ";
 const AUTOMATIC_CLOSED = "Automatic browser run found the posting closed: ";
 
-/** The duplicate-close note; application-holds.ts mirrors it (CLOSED_AS_DUPLICATE) as a hold source that outranks the stop. */
-export const DUPLICATE_CLOSE_PREFIX = "Closed as a duplicate of job ";
-/** The duplicate's discovery skip reason. */
-export const DUPLICATE_SKIP_PREFIX = "Duplicate posting: same application as job ";
+// Track 167: the duplicate-close note and skip prefixes moved to application-identity.ts; re-exported unchanged.
+export { DUPLICATE_CLOSE_PREFIX, DUPLICATE_SKIP_PREFIX };
 
 export class StopSettlementRefused extends Error {}
 
@@ -245,13 +252,36 @@ function titleKey(title: string): string {
   return title.toLocaleLowerCase("en-US").replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-/** Why the job may not be closed as a duplicate of the kept job, or null when it may. Read-only. */
+/**
+ * Track 167: the ATS application key two records share, `different` when each
+ * resolves to exactly one key and the keys differ, or null when either has no
+ * key or more than one. Read-only.
+ */
+export function sharedApplicationKey(
+  database: DatabaseSync, dataDir: string, duplicate: JobPosting, kept: JobPosting
+): { key: string } | { different: [string, string] } | null {
+  const a = applicationIdentity(database, dataDir, duplicate).keys;
+  const b = applicationIdentity(database, dataDir, kept).keys;
+  if (a.length !== 1 || b.length !== 1) return null;
+  return a[0] === b[0] ? { key: a[0]! } : { different: [a[0]!, b[0]!] };
+}
+
+/**
+ * Why the job may not be closed as a duplicate of the kept job, or null when it may. Read-only. Since Track 167, two
+ * records with the same ATS application key need neither the same company and title nor a hold (closing a record that
+ * never ran sends nothing); two records with different keys are refused; unknown keys keep the company-and-title rule.
+ */
 export function duplicateCloseBlocker(database: DatabaseSync, dataDir: string, jobId: string, keptJobId: string): string | null {
   const duplicate = getJobPosting(database, jobId);
   const kept = getJobPosting(database, keptJobId);
   if (!duplicate || !kept) return "the posting is unknown.";
   if (duplicate.id === kept.id) return "it names itself.";
-  if (normalizeCompanyName(duplicate.companyName) !== normalizeCompanyName(kept.companyName) || titleKey(duplicate.title) !== titleKey(kept.title)) {
+  const shared = sharedApplicationKey(database, dataDir, duplicate, kept);
+  if (shared !== null && "different" in shared) {
+    return `they are different applications (${describeApplicationKey(shared.different[0])} and ${describeApplicationKey(shared.different[1])}).`;
+  }
+  const byKey = shared !== null && "key" in shared;
+  if (!byKey && (normalizeCompanyName(duplicate.companyName) !== normalizeCompanyName(kept.companyName) || titleKey(duplicate.title) !== titleKey(kept.title))) {
     return "the two postings are not the same company and title.";
   }
   if (applicationUrlFor(duplicate.source) === applicationUrlFor(kept.source)) return "they are the same listing.";
@@ -261,7 +291,7 @@ export function duplicateCloseBlocker(database: DatabaseSync, dataDir: string, j
   const skip = getDiscoverySkip(database, jobId);
   if (skip) return `it is already skipped as "${skip.reason}".`;
   const hold = getApplicationHold(database, jobId, null);
-  if (!hold || !hold.active || hold.owner !== "manager" || (hold.reason !== "automation-fault" && hold.reason !== "account-stop")) {
+  if (!byKey && (!hold || !hold.active || hold.owner !== "manager" || (hold.reason !== "automation-fault" && hold.reason !== "account-stop"))) {
     return "there is no active manager-owned job-level automation fault or account stop.";
   }
   const attempt = jobSubmitAttempt(database, dataDir, jobId);
@@ -280,11 +310,7 @@ export function closeDuplicate(database: DatabaseSync, dataDir: string, jobId: s
     const blocker = duplicateCloseBlocker(database, dataDir, jobId, keptJobId);
     if (blocker) throw new StopSettlementRefused(blocker);
     const kept = getJobPosting(database, keptJobId)!;
-    logApplicationEvent(database, {
-      jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW",
-      detail: (DUPLICATE_CLOSE_PREFIX + kept.id.slice(0, 8) + " (" + kept.companyName + " — " + kept.title + "): " + why).slice(0, 1_000)
-    });
-    saveDiscoverySkip(database, { jobId, reason: (DUPLICATE_SKIP_PREFIX + kept.id.slice(0, 8)).slice(0, 300), preferenceNote: null });
+    recordDuplicateClose(database, jobId, kept, why);
   });
 }
 
@@ -298,12 +324,18 @@ export type SettleCommandDeps = {
   acquireLock(dataDir: string): () => void;
 };
 
-const SETTLE_USAGE = "Usage: pnpm pipeline:settle [--profile real|demo] --job <id or 8-character prefix> (--from-capture | --duplicate-of <id or 8-character prefix>) --reason \"<text>\" [--dry-run]";
+const SETTLE_USAGE = "Usage: pnpm pipeline:settle [--profile real|demo] (--job <id or 8-character prefix> (--from-capture | --duplicate-of <id or 8-character prefix>) --reason \"<text>\" [--dry-run] | --duplicates)";
 const FULL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type SettleArgs = { profile: WorkspaceProfile; job: string; fromCapture: boolean; duplicateOf: string | null; reason: string; dryRun: boolean };
+type SettleArgs =
+  | { mode: "settle"; profile: WorkspaceProfile; job: string; fromCapture: boolean; duplicateOf: string | null; reason: string; dryRun: boolean }
+  /** Track 167: lists duplicate applications by ATS application key; always read-only. */
+  | { mode: "duplicates"; profile: WorkspaceProfile; dryRun: true };
 
-/** Each flag at most once; --job, a non-empty --reason, and exactly one of --from-capture / --duplicate-of; null otherwise. */
+/**
+ * Each flag at most once; --job, a non-empty --reason, and exactly one of --from-capture / --duplicate-of; or
+ * --duplicates with only --profile and --dry-run beside it; null otherwise.
+ */
 function parseSettleArgs(argv: string[]): SettleArgs | null {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
   let profileText: string | undefined;
@@ -312,9 +344,13 @@ function parseSettleArgs(argv: string[]): SettleArgs | null {
   let reason: string | undefined;
   let fromCapture = false;
   let dryRun = false;
+  let duplicates = false;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
-    if (arg === "--from-capture" || arg === "--dry-run") {
+    if (arg === "--duplicates") {
+      if (duplicates) return null;
+      duplicates = true;
+    } else if (arg === "--from-capture" || arg === "--dry-run") {
       if (arg === "--from-capture" ? fromCapture : dryRun) return null;
       if (arg === "--from-capture") fromCapture = true;
       else dryRun = true;
@@ -340,11 +376,16 @@ function parseSettleArgs(argv: string[]): SettleArgs | null {
     }
   }
   const profile = workspaceProfileSchema.safeParse(profileText ?? "real");
-  if (!profile.success || job === undefined) return null;
+  if (!profile.success) return null;
+  if (duplicates) {
+    if (job !== undefined || fromCapture || duplicateOf !== undefined || reason !== undefined) return null;
+    return { mode: "duplicates", profile: profile.data, dryRun: true };
+  }
+  if (job === undefined) return null;
   if (fromCapture === (duplicateOf !== undefined)) return null;
   const trimmed = reason?.replace(/\s+/g, " ").trim();
   if (!trimmed) return null;
-  return { profile: profile.data, job, fromCapture, duplicateOf: duplicateOf ?? null, reason: trimmed, dryRun };
+  return { mode: "settle", profile: profile.data, job, fromCapture, duplicateOf: duplicateOf ?? null, reason: trimmed, dryRun };
 }
 
 function clip(text: string, max: number): string {
@@ -370,7 +411,7 @@ function messageOf(error: unknown): string {
 }
 
 /** One settlement (or, in a dry run, its check); 0 when it settles or would, 1 when refused. */
-function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: SettleArgs): number {
+function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Extract<SettleArgs, { mode: "settle" }>): number {
   const posting = resolveJobRef(database, args.job);
   if (typeof posting === "string") {
     io.log(`refused ${clip(args.job, 40)} (${posting})`);
@@ -384,7 +425,8 @@ function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Settl
       io.log(`refused ${clip(args.duplicateOf, 40)} (${kept})`);
       return 1;
     }
-    const keptLabel = describeJob(kept);
+    const shared = posting.id !== kept.id ? sharedApplicationKey(database, dataDir, posting, kept) : null;
+    const keptLabel = describeJob(kept) + (shared !== null && "key" in shared ? `, the same application (${describeApplicationKey(shared.key)})` : "");
     if (args.dryRun) {
       const blocker = duplicateCloseBlocker(database, dataDir, posting.id, kept.id);
       if (blocker) {
@@ -448,6 +490,63 @@ function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Settl
   return 0;
 }
 
+const DUPLICATE_LIST_STATUSES: ReadonlySet<string> = new Set(["READY_FOR_REVIEW", "APPROVED", "APPLYING", "SUBMITTED", "INTERVIEW", "OFFER"]);
+const BASIS_RANK: Record<string, number> = { address: 0, "posting page": 1, evidence: 2 };
+
+function claimRank(state: string | null): number {
+  if (state === null) return 3;
+  return state === "submitted" ? 0 : state.startsWith("possibly submitted") ? 1 : 2;
+}
+
+/**
+ * Track 167 (`--duplicates`): every group of two or more unskipped records (ready, approved, applying, or submitted)
+ * that resolve to the same single ATS application key, with the record to keep (submitted, then possibly submitted,
+ * then running, then the strongest key basis, then the oldest) and, for each other record, the settle command that
+ * would close it or why it would be refused. Read-only; returns 0.
+ */
+function listDuplicateApplications(io: SettleCommandDeps, database: DatabaseSync, dataDir: string): number {
+  type Entry = { posting: JobPosting; identity: ApplicationIdentity; state: string | null };
+  const groups = new Map<string, Entry[]>();
+  for (const summary of listJobSummaries(database)) {
+    if (!DUPLICATE_LIST_STATUSES.has(summary.status) || getDiscoverySkip(database, summary.id)) continue;
+    const posting = getJobPosting(database, summary.id);
+    if (!posting) continue;
+    const identity = applicationIdentity(database, dataDir, posting);
+    if (identity.keys.length !== 1) continue;
+    const key = identity.keys[0]!;
+    const list = groups.get(key) ?? [];
+    list.push({ posting, identity, state: applicationClaimState(database, posting.id) });
+    groups.set(key, list);
+  }
+  const duplicated = [...groups].filter(([, list]) => list.length >= 2).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  io.log("Duplicate applications by ATS application key (read-only):");
+  let wouldClose = 0;
+  let refused = 0;
+  for (const [key, list] of duplicated) {
+    const ordered = [...list].sort((a, b) =>
+      claimRank(a.state) - claimRank(b.state)
+      || (BASIS_RANK[a.identity.basis ?? ""] ?? 3) - (BASIS_RANK[b.identity.basis ?? ""] ?? 3)
+      || (a.posting.createdAt < b.posting.createdAt ? -1 : a.posting.createdAt > b.posting.createdAt ? 1 : 0)
+      || (a.posting.id < b.posting.id ? -1 : a.posting.id > b.posting.id ? 1 : 0));
+    const [kept, ...others] = ordered;
+    const described = describeApplicationKey(key);
+    io.log(`${key} — ${described}:`);
+    io.log(`  keep ${describeJob(kept!.posting)} (${kept!.identity.basis})`);
+    for (const other of others) {
+      const blocker = duplicateCloseBlocker(database, dataDir, other.posting.id, kept!.posting.id);
+      if (blocker) {
+        refused += 1;
+        io.log(`  close ${describeJob(other.posting)} (${other.identity.basis}): refused (${blocker})`);
+      } else {
+        wouldClose += 1;
+        io.log(`  close ${describeJob(other.posting)} (${other.identity.basis}): would close — pnpm pipeline:settle --job ${other.posting.id.slice(0, 8)} --duplicate-of ${kept!.posting.id.slice(0, 8)} --reason "Same application: ${described} listed at another address"`);
+      }
+    }
+  }
+  io.log(duplicated.length === 0 ? "No duplicate applications found." : `${duplicated.length} group(s): ${wouldClose} would close, ${refused} refused.`);
+  return 0;
+}
+
 /**
  * `pnpm pipeline:settle`: settles one job-level stop logged before a fix,
  * from evidence already saved, under the workspace's pipeline lock.
@@ -456,7 +555,9 @@ function settleTarget(io: SettleCommandDeps, database: DatabaseSync, args: Settl
  * (settleFromCapture); `--duplicate-of <ref>` closes a posting listed twice
  * as a duplicate of the other record (closeDuplicate). Since Track 132,
  * `--from-capture` also closes an answered run whose continue stopped with no
- * form on a page its own capture shows closed (settleRunFromCapture). Prints one line,
+ * form on a page its own capture shows closed (settleRunFromCapture). Since Track 167, `--duplicate-of` accepts two
+ * records of the same ATS application key whatever their company names (sharedApplicationKey), and `--duplicates`
+ * lists the current duplicates by key with the command that would close each (always read-only). Prints one line,
  * `closed`, `restated`, or `refused (<why>)`; `--dry-run` checks, writes
  * nothing, and takes no lock. No browser, no network, no model. Returns 0,
  * 1 (refused or lock), or 2 (usage).
@@ -486,7 +587,7 @@ export async function runSettleCommand(argv: string[], deps: Partial<SettleComma
   try {
     const database = io.open(args.profile);
     try {
-      const exit = settleTarget(io, database, args);
+      const exit = args.mode === "duplicates" ? listDuplicateApplications(io, database, io.dataDir(args.profile)) : settleTarget(io, database, args);
       if (args.dryRun) io.log("Dry run: nothing written.");
       return exit;
     } finally {

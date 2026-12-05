@@ -263,9 +263,20 @@ export async function fetchGitHubJobList(
       continue;
     }
     const key = postingLinkKey(row.url);
-    if (unique.has(key ?? row.url)) { emit(row, "duplicate-row", "the same posting is listed earlier in the list"); continue; }
+    // Track 167: the application key also matches another site, locale, or page of the same ATS application.
+    const appKey = applicationKeyOf(row.url);
+    const extra = appKey && appKey !== key ? appKey : null;
+    if (unique.has(key ?? row.url) || (extra && unique.has(extra))) {
+      emit(row, "duplicate-row", "the same posting is listed earlier in the list");
+      continue;
+    }
     unique.add(key ?? row.url);
-    if (key && options.knownLinkKeys?.has(key)) { known += 1; emit(row, "already-known", "already in the workspace; not fetched again"); continue; }
+    if (extra) unique.add(extra);
+    if ((key && options.knownLinkKeys?.has(key)) || (extra && options.knownLinkKeys?.has(extra))) {
+      known += 1;
+      emit(row, "already-known", "already in the workspace; not fetched again");
+      continue;
+    }
     filtered.push(row);
   }
   const candidates = filtered.slice(0, budget.maxListingsScanned);
@@ -343,12 +354,25 @@ export async function fetchGitHubJobList(
       const text = listing.location && boardPlaces.every((place) => locationCountryCodes(place).length === 0)
         ? "Job list location: " + listing.location.slice(0, 300) + "\n\n" + posting.text
         : posting.text;
+      // Track 167: a career-site wrapper page that names its ATS application is that application.
+      const applicationKey = posting.applyUrl ? applicationKeyOf(posting.applyUrl) : null;
+      if (applicationKey && options.knownLinkKeys?.has(applicationKey)) {
+        known += 1;
+        emit(listing, "already-known", "its posting page applies through " + applicationKey + ", already in the workspace", link, posting.url);
+        continue;
+      }
+      if (applicationKey && unique.has(applicationKey)) {
+        emit(listing, "duplicate-row", "its posting page applies through " + applicationKey + ", listed earlier in the list", link, posting.url);
+        continue;
+      }
+      if (applicationKey) unique.add(applicationKey);
       items.push(discoveredItemSchema.parse({
         title: posting.title || listing.title,
         companyName: listing.companyName,
         text: text.slice(0, 60_000),
         sourceUrl: posting.url,
-        publication: posting.publication ?? null
+        publication: posting.publication ?? null,
+        ...(applicationKey ? { applicationUrl: posting.applyUrl } : {})
       }));
       emit(listing, "resolved", "full posting read", link, posting.url);
     } catch (error) {
@@ -561,6 +585,55 @@ export function postingLinkKey(raw: string): string | null {
     const id = new URL(raw).searchParams.get("gh_jid");
     return id && /^\d+$/.test(id) ? "greenhouse:" + id : null;
   } catch { return null; }
+}
+
+const ICIMS_HOST = /^[a-z0-9-]+\.icims\.com$/;
+const WORKDAY_REQUISITION = /_([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)$/;
+const UUID_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Track 167: the canonical key of the one ATS application an address leads to,
+ * or null when the address names none deterministically. Unlike
+ * postingLinkKey, it ignores which career site, locale, brand, or page of the
+ * application the address shows: an iCIMS host plus job id (from the posting,
+ * login, or candidate pages), a Workday tenant plus requisition id (any site or
+ * locale of the tenant), a Greenhouse board plus job id, Lever and Ashby
+ * posting ids (UUIDs only), a SmartRecruiters company plus posting id, an
+ * Oracle host plus job id, and the Dover, Workable, and Rippling ids. A generic
+ * employer page has no key.
+ */
+export function applicationKeyOf(raw: string): string | null {
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  const host = url.hostname.toLowerCase();
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (ICIMS_HOST.test(host)) {
+    if (host === "www.icims.com" || parts[0] !== "jobs" || !/^\d{1,12}$/.test(parts[1] ?? "")) return null;
+    return "icims:" + host + ":" + parts[1]!;
+  }
+  const tenant = WORKDAY_HOST.exec(host)?.[1];
+  if (tenant) {
+    const rest = WORKDAY_LOCALE.test(parts[0] ?? "") ? parts.slice(1) : parts;
+    if (rest.length < 3 || rest[1] !== "job") return null;
+    for (let index = rest.length - 1; index >= 2; index -= 1) {
+      const match = WORKDAY_REQUISITION.exec(rest[index]!);
+      if (match) return ("workday:" + tenant + ":" + match[1]!).toLowerCase();
+    }
+    return null;
+  }
+  const target = identifyBoard(raw);
+  if (!target) return null;
+  switch (target.kind) {
+    case "greenhouse": return "greenhouse:" + target.slug.toLowerCase() + "/" + target.id;
+    case "lever": return UUID_ID.test(target.id) ? ("lever:" + target.slug + "/" + target.id).toLowerCase() : null;
+    case "ashby": return UUID_ID.test(target.id) ? ("ashby:" + target.slug + "/" + target.id).toLowerCase() : null;
+    case "smartrecruiters": return "smartrecruiters:" + target.company.toLowerCase() + "/" + target.id;
+    case "oracle": return "oracle:" + target.host + ":" + target.id;
+    case "dover": case "workable": return pageSourceKey(target);
+    case "rippling": return "rippling:" + target.board.toLowerCase() + "/" + target.id;
+    default: return null;
+  }
 }
 
 function identifyBoard(raw: string): BoardTarget | null {

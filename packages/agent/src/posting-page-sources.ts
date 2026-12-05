@@ -6,7 +6,8 @@ import { countryText, greenhouseOfficeLine, joinPlaceParts, withLocation } from 
 /** The project's existing user agent (packages/github/src/github-rest-client.ts). */
 export const POSTING_USER_AGENT = "internship-agent-local";
 
-export type ResolvedPosting = { title: string; url: string; text: string; publication?: PostingPublication | null };
+/** `applyUrl`: the ATS application address a career-site wrapper page names (Track 167), when it names one. */
+export type ResolvedPosting = { title: string; url: string; text: string; publication?: PostingPublication | null; applyUrl?: string | null };
 
 /** A posting that cannot be read deterministically; the reason is shown for manual review. */
 export class PostingUnavailable extends Error {
@@ -176,7 +177,26 @@ export async function resolvePageSource(
   }
   if (target.kind === "greenhouseEmbedded") return resolveGreenhouseEmbedded(target, fetcher, context);
   const html = await fetchHtml(target.url, fetcher, { followRedirects: true });
-  return fromJsonLd(html, target.url);
+  return { ...fromJsonLd(html, target.url), applyUrl: readPostingApplyUrl(html) };
+}
+
+/**
+ * Track 167: iCIMS Jibe career sites state the posting's ATS application
+ * address as `window.jobDescriptionConfig.job.apply_url`. Only that field is
+ * read: the same pages link to many unrelated iCIMS addresses (brand sign-in
+ * links). Null when absent, malformed, or not a plain https address.
+ */
+export function readPostingApplyUrl(html: string): string | null {
+  const match = /<script\b[^>]*>\s*window\.jobDescriptionConfig\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script\s*>/i.exec(html);
+  const raw = match?.[1];
+  if (!raw || raw.length > MAX_JSON_LD_CHARS) return null;
+  let config: unknown;
+  try { config = JSON.parse(raw) as unknown; } catch { return null; }
+  if (!isRecord(config) || !isRecord(config.job) || typeof config.job.apply_url !== "string") return null;
+  let url: URL;
+  try { url = new URL(config.job.apply_url); } catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  return url.toString();
 }
 
 function fromJsonLd(html: string, url: string): ResolvedPosting {

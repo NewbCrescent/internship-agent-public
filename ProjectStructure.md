@@ -56,6 +56,8 @@ Application orchestration: candidate workspace operations, deterministic semanti
 
 `src/stale-stop-settlement.ts` settles a job-level no-form stop, or an answered run whose continue stopped with no form (Track 132), logged before a fix from its saved stop capture (closed postings skipped as "Posting closed", SmartRecruiters' one-click page restated) and closes a posting listed twice as a duplicate of the other record (Track 121); `scripts/pipeline-settle.ts` backs `pnpm pipeline:settle`.
 
+`src/application-identity.ts` resolves a job record to its ATS application key (its addresses, the address its posting page named, or its saved evidence) and backs the run-start duplicate guard, the auto-submit duplicate hold, and `pnpm pipeline:settle`'s same-key duplicates (Track 167).
+
 `src/pipeline-orchestrator.ts`'s `readyStartGate` decides what the start step does with each ready package and why not (Track 112): the pass notes each reason once per change, and `explainReadyPackages` backs the read-only `pnpm pipeline:ready` (`scripts/pipeline-ready.ts`).
 
 `src/answer-inbox.ts` (Track 110) lists held runs' open questions for the dashboard's answer inbox (`listAnswerInbox`, `openPauseRoute`, which `pnpm run:questions` also uses) and submits a batch through `answerRunPause` under the pipeline lock (`submitInboxAnswers`); `src/dashboard-schedule.ts` and `scripts/schedule-dashboard.ts` back `pnpm dashboard:schedule`.

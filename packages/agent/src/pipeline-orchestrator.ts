@@ -25,6 +25,10 @@ import {
 } from "@internship-agent/db";
 
 import { prepareApplication } from "./application-orchestrator";
+import {
+  applicationClaims, describeApplicationKey, DUPLICATE_SKIP_PREFIX, duplicateApplication, duplicateApplicationNote, noteApplicationClaim,
+  recordDuplicateClose, type ApplicationClaim, type ApplicationClaims
+} from "./application-identity";
 import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
@@ -284,7 +288,9 @@ export type ReadyGate =
   | { kind: "target"; decision: TargetDecision }
   | { kind: "cap"; reason: string }
   | { kind: "wait"; wait: { siteKey: string; reason: "workday-sign-in" | "workday-account" | "icims-account" | "sign-in"; detail?: string }; note: string }
-  | { kind: "hold"; note: string; error?: string };
+  | { kind: "hold"; note: string; error?: string }
+  /** Track 167: another record of the same ATS application was submitted, may have been submitted, or is running. */
+  | { kind: "duplicate"; claim: ApplicationClaim; note: string };
 
 export type ReadyGateContext = {
   candidateId: string;
@@ -300,6 +306,10 @@ export type ReadyGateContext = {
   signAttestations: boolean;
   /** Hosts whose apply page showed only sign-in choices and that the candidate has not signed in to since (signInWaitHosts, Track 155). */
   signInWaits: ReadonlyMap<string, SignInWait>;
+  /** The workspace directory (saved evidence) the application identity reads (Track 167). */
+  dataDir: string;
+  /** applicationClaims(...): the application keys other records submitted, may have submitted, or are running (Track 167). */
+  claims: ApplicationClaims;
 };
 
 /** A posting address's lower-cased host name, or "" when it does not parse. */
@@ -314,7 +324,8 @@ function hostOf(url: string): string {
 /**
  * What the start step does with one READY_FOR_REVIEW job (Track 112): start it, or why not. The order of the checks is
  * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review decision, live run,
- * automatic stop since the latest retry, AI labels, application link, company cap, a sign-in-choices host wait (Track 155),
+ * automatic stop since the latest retry, AI labels, application link, another record of the same ATS application
+ * submitted, possibly submitted, or running (Track 167), company cap, a sign-in-choices host wait (Track 155),
  * Workday sign-in or account wait, iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
  */
 export function readyStartGate(database: DatabaseSync, job: { id: string; status: string }, context: ReadyGateContext): ReadyGate {
@@ -356,6 +367,9 @@ export function readyStartGate(database: DatabaseSync, job: { id: string; status
   }
   const url = posting ? applicationUrlFor(posting.source) : null;
   if (!url) return { kind: "hold", note: NOT_STARTED_PREFIX + "no application link is stored for it." };
+  // Track 167: one application per ATS application, whatever the record's address or company name.
+  const duplicate = duplicateApplication(database, context.dataDir, posting!, context.claims);
+  if (duplicate) return { kind: "duplicate", claim: duplicate, note: duplicateApplicationNote(duplicate) };
   const standing = companyStanding(database, job.id, { term: context.target });
   if (standing && standing.applications >= context.cap) return { kind: "cap", reason: companyCapReason(standing.company, standing.applications) };
   // Track 155: another posting at this host showed only sign-in choices and the candidate has not signed in there since,
@@ -422,6 +436,7 @@ export function explainReadyPackages(
   const target = settings.target ?? null;
   const autoSubmit = target ? settings.autoSubmit ?? null : null;
   const standingSettings = standingConsentSettings();
+  const workspaceDir = resolveDataDir(options.dataDir);
   const context: ReadyGateContext = {
     candidateId: options.candidateId ?? LOCAL_CANDIDATE_ID,
     target,
@@ -432,7 +447,9 @@ export function explainReadyPackages(
     icimsAccounts: settings.icimsAccounts ? resolveIcimsAccounts(settings.icimsAccounts, options.dataDir) : null,
     acceptDataConsent: standingSettings.acceptDataConsent,
     signAttestations: standingSettings.signAttestations,
-    signInWaits: signInWaitHosts(database)
+    signInWaits: signInWaitHosts(database),
+    dataDir: workspaceDir,
+    claims: applicationClaims(database, workspaceDir)
   };
   const entries: ReadyExplanation["entries"] = [];
   for (const job of readyInFitOrder(database)) {
@@ -441,7 +458,8 @@ export function explainReadyPackages(
       : gate.kind === "quiet" ? gate.reason
         : gate.kind === "target" ? TARGET_SKIP + gate.decision.reasons.join(" ")
           : gate.kind === "cap" ? gate.reason
-            : startReasonOf(gate.note);
+            : gate.kind === "duplicate" ? "would close as a duplicate of job " + gate.claim.jobId.slice(0, 8) + ": " + gate.note
+              : startReasonOf(gate.note);
     entries.push({ jobId: job.id, companyName: job.companyName, title: job.title, kind: gate.kind, reason });
   }
   return { off, entries };
@@ -455,7 +473,7 @@ export function readyReportLines(explanation: ReadyExplanation): string[] {
     `Ready to apply: ${explanation.entries.length} package(s); ${count("start")} would start on the next pass.`,
     ...explanation.entries.map((entry) =>
       `  ${entry.jobId.slice(0, 8)} ${entry.companyName} — ${entry.title}: ${entry.reason.replace(/\s+/g, " ").trim().slice(0, 300)}`),
-    `By outcome: would start ${count("start")}, target ${count("target")}, company cap ${count("cap")}, waiting ${count("wait")}, held ${count("hold")}, other ${count("quiet")}.`
+    `By outcome: would start ${count("start")}, target ${count("target")}, company cap ${count("cap")}, waiting ${count("wait")}, held ${count("hold")}, other ${count("quiet") + count("duplicate")}.`
   ];
 }
 
@@ -603,6 +621,9 @@ export async function advancePipeline(options: {
 
   // Manual checklist mode never starts browser runs, even with auto-apply on.
   if (!settings.autoApply || manualOnly()) return report;
+  // Track 167: declared before any submitAutomatically call; refreshed after each start and submit attempt in this pass.
+  const workspaceDir = resolveDataDir(options.dataDir);
+  const claims = applicationClaims(database, workspaceDir);
   const accounts = settings.workdayAccounts ? resolveWorkdayAccounts(settings.workdayAccounts, options.dataDir) : null;
   const runtime = accounts && "runtime" in accounts ? accounts.runtime : null;
   const icimsAccounts = settings.icimsAccounts ? resolveIcimsAccounts(settings.icimsAccounts, options.dataDir) : null;
@@ -700,7 +721,8 @@ export async function advancePipeline(options: {
   const signInWaits = signInWaitHosts(database);
   const gateContext: ReadyGateContext = {
     candidateId, target, fitFloor, cap, retryStopped: options.retryStopped ?? false,
-    workdayAccounts: accounts, icimsAccounts, acceptDataConsent, signAttestations: standingSettings.signAttestations, signInWaits
+    workdayAccounts: accounts, icimsAccounts, acceptDataConsent, signAttestations: standingSettings.signAttestations, signInWaits,
+    dataDir: workspaceDir, claims
   };
   // Every ready package with no live run, higher current AI fit first (one company's postings compete for its cap); no per-pass limit.
   for (const job of readyInFitOrder(database)) {
@@ -725,6 +747,12 @@ export async function advancePipeline(options: {
       noteNotStarted(job.id, gate.note);
       continue;
     }
+    if (gate.kind === "duplicate") {
+      // Track 167: closed with the "Duplicate posting" skip before any browser opens, so the application is not sent twice.
+      recordDuplicateClose(database, job.id, { id: gate.claim.jobId, companyName: gate.claim.companyName, title: gate.claim.title }, gate.note);
+      report.skipped.push({ jobId: job.id, reasons: [DUPLICATE_SKIP_PREFIX + gate.claim.jobId.slice(0, 8) + ": " + gate.note] });
+      continue;
+    }
     const { url, withFit, standing, workday, icimsHost } = gate;
     try {
       const { run } = await startBrowserRun(job.id, url, {
@@ -732,11 +760,13 @@ export async function advancePipeline(options: {
         voiceDrafter: options.voiceDrafter, automatic: true, workdayAccounts: runtime, companyProfile: standing?.profile ?? null,
         icimsAccounts: icimsRuntime
       });
+      noteApplicationClaim(claims, database, workspaceDir, job);
       report.started.push({ jobId: job.id, runStatus: run.status });
       if (autoSubmit && withFit) {
         await submitAutomatically(run, withFit, autoSubmit);
       }
     } catch (error) {
+      noteApplicationClaim(claims, database, workspaceDir, job);
       const reason = messageOf(error);
       const closed = error instanceof PostingClosed;
       const icimsHeld = error instanceof IcimsAccountHeld;
@@ -784,6 +814,12 @@ export async function advancePipeline(options: {
     if (standing && standing.applications >= cap) reasons.push(companyCapReason(standing.company, standing.applications));
     const mismatch = profileMismatchReason(database, candidateId, run, standing);
     if (mismatch) reasons.push(mismatch);
+    // Track 167: another record of the same ATS application holds this one's submit.
+    const posting = getJobPosting(database, run.jobId);
+    const duplicate = posting ? duplicateApplication(database, workspaceDir, posting, claims) : null;
+    if (duplicate) {
+      reasons.push(`Another record of the same application (${describeApplicationKey(duplicate.key)}) is ${duplicate.state} (job ${duplicate.jobId.slice(0, 8)}, ${duplicate.companyName}); this one is not submitted, so the application is not sent twice.`);
+    }
     if (reasons.length === 0 && policy.dailyCap !== null) {
       const midnight = new Date();
       midnight.setHours(0, 0, 0, 0);
@@ -826,6 +862,9 @@ export async function advancePipeline(options: {
       // A visible challenge or a refusal around the submit is held for the candidate, not an error.
       if (error instanceof SubmissionHeld) report.held.push({ jobId: run.jobId, reasons: [reason] });
       else report.errors.push(`Automatic submission failed for ${run.jobId}: ${reason}`);
+    } finally {
+      // Track 167: later records of the same application in this pass see this one as submitted or possibly submitted.
+      if (posting) noteApplicationClaim(claims, database, workspaceDir, { id: run.jobId, companyName: posting.companyName, title: posting.title });
     }
   }
 }

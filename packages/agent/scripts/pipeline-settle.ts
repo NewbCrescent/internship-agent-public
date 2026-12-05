@@ -7,10 +7,14 @@
  * page is restated with the stop the current code gives it. --duplicate-of
  * closes a posting listed at a second address as a duplicate of the record
  * that applies to the same application, skipped as "Duplicate posting". Each
- * refuses anything that may have been submitted.
+ * refuses anything that may have been submitted. Since Track 167,
+ * --duplicate-of accepts two records with the same ATS application key (an
+ * iCIMS host and job id, a Workday tenant and requisition...) even when their
+ * company names or titles differ, and --duplicates lists the current
+ * duplicates by key with the command that would close each, read-only.
  *
- * Usage: pnpm pipeline:settle [--profile real|demo] --job <id or 8-character prefix>
- *   (--from-capture | --duplicate-of <id or 8-character prefix>) --reason "<text>" [--dry-run]
+ * Usage: pnpm pipeline:settle [--profile real|demo] (--job <id or 8-character prefix>
+ *   (--from-capture | --duplicate-of <id or 8-character prefix>) --reason "<text>" [--dry-run] | --duplicates)
  *
  * Holds the workspace's pipeline lock; --dry-run only reads and takes no lock.
  * Opens no browser and reads no network.
