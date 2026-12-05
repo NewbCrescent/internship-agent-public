@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { answerCandidateQuestion, resolveCandidateQuestion } from "@internship-agent/agent";
+import { answerCandidateQuestion, resolveCandidateQuestion, standingAcceptanceEventText } from "@internship-agent/agent";
 import { planAutofill, type FieldResolution } from "@internship-agent/browser";
 import { createDatabase, LOCAL_CANDIDATE_ID, replaceCoursework, saveCandidateFact, seedDevelopmentData } from "@internship-agent/db";
 import {
@@ -13,6 +13,7 @@ import {
   type BrowserField,
   type CourseworkSet,
   type FactScope,
+  type FillDecision,
   type JobLocation,
   type PauseRecord,
   type PostingPay,
@@ -844,5 +845,124 @@ describe("standard legal and background answers (fictional answers)", () => {
     expect(decision("rate")).toMatchObject({ action: "fill", value: "$45/hour" });
     expect(decision("box")).toMatchObject({ action: "check" });
     database.close();
+  });
+});
+
+describe("(Track 162) saved candidate history facts and AI consent", () => {
+  function workspace() {
+    const directory = mkdtempSync(join(tmpdir(), "internship-agent-memory-"));
+    temporaryDirectories.push(directory);
+    const database = createDatabase(join(directory, "test.sqlite"));
+    seedDevelopmentData(database);
+    return database;
+  }
+  type Database = ReturnType<typeof createDatabase>;
+  const save = (database: Database, key: Parameters<typeof saveCandidateFact>[1]["key"], value: boolean, scope: FactScope = { kind: "global" }) =>
+    saveCandidateFact(database, {
+      candidateId: LOCAL_CANDIDATE_ID,
+      key,
+      scope,
+      value,
+      source: "user",
+      sourceDetail: { kind: "profile", question: "Fixture candidate statement." },
+      confidence: 1,
+      rememberedAt: new Date().toISOString()
+    });
+  const factCount = (database: Database) =>
+    (database.prepare("SELECT COUNT(*) AS count FROM candidate_facts").get() as { count: number }).count;
+  const US = { postingCountryCode: "US" };
+  const FORMER = "Are you a FORMER U.S. federal government civilian or military (active duty or reserves) employee?";
+  const KLA = "As part of the recruiting process, Fixture Partners may use artificial intelligence to match your candidate information to the requirements of the role you have applied for. All selection decisions will always be made by a member of the hiring team. As a candidate, you can choose to opt out of the use of artificial intelligence, and this will not negatively impact your application.";
+  const APEX = "AI Employment Candidate Notice and Consent Form Notice: Use of AI in Our Hiring Process Fixture Analytics uses artificial intelligence (AI) tools to help us review applications and conduct interviews. Verify identity – AI may compare your face during video interviews to your ID to prevent fraud. You consent to: Recording and AI analysis of interviews; Biometric information processing.";
+  const CONTRACTOR = "Including your current position, have you ever been employed by the U.S. Federal Government, a contractor (including subsidiaries, parents, and affiliates) that performed work for the U.S. Federal Government, served in the Military, and/or were a Political Appointee?";
+
+  it("answers government employment counting military service No only from both saved Nos, and never from one saved Yes on a narrower wording", async () => {
+    const database = workspace();
+    save(database, "government_employment_ever", false);
+    expect(await resolveCandidateQuestion(FORMER, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    save(database, "military_service_ever", false);
+    expect(await resolveCandidateQuestion(FORMER, US, { database })).toMatchObject({
+      status: "RESOLVED", displayAnswer: "No", mapping: { key: "government_or_military_service_ever" }
+    });
+    expect(await resolveCandidateQuestion("Prior Government Employment?", US, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    expect(await resolveCandidateQuestion(CONTRACTOR, US, { database })).toMatchObject({ status: "AMBIGUOUS" });
+    save(database, "military_service_ever", true);
+    expect(await resolveCandidateQuestion(FORMER, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    database.close();
+  });
+
+  it("answers clearance history from the saved answers", async () => {
+    const database = workspace();
+    const held = "Have you ever held an active security clearance issued by the US Department of Defense, or any other federal agency?";
+    save(database, "security_clearance_ever_held", false);
+    save(database, "security_clearance_ever_denied_or_revoked", false);
+    expect(await resolveCandidateQuestion(held, US, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    expect(await resolveCandidateQuestion("Have you ever been denied a security clearance?", US, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    save(database, "security_clearance_ever_held", true);
+    expect(await resolveCandidateQuestion(held, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    database.close();
+  });
+
+  it("answers a referral wording No from the global No, and holds it where a company's saved Yes applies", async () => {
+    const database = workspace();
+    const question = "Were you referred to this position by a Fixture Partners employee?";
+    save(database, "referred_to_job", false);
+    expect(await resolveCandidateQuestion(question, { ...US, companyName: "Fixture Partners" }, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    save(database, "referred_to_job", true, { kind: "company", name: "Fixture Partners" });
+    expect(await resolveCandidateQuestion(question, { ...US, companyName: "Fixture Partners" }, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    expect(await resolveCandidateQuestion("Were you referred to this position by a Fixture Group employee?", { ...US, companyName: "Fixture Group" }, { database }))
+      .toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    database.close();
+  });
+
+  it("uses a narrower referral answer once and never saves it", async () => {
+    const database = workspace();
+    const before = factCount(database);
+    expect(await answerCandidateQuestion({ question: "Were you referred to this position by a Fixture Partners employee?", answer: "No", remember: true, context: { ...US, companyName: "Fixture Partners" } }, { database }))
+      .toMatchObject({ status: "ANSWERED_ONCE" });
+    expect(factCount(database)).toBe(before);
+    database.close();
+  });
+
+  it("answers a clean AI screening consent from the saved consent, and holds a biometric bundle whatever is saved", async () => {
+    const database = workspace();
+    save(database, "ai_screening_consent", true);
+    save(database, "ai_interview_recording_consent", true);
+    expect(await resolveCandidateQuestion(KLA, { ...US, fieldKind: "select" }, { database })).toMatchObject({
+      status: "RESOLVED", displayAnswer: "Yes", mapping: { key: "ai_screening_consent" }
+    });
+    expect(await resolveCandidateQuestion(APEX, US, { database })).toMatchObject({ status: "AMBIGUOUS" });
+    database.close();
+  });
+
+  it("uses a typed government-employment answer once and never saves it", async () => {
+    const database = workspace();
+    const before = factCount(database);
+    expect(await answerCandidateQuestion({ question: "Prior Government Employment?", answer: "No", remember: true, context: US }, { database }))
+      .toMatchObject({ status: "ANSWERED_ONCE" });
+    expect(factCount(database)).toBe(before);
+    database.close();
+  });
+
+  it("logs a saved AI consent with the exact question text, and a standing acceptance as before", () => {
+    const check: FillDecision = {
+      fieldId: "ai-box", action: "check", value: "true",
+      basis: { kind: "fact", key: "ai_screening_consent", scope: "global", statement: KLA },
+      reason: "Consented under your saved AI screening answer (your decision, 2026-12-05).", pause: null
+    };
+    const choose: FillDecision = {
+      fieldId: "ai-list", action: "choose", value: "Yes, I consent",
+      basis: { kind: "fact", key: "ai_interview_recording_consent", scope: "global", statement: "Interview Recording Consent" },
+      reason: "Consented under your saved interview recording answer (your decision, 2026-12-05).", pause: null
+    };
+    expect(standingAcceptanceEventText(check)).toBe(`Consented from your saved AI screening answer (your decision, 2026-12-05): '${KLA}'`);
+    expect(standingAcceptanceEventText(choose)).toBe("Answered from your saved interview recording answer (your decision, 2026-12-05): 'Interview Recording Consent' — chose \"Yes, I consent\"");
+    expect(standingAcceptanceEventText({ ...check, action: "skip", value: null })).toBeNull();
+    expect(standingAcceptanceEventText({ ...check, basis: { kind: "fact", key: "us_citizen", scope: "global" } })).toBeNull();
+    expect(standingAcceptanceEventText({
+      fieldId: "privacy", action: "check", value: "true",
+      basis: { kind: "standing_consent", setting: "accept_data_consent", group: "data-processing", statement: "I agree to the processing of my personal data." },
+      reason: "Accepted under your standing data consent setting.", pause: null
+    })).toBe("Accepted data consent: 'I agree to the processing of my personal data.'");
   });
 });

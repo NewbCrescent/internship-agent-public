@@ -5,7 +5,9 @@ import { mentionsCompany, SAN_FRANCISCO, type CandidateFactKey, type FactScope, 
  * questions (citizenship and export control, clearance, criminal history,
  * debarment, restrictive covenants, conflicts of interest, relatives in
  * government or health care, living within 50 miles of a place, Department
- * of Defense work, salary expectations, F-1 Optional Practical Training).
+ * of Defense work, salary expectations, F-1 Optional Practical Training;
+ * Track 162: government employment and military service ever, and clearance
+ * history, whether one was ever held, denied, suspended, or revoked).
  * Returns null when no group matches,
  * so the mapper's later rules run. A question that combines several groups,
  * a negated statement, an open "describe" or "which" question asking for more
@@ -42,6 +44,26 @@ const GOVERNMENT = /\bgovernment\b|\bpublic officials?\b|\bforeign officials?\b|
 const HEALTH = /\bhealth ?care (?:professionals?|providers?|practitioners?|workers?)\b|\bphysicians?\b|\bdoctors?\b|\bnurses?\b|\bpharmacists?\b|\bprescribers?\b|\bclinicians?\b|\blicensed (?:health|medical)\b/;
 const DISTANCE = /\bwithin\s+(\d{1,4}|fifty)\s*(?:-\s*)?(?:mi\b|miles?\b|mile radius)/;
 const DOD = /\bdepartment of defense\b|\bdod\b|\bdefense (?:projects?|programs?|contracts?|work|customers?|industry|sector)\b/;
+// (Track 162) Government employment and military service ever (the candidate's 2026-12-05 statement).
+const MILITARY = /\b(?:military|armed forces|army|navy|air force|marine corps|marines|coast guard|space force|national guard)\b/;
+const MILITARY_SERVICE = /\bserv(?:e|ed|ing)\b|\bservice\b|\bmember of\b|\benlisted\b|\bactive duty\b|\breserves?\b/;
+const GOVERNMENT_BODY = /\b(?:government|federal|state,? or local|municipal|civil service|public office|public official|elected official|political appointee)\b/;
+const GOVERNMENT_ROLE = /\b(?:employ\w*|employee|job|position|work(?:ed|ing|s)? for|served as|official|office|appointee|civilian)\b/;
+const DOD_EMPLOYMENT = /\bwork(?:ed|ing)? for (?:the )?(?:u\.?s\.? )?(?:department of defense|dod)\b|\b(?:department of defense|dod)\b[^?.]{0,40}\b(?:employ\w*|employee)\b|\b(?:employ\w*|employee)\b[^?.]{0,40}\b(?:department of defense|dod)\b/;
+// Parts the saved answers do not cover: contractors, advisory or elected roles sought, government-owned companies, interests, family, training, discharge.
+const GOVERNMENT_HELD = /\b(?:contractors?|subcontractors?|consultants?|vendors?|suppliers?|retained|state[- ]owned|government[- ](?:owned|controlled)|state[- ]controlled|advisory|committee|panel|board|commission|seeking|running for|candidate for|campaign|political part\w*|special government employee|oversight|responsibilit\w*|involved|particular matter|procurement|contracts?|business|interests?|relationships?|lobby\w*|experience|talent recruitment|bank|university|academic|grants?|funding|research|selective service|training|spouse|partner|dependents?|discharge\w*|rank|dd-?214|disab\w*)\b/;
+// Not the candidate's own service history: someone else ("Any ties to a federal employee in your circle?", "Is your parent a government
+// employee?"), or applying, eligibility, willingness, or plans ("Have you applied for a federal job?"). Not this group, so today's rules run,
+// unless a held part (GOVERNMENT_HELD) also appears, which holds the question.
+const GOVERNMENT_NOT_HISTORY = /\b(?:appl(?:y|ied|ying|ication)|offer\w*|eligib\w*|interested|willing|intend\w*|plan(?:s|ned|ning)?|future|will|would|ties|tie|circle|know|knows|acquaint\w*|friends?|associates?|connections?|connected|anyone|someone|somebody|people|household|close personal|parents?|father|mother|siblings?|brothers?|sisters?|children|child|sons?|daughters?|uncles?|aunts?|cousins?|in-laws?|guardians?|roommates?)\b/;
+// A foreign or international government is held; a foreign military is still military service (military_service_ever covers any country).
+const FOREIGN_GOVERNMENT = /\b(?:foreign|non-?u\.?s\.?|international)\b/;
+const CIVILIAN = /\bcivilian\b/;
+// A Yes/No about the candidate somewhere in the question, or a short title ("Prior Government Employment?").
+const ASKS_YOU = /(?:^|[,.;:?!)]\s*|\b(?:and|or)\s+)(?:are|were|have|has|had|did|do|will|would)\s+you\b/;
+// The broad wordings: anything else about government or military service asks about a part of it (narrower).
+const GOVERNMENT_BROAD = /^(?:have you ever been employed by (?:a|the|any) government|have you ever worked for (?:a|the|any) government(?: entity| agency)?|are you (?:a )?current or former government employee|prior government employment|are you currently working for a government entity or have you in the past|have you (?:ever )?served in the military|have you (?:ever )?served in (?:the )?armed forces)$/;
+
 const EMPLOYER_REFERENCE = /\b(?:here|for us|with us|(?:this|our|the)\s+(?:company|organization|organisation|firm|employer))\b/;
 // F-1 Optional Practical Training (KLA, 2026-11-25). The acronym only in capitals, never "opt in"/"opt-out".
 const OPT_WORDS = /\boptional practical training\b/;
@@ -111,6 +133,8 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
 
   const covenant = NON_COMPETE.test(n) || NON_SOLICIT.test(n) || RESTRICTIVE.test(n) || OTHER_COVENANT.test(n);
   const clearance = CLEARANCE.test(n) && CLEARANCE_CONTEXT.test(n);
+  const governmentService = !clearance && !RELATIVE.test(n) && (!GOVERNMENT_NOT_HISTORY.test(n) || GOVERNMENT_HELD.test(n)) && !COI.test(n) && !DEBARMENT.test(n) &&
+    (namesGovernmentEmployment(n) || (MILITARY.test(n) && MILITARY_SERVICE.test(n)));
   const groups = {
     salary: SALARY.test(n),
     citizenship: CITIZENSHIP.test(clearance ? n.replace(CITIZENSHIP_NOTE, " ") : n),
@@ -122,8 +146,9 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
     relativeGov: RELATIVE.test(n) && GOVERNMENT.test(n),
     familyHealth: RELATIVE.test(n) && HEALTH.test(n),
     distance: DISTANCE.test(n),
-    dod: DOD.test(n) && !clearance,
-    opt: OPT_WORDS.test(n) || OPT_ACRONYM.test(text)
+    dod: DOD.test(n) && !clearance && !governmentService,
+    opt: OPT_WORDS.test(n) || OPT_ACRONYM.test(text),
+    governmentService
   };
   const matched = (Object.keys(groups) as Array<keyof typeof groups>).filter((group) => groups[group]);
   if (matched.length === 0) return null;
@@ -147,7 +172,46 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
     case "distance": return distance(prepared);
     case "dod": return dod(prepared);
     case "opt": return optQuestion(prepared);
+    case "governmentService": return governmentServiceQuestion(prepared);
   }
+}
+
+/** (Track 162) The question names government employment: a government body with a job or employment word, or Department of Defense employment. */
+function namesGovernmentEmployment(n: string): boolean {
+  return (GOVERNMENT_BODY.test(n) && GOVERNMENT_ROLE.test(n)) || DOD_EMPLOYMENT.test(n);
+}
+
+/**
+ * (Track 162) Government employment and military service ever. Military only reads military_service_ever; government
+ * named as civilian (and no military) reads government_employment_ever; any other government wording, or government
+ * and military together, reads the built government_or_military_service_ever (military members are government
+ * employees too). A contractor, a foreign or international government, a government-owned company, an advisory or
+ * sought office, family, training, or another part the saved answers do not cover holds, and so do a notice that is not
+ * a question, an open question, and a negated one. Anything but the broad wordings is narrower: only a saved No answers it.
+ */
+function governmentServiceQuestion(question: Prepared): QuestionMapping {
+  const { n } = question;
+  const military = MILITARY.test(n);
+  const government = namesGovernmentEmployment(n);
+  if (GOVERNMENT_HELD.test(n) || (government && FOREIGN_GOVERNMENT.test(n))) {
+    return ambiguous("The question also asks about a contractor, a foreign or international government, a state-owned company, an advisory role, family, or another part the saved answers do not cover; answer it directly.");
+  }
+  if (question.wh || NEGATION.test(n)) return ambiguous("The question asks for more than a saved Yes or No about government or military service; answer it directly.");
+  // Only a Yes/No about the candidate ("Have you …", "Are you …") or a short title ("Prior Government Employment?") is read.
+  if (!ASKS_YOU.test(n) && (question.yesNo || /\byour?\b/.test(n) || n.length > 60 || n.includes("."))) {
+    return ambiguous("The text does not ask whether you held a government job or served in the military; answer it directly.");
+  }
+  const key: CandidateFactKey = military && !government
+    ? "military_service_ever"
+    : government && CIVILIAN.test(n) && !military
+      ? "government_employment_ever"
+      : "government_or_military_service_ever";
+  const explanation = key === "military_service_ever"
+    ? "(Track 162) Whether you ever served in the military."
+    : key === "government_employment_ever"
+      ? "(Track 162) Whether you ever held a civilian government job."
+      : "(Track 162) Whether you were ever employed by a government, counting military service.";
+  return yesNo(question, key, explanation, { narrower: !GOVERNMENT_BROAD.test(n.replace(/\s*\?+\s*$/, "")) });
 }
 
 // "Are you comfortable with the advertised salary range?" asked as a list: the salary rule (the posting's stated pay) agrees.
@@ -217,6 +281,27 @@ function clearanceQuestion(question: Prepared): QuestionMapping {
   const eligible = /\beligib\w*|\bable to (?:obtain|get|acquire|receive)\b|\bobtain\b|\bqualify\b|\bqualified to (?:obtain|receive)\b/.test(n);
   const holds = /\b(?:hold|holds|have|has|possess|possesses)\b|\bactive\b|\bcurrent(?:ly)?\b|\bexisting\b/.test(n);
   const strongHolds = /\bcurrently (?:hold|have|possess)\b|\b(?:hold|possess)(?:es)? (?:an?|any)\b|\bactive (?:\w+ )?clearance\b|\bcurrent (?:\w+ )?clearance\b|\bexisting (?:\w+ )?clearance\b/.test(n);
+  // (Track 162) Clearance history: denied, suspended, or revoked; ever held (the candidate's 2026-12-05 statement).
+  if (/\b(?:den(?:y|ied|ial)|revok\w*|revocation|suspend\w*|suspension)\b/.test(n)) {
+    if (/\b(?:eligib\w*|obtain|willing|interested|pending|under investigation|reinvestigat\w*)\b/.test(n) || /\b(?:employ\w*|employee|debar\w*)\b/.test(n)) {
+      return ambiguous("The clearance question asks about more than a clearance denied, suspended, or revoked; answer it directly.");
+    }
+    return yesNo(question, "security_clearance_ever_denied_or_revoked", "(Track 162) Whether a security clearance was ever denied, suspended, or revoked.", {
+      narrower: !(/\bden(?:y|ied|ial)\b/.test(n) && /\brevok\w*|\brevocation\b/.test(n) && /\bsuspend\w*|\bsuspension\b/.test(n))
+    });
+  }
+  if (/\b(?:ever|previously|past|prior|former(?:ly)?|inactive|expired|lapsed|most recent|recent(?:ly)?)\b/.test(n)) {
+    if (eligible || /\b(?:willing|interested|sponsor\w*)\b/.test(n) || /\b(?:employ\w*|employee)\b/.test(n)) {
+      return ambiguous("The clearance question asks about more than whether a clearance was ever held; answer it directly.");
+    }
+    if (question.wh && question.choiceField && /\b(?:status|type|level|kind)\b/.test(n)) {
+      return mapped("security_clearance_ever_held", "(Track 162) Your current or most recent clearance, as a list; a saved No picks its one never-held option.");
+    }
+    if (question.wh) return ambiguous("The clearance history question asks for more than a saved Yes or No; answer it directly.");
+    return yesNo(question, "security_clearance_ever_held", "(Track 162) Whether a security clearance was ever held.", {
+      narrower: /\b(?:inactive|expired|lapsed|within|previously held)\b|\b(?:last|past) (?:\d+|two|three|four|five|ten) (?:\(\d+\) )?years?\b|\b(?:secret|top secret|ts|sci|public trust|doe|dod|department of|agency|agencies)\b/.test(n)
+    });
+  }
   if (/\b(?:ever|previously|past|expired|inactive|lapsed|most recent|recent(?:ly)?|former|prior)\b/.test(n) || (/\b(?:willing|interested)\b/.test(n) && !eligible) || (eligible && strongHolds)) {
     return ambiguous("The clearance question asks about more than an active clearance or eligibility; answer it directly.");
   }

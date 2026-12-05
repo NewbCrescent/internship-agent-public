@@ -28,13 +28,14 @@ import type { FactFile } from "./profile-facts";
 
 /**
  * Resolve-time rules for the candidate's standard legal and background
- * answers: the six answers built from saved facts (U.S. person, U.S. citizen
+ * answers: the seven answers built from saved facts (U.S. person, U.S. citizen
  * or national, U.S. citizen or permanent resident, F-1 OPT (only ever No, from
  * a saved U.S. citizenship or citizen/national or permanent-resident status),
  * the unrestricted right to work in the United States (Yes from a saved U.S.
  * citizenship or citizen/national or permanent-resident status, No from a saved
  * No to U.S. work authorization, never from work authorization alone), and the
- * salary rule), the
+ * salary rule; Track 162: government employment counting military service,
+ * Yes from either saved Yes and No only from both saved Nos), the
  * non-solicitation agreement's end date (after it, the agreement answers No
  * and its explanation is not used), and the guard that never lets the
  * explanation name a former employer. Every answer comes from the
@@ -277,6 +278,18 @@ function resolveRule(
       return resolved(lookup, withValue(restricts ?? agreement, false));
     }
     return resolved(lookup, restricts ?? withValue(agreement, false));
+  }
+
+  // (Track 162) Government employment counting military service: Yes from either saved Yes, No only from both saved Nos.
+  if (key === "government_or_military_service_ever") {
+    const government = get("government_employment_ever");
+    const military = get("military_service_ever");
+    if (government?.value === true) return make(true, government, "Built from your saved government employment answer.");
+    if (military?.value === true) return make(true, military, "Built from your saved military service answer.");
+    if (government?.value === false && military?.value === false) {
+      return make(false, government, "Built from your saved government employment and military service answers.");
+    }
+    return needs(lookup, "Your saved answers do not say both whether you held a government job and whether you served in the military; answer it directly.");
   }
 
   return null;

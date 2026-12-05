@@ -466,7 +466,8 @@ describe("standard legal and background phrasings (fictional companies and place
     ["Are you eligible to obtain a security clearance?", { key: "security_clearance_eligible" }],
     ["Are you eligible for a U.S. Department of Defense security clearance?", { key: "security_clearance_eligible" }],
     ["Do you currently hold an active security clearance, or are you eligible to obtain one?", "AMBIGUOUS"],
-    ["Have you ever held a security clearance?", "AMBIGUOUS"],
+    // (Track 162) Clearance history maps to its own saved answer.
+    ["Have you ever held a security clearance?", { key: "security_clearance_ever_held" }],
     // Criminal history.
     ["Have you ever been convicted of a crime?", { key: "criminal_conviction" }],
     ["Have you been convicted of a felony?", { key: "criminal_conviction", narrower: true }],
@@ -914,5 +915,95 @@ describe("held-question wordings (Track 79; wordings from held runs, fictional c
     expect(postingQuestionContext({ ...base, locations: [], title: "Software Intern (US/Canada)" }).postingCountryCode).toBeUndefined();
     expect(postingQuestionContext({ ...base, locations: [], title: "Business Intern - Focus on US markets" }).postingCountryCode).toBeUndefined();
     expect(postingQuestionContext({ ...base, locations: [], title: "Software Intern" }).postingCountryCode).toBeUndefined();
+  });
+});
+
+describe("(Track 162) candidate history and AI consent wordings (held runs' wordings, fictional companies)", () => {
+  const context = { postingCountryCode: "US", companyName: "Fixture Group" };
+  const KLA = "As part of the recruiting process, Fixture Group may use artificial intelligence to match your candidate information to the requirements of the role you have applied for. All selection decisions will always be made by a member of the hiring team. As a candidate, you can choose to opt out of the use of artificial intelligence, and this will not negatively impact your application.";
+  const NOTETAKER = "As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Please see our candidate privacy policy for more information on how we process your data. Your decision to opt in or out of this tooling will not impact your candidacy.";
+  const APEX = "AI Employment Candidate Notice and Consent Form Notice: Use of AI in Our Hiring Process Fixture Analytics uses artificial intelligence (AI) tools to help us review applications and conduct interviews. We use AI technology to: Sort and rank applications. Record and analyze interviews – Video/audio interviews may be recorded and analyzed by AI. Verify identity – AI may compare your face during video interviews to your ID to prevent fraud. You consent to: Recording and AI analysis of interviews; Biometric information processing.";
+
+  type Row = [string, { key: string; narrower?: boolean; scope?: object }, object?];
+  const rows: Row[] = [
+    ["Have you served in the military?", { key: "military_service_ever" }, { ...context, fieldKind: "radio" }],
+    ["Have you served in a branch of the US Military?", { key: "military_service_ever", narrower: true }],
+    ["Have you served in a foreign military?", { key: "military_service_ever", narrower: true }],
+    ["Including your current position, have you ever served in the U.S. military?", { key: "military_service_ever", narrower: true }],
+    ["Prior US Government Employment?", { key: "government_or_military_service_ever", narrower: true }],
+    ["Prior Government Employment?", { key: "government_or_military_service_ever" }],
+    ["Are you a Current or Former Government Employee?", { key: "government_or_military_service_ever" }],
+    ["In the last 5 years, have you been an employee of a U.S. federal, state, or local government?", { key: "government_or_military_service_ever", narrower: true }],
+    ["Are you a FORMER U.S. federal government civilian or military (active duty or reserves) employee?", { key: "government_or_military_service_ever", narrower: true }],
+    ["Have you ever worked for the executive branch of the federal government in a civilian position?", { key: "government_employment_ever", narrower: true }],
+    ["Have you ever been employed, in any capacity, by any U.S. State or Federal Government Agency?", { key: "government_or_military_service_ever", narrower: true }],
+    ["Have you ever held an active security clearance issued by the US Department of Defense, or any other federal agency?", { key: "security_clearance_ever_held", narrower: true }],
+    ["What is your current or most recent security clearance status?", { key: "security_clearance_ever_held" }, { ...context, fieldKind: "select" }],
+    ["Security Clearance - inactive within 2 years", { key: "security_clearance_ever_held", narrower: true }],
+    ["Have you ever been denied a security clearance?", { key: "security_clearance_ever_denied_or_revoked", narrower: true }],
+    ["Have you ever had a security clearance revoked?", { key: "security_clearance_ever_denied_or_revoked", narrower: true }],
+    ["Were you referred to this position by a Fixture Group employee?", { key: "referred_to_job", narrower: true, scope: { kind: "company", name: "fixture group" } }],
+    ["Were you referred by a Fixture Group employee? If so, please provide their name below.", { key: "referred_to_job", narrower: true }, { ...context, fieldKind: "text" }],
+    ["Have you been referred to this job by a staffing/ employment agency?", { key: "referred_to_job", narrower: true }],
+    ["Did an employee refer you to this position?", { key: "referred_to_job", narrower: true }],
+    ["Have you been referred to this job?", { key: "referred_to_job" }],
+    [KLA, { key: "ai_screening_consent" }, { ...context, fieldKind: "select" }],
+    [NOTETAKER, { key: "ai_interview_recording_consent" }, { ...context, fieldKind: "radio" }]
+  ];
+
+  it.each(rows)("maps %s", async (question, expected, given = context) => {
+    const result = await mapper.map(question, given);
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "MAPPED", key: expected.key, method: "deterministic", ...(expected.scope ? { scope: expected.scope } : {}) });
+    if (result.status === "MAPPED") expect(result.narrower === true, question).toBe(expected.narrower === true);
+  });
+
+  it.each([
+    ["Including your current position, have you ever been employed by the U.S. Federal Government, a contractor (including subsidiaries, parents, and affiliates) that performed work for the U.S. Federal Government, served in the Military, and/or were a Political Appointee?", "AMBIGUOUS"],
+    ["Are you a current government official or were you a government official in the last five years (e.g., employee of a government agency or a government owned/controlled company, holder of public office or a civil service position)?", null],
+    ["Have you ever worked for a government entity or otherwise been employed by the government?Example: Public office, elected official, government entity/department, government owned entity", null],
+    ["Are you a current or past employee of a International, Federal, State or Local Government entity or agency?", null],
+    ["Do you currently hold or are you seeking election or appointment at a federal, state, county or local government position?", null],
+    ["Have you ever served as a “Special Government Employee”? A Special Government Employee is an officer or employee who is retained to perform temporary duties.", null],
+    ["Do you have Military/Government work experience?", null],
+    ["Have you ever had any job-related training in the U.S. Military?", null],
+    ["Has your spouse or domestic partner ever served in the U.S. Military?", null],
+    ["Are you a current or former military spouse?", null],
+    ["If required, did you register with Selective Service System (SSS)? Please refer to www.sss.gov for requirement details", null],
+    ["To your knowledge, have you ever had a security clearance/access suspended, denied, or revoked; or been debarred from government employment?", null],
+    [APEX, "AMBIGUOUS"],
+    ["Military Branch", null],
+    // Someone else's service, applying, and a question not about the candidate stay with today's rules.
+    ["Any ties to a federal employee in your circle?", "UNMAPPED"],
+    ["Is your parent a government employee?", null],
+    ["Do you know anyone who served in the military?", null],
+    ["Have you ever applied for a federal job?", null],
+    ["Is this position a government job?", "AMBIGUOUS"]
+  ])("holds a compound or unknown part: %s", async (question, status) => {
+    const result = await mapper.map(question, context);
+    expect(result.status, JSON.stringify(result)).not.toBe("MAPPED");
+    if (status) expect(result.status).toBe(status);
+  });
+
+  it("keeps relatives, conflicts of interest, debarment, and Department of Defense concerns on their own keys", async () => {
+    const family = await mapper.map("Are you or any immediate family member a current or former government official?", context);
+    const TRACK_162 = ["government_employment_ever", "military_service_ever", "government_or_military_service_ever"];
+    expect(family.status === "MAPPED" ? TRACK_162.includes(family.key) : false).toBe(false);
+    expect(await mapper.map("Do you have any relatives employed by a government agency or who are public officials?", context))
+      .toMatchObject({ status: "MAPPED", key: "relative_government_official" });
+    expect(await mapper.map("Have you ever been debarred, suspended, or excluded from participation in any federal government program?", context))
+      .toMatchObject({ status: "MAPPED", key: "government_debarment_or_exclusion" });
+    expect(await mapper.map("Do you have any concerns about working on Department of Defense projects?", context))
+      .toMatchObject({ status: "MAPPED", key: "concerns_working_on_dod_projects" });
+  });
+
+  it("never reads a referral name box, a referral-source follow-up, or the candidate's own referrals as the referral question", async () => {
+    for (const question of [
+      "Name of the employee who referred you",
+      "If you selected Employee Referral, Student Organization, University fair or networking event, or Other, please specify below (e.g., name of employee, organization, or event).",
+      "Have you referred anyone to Fixture Group?"
+    ]) {
+      const result = await mapper.map(question, context);
+      expect(result.status === "MAPPED" ? result.key : null, question).not.toBe("referred_to_job");
+    }
   });
 });

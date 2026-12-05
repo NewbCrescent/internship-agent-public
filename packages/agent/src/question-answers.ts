@@ -84,6 +84,8 @@ export async function planPauseMemory(
   if (mapping.status === "MAPPED" && mapping.broader) return { path: "once", reason: "fact_rule" };
   // (Track 88) A current-employment previous-employment answer is used once, never saved.
   if (mapping.status === "MAPPED" && mapping.narrower && mapping.key === "previously_worked_here") return { path: "once", reason: "fact_rule" };
+  // (Track 162) So is a referral answer to a narrower wording (referred by an employee, an agency).
+  if (mapping.status === "MAPPED" && mapping.narrower && mapping.key === "referred_to_job") return { path: "once", reason: "fact_rule" };
   if (mapping.status === "MAPPED") {
     // (Track 152) A question the run kept whole saves its answer as a fact only when the whole text maps the same fact.
     if (pause.fullLabel) {

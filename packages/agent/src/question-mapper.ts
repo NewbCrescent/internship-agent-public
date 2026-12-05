@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { anyEmployerAuthorizationQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { aiConsentTopic, anyEmployerAuthorizationQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion } from "./standard-question-mapper";
@@ -127,6 +127,12 @@ const OUTSTANDING_OFFERS = /\b(?:outstanding|other|competing|pending|existing|cu
 const NOT_OUTSTANDING_OFFERS = /\b(?:accept\w*|if (?:you are |you're )?offered|return offers?|offer letter|this offer|our offer|contingent|relocation|sponsor\w*|timeline|timing|consideration\w*|constraints?|application deadlines?|project\w*|school|academic|exam\w*)\b/;
 // (Track 87) A Yes/No that also asks to name the offers or their deadlines: only a saved No answers it.
 const NAME_THE_OFFERS = /\bif (?:yes|so)\b|\bplease (?:list|name|describe|explain|share|provide|specify|include|indicate)\b|\b(?:list|name) (?:them|the|any|all|your)\b|\bwhich (?:compan\w*|employers?|firms?|organi[sz]ations?)\b|\bwhat (?:compan\w*|is the deadline|are the deadlines|are they)\b|\bwhen (?:is|are|do) (?:the|they|it|your)\b/;
+// (Track 162) "Were you referred to this position by a Fixture employee?", "Did an employee refer you to this position?", "Have you
+// been referred to this job?": passive only, so "Have you referred anyone?" never matches. A source, a follow-up, or a name asked
+// makes it narrower: only a saved No answers it.
+const REFERRED = /\b(?:were|was|are|is)\s+(?:you\s+)?(?:being\s+)?referred\b|\b(?:have|has)\s+(?:you\s+)?been\s+referred\b|\brefer(?:red)?\s+you\b/i;
+const REFERRAL_LEAD = /^(?:are|is|do|does|did|have|has|had|can|could|will|would|should|were|was)\b/;
+const REFERRAL_NARROWER = /\b(?:employee|staff|team member|associate|agency|recruiter|program|leader|decision[- ]maker|client|partner|vendor|friend|colleague|current|campus|university|school|professor|organization|society|club)\b|\bif (?:so|yes)\b|\bname\b/i;
 const TEST_SECTION = /\b(?:math\w*|verbal|reading|writing|ebrw|evidence|english|science|section|sections|subject|essay)\b/i;
 
 export class DeterministicQuestionMapper implements SemanticQuestionMapper {
@@ -155,6 +161,23 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         status: "BLOCKED",
         policy: "attestation",
         reason: "Application-specific attestations must be reviewed and answered directly each time."
+      };
+    }
+
+    // (Track 162, the candidate's decision 2026-12-05) A consent only about AI screening or only about recording or transcribing
+    // interviews maps to its saved consent fact; one that also covers biometrics, training, other jobs, or both topics holds.
+    const aiConsent = aiConsentTopic(trimmed);
+    if (aiConsent === "held") {
+      return { status: "AMBIGUOUS", reason: "(Track 162) This AI or interview-recording consent also covers biometric processing, model training, keeping your application for other jobs, another consent, or both AI screening and recording; answer it directly." };
+    }
+    if (aiConsent) {
+      return {
+        status: "MAPPED",
+        key: aiConsent === "ai_screening" ? "ai_screening_consent" : "ai_interview_recording_consent",
+        scope: { kind: "global" },
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: aiConsent === "ai_screening" ? "(Track 162) AI screening consent." : "(Track 162) Interview recording or AI notetaker consent."
       };
     }
 
@@ -484,6 +507,20 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         confidence: 0.94,
         method: "deterministic",
         explanation: "Willingness to undergo a background check (not criminal history, not an authorization)."
+      };
+    }
+
+    const referralQuestion = normalized.replace(/^to your knowledge,?\s+/, "");
+    if (REFERRED.test(normalized) && REFERRAL_LEAD.test(referralQuestion)) {
+      const narrower = REFERRAL_NARROWER.test(normalized);
+      return {
+        status: "MAPPED",
+        key: "referred_to_job",
+        scope: companyScope(context),
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 162) Whether you were referred to this job.",
+        ...(narrower ? { narrower: true } : {})
       };
     }
 

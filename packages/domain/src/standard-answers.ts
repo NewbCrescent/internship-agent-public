@@ -21,7 +21,7 @@ import { compensationPeriodSchema } from "./job-posting";
  * nothing here infers one.
  */
 
-/** Stored keys, then the six built at resolve time from them. */
+/** Stored keys, then the keys built at resolve time from them (DERIVED_STANDARD_KEYS). */
 export const STANDARD_ANSWER_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>([
   "us_citizen",
   "us_person_export_controls",
@@ -46,7 +46,15 @@ export const STANDARD_ANSWER_KEYS: ReadonlySet<CandidateFactKey> = new Set<Candi
   "us_citizen_or_permanent_resident",
   "f1_optional_practical_training",
   "unrestricted_us_work_authorization",
-  "salary_expectation"
+  "salary_expectation",
+  // (Track 162) The candidate's 2026-12-05 history and AI consent answers, saved only with pnpm profile:facts.
+  "government_employment_ever",
+  "military_service_ever",
+  "government_or_military_service_ever",
+  "security_clearance_ever_held",
+  "security_clearance_ever_denied_or_revoked",
+  "ai_screening_consent",
+  "ai_interview_recording_consent"
 ]);
 
 /** Built from other saved answers at resolve time and never stored as facts. */
@@ -56,7 +64,8 @@ export const DERIVED_STANDARD_KEYS: ReadonlySet<CandidateFactKey> = new Set<Cand
   "us_citizen_or_permanent_resident",
   "f1_optional_practical_training",
   "unrestricted_us_work_authorization",
-  "salary_expectation"
+  "salary_expectation",
+  "government_or_military_service_ever"
 ]);
 
 export function isStandardAnswerKey(key: string): boolean {
@@ -139,6 +148,7 @@ export function standardAnswerOption(key: string, value: boolean | string, optio
     if (option) return option;
     if (key === "us_citizen" && value) return usCitizenOption(options);
     if (key === "holds_security_clearance" && !value) return clearanceNoneOption(options);
+    if (key === "security_clearance_ever_held" && !value) return clearanceNeverHeldOption(options);
   }
   return null;
 }
@@ -157,6 +167,23 @@ function clearanceNoneOption(options: readonly string[]): string | null {
   if (!options.some((option) => CLEARANCE_LEVEL.test(optionKey(option)))) return null;
   const hits = options.filter((option) => CLEARANCE_NONE.test(optionKey(option)) && !CLEARANCE_NONE_QUALIFIED.test(optionKey(option)));
   return hits.length === 1 ? hits[0]! : null;
+}
+
+const CLEARANCE_HISTORY_OPTION = /\b(?:previously held|expired)\b/i;
+const CLEARANCE_NEVER_HELD = /\bnever (?:held|had|been granted|obtained)\b/i;
+const CLEARANCE_NEVER_HELD_QUALIFIED = /\b(?:disclose|prefer|but|except|however)\b/i;
+
+/**
+ * (Track 162) For a saved No to ever holding a clearance, on a list naming clearance levels or past clearances
+ * ("Previously held Secret", "Expired"): the one never-held option ("Never held a clearance"), else the one plain none
+ * option (clearanceNoneOption). Never-held options that say more (prefer not to disclose, but, except) never count.
+ * Null when the list names no level or past clearance, or when several never-held options remain.
+ */
+function clearanceNeverHeldOption(options: readonly string[]): string | null {
+  if (!options.some((option) => CLEARANCE_LEVEL.test(optionKey(option)) || CLEARANCE_HISTORY_OPTION.test(optionKey(option)))) return null;
+  const hits = options.filter((option) => CLEARANCE_NEVER_HELD.test(optionKey(option)) && !CLEARANCE_NEVER_HELD_QUALIFIED.test(optionKey(option)));
+  if (hits.length === 1) return hits[0]!;
+  return hits.length === 0 ? clearanceNoneOption(options) : null;
 }
 
 /** (Track 149) A clearance-level list a saved No to holding a clearance picks nothing from: it names a level and has no single plain none option. */

@@ -1033,3 +1033,35 @@ describe("(Track 140) the stop re-check settles combined sponsorship and month-o
     ws.database.close();
   });
 });
+
+describe("(Track 162) the stop re-check settles held candidate-history and AI consent stops", () => {
+  const GOVERNMENT = "Prior US Government Employment?";
+  const NOTETAKER = "As part of our interview process, we may use AI notetakers to transcribe conversations for accuracy and efficiency. Your decision to opt in or out of this tooling will not impact your candidacy.";
+  const APEX = "AI Employment Candidate Notice: Fixture Analytics uses AI tools to review applications. Verify identity – AI may compare your face during video interviews to your ID. You consent to: Recording and AI analysis of interviews; Biometric information processing.";
+  const CONSENT = ["Yes, I consent", "No, I do not consent"];
+  const pauses = () => [
+    questionPause(GOVERNMENT, "government"),
+    questionPause(NOTETAKER, "notetaker", { fieldKind: "radio", options: CONSENT }),
+    questionPause(APEX, "apex", { fieldKind: "radio", options: CONSENT })
+  ];
+
+  it("answers the government-employment and notetaker stops from the saved facts and leaves the biometric bundle open", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, pauses());
+    saveFact(ws.database, { key: "government_employment_ever", scope: { kind: "global" }, value: false });
+    saveFact(ws.database, { key: "military_service_ever", scope: { kind: "global" }, value: false });
+    saveFact(ws.database, { key: "ai_interview_recording_consent", scope: { kind: "global" }, value: true });
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.kind])).toEqual([["government", "standard_answer"], ["notetaker", "standard_answer"]]);
+    expect(dry.left.map((entry) => entry.label)).toEqual([APEX]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const after = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(after.find((pause) => pause.fieldId === "government")).toMatchObject({ status: "answered", answer: "No" });
+    expect(after.find((pause) => pause.fieldId === "notetaker")).toMatchObject({ status: "answered", answer: "Yes, I consent" });
+    expect(after.find((pause) => pause.fieldId === "apex")).toMatchObject({ status: "open" });
+    ws.database.close();
+  });
+});

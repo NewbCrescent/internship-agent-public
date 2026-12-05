@@ -10,7 +10,7 @@ import {
   type StandingDialogLeaveReason,
   type StandingInputs
 } from "@internship-agent/browser";
-import type { FillDecision, StandingConsentSettings } from "@internship-agent/domain";
+import { isAiConsentFactKey, type FillDecision, type StandingConsentSettings } from "@internship-agent/domain";
 
 /**
  * The orchestrator's side of the candidate's standing consent and
@@ -47,8 +47,19 @@ const SETTING_WORDS = {
   both: "Accepted data consent and attestation"
 } as const;
 
-function eventText(decision: FillDecision): string | null {
+/**
+ * The timeline text for a statement accepted or signed under the standing settings, or (Track 162, the candidate's
+ * decision 2026-12-05) an AI screening or interview recording consent answered from the saved explicit fact, with
+ * the exact question text; null for every other decision (a skip is never logged).
+ */
+export function standingAcceptanceEventText(decision: FillDecision): string | null {
   const basis = decision.basis;
+  if (basis?.kind === "fact" && isAiConsentFactKey(basis.key) && basis.statement && (decision.action === "check" || decision.action === "choose")) {
+    const what = basis.key === "ai_screening_consent" ? "AI screening" : "interview recording";
+    return decision.action === "check"
+      ? `Consented from your saved ${what} answer (your decision, 2026-12-05): '${basis.statement}'`
+      : `Answered from your saved ${what} answer (your decision, 2026-12-05): '${basis.statement}' — chose "${decision.value ?? ""}"`;
+  }
   if (basis?.kind !== "standing_consent") return null;
   if (!["fill", "check", "choose"].includes(decision.action)) return null;
   if (basis.group === "e-signature") return `Signed attestation: '${basis.statement}' — signed as ${decision.value ?? ""}`;
@@ -62,20 +73,25 @@ function eventText(decision: FillDecision): string | null {
  * and statement) are not logged again.
  */
 export function logStandingAcceptances(database: DatabaseSync, jobId: string, decisions: FillDecision[], earlier: FillDecision[] = []): void {
-  const seen = new Set(earlier.filter((decision) => eventText(decision) !== null).map((decision) => {
-    const basis = decision.basis as Extract<NonNullable<FillDecision["basis"]>, { kind: "standing_consent" }>;
-    return `${decision.fieldId}\u0000${basis.group}\u0000${basis.statement}`;
-  }));
+  const seen = new Set(earlier.filter((decision) => standingAcceptanceEventText(decision) !== null).map(acceptanceKey));
   for (const decision of decisions) {
-    const text = eventText(decision);
+    const text = standingAcceptanceEventText(decision);
     if (!text) continue;
-    const basis = decision.basis as Extract<NonNullable<FillDecision["basis"]>, { kind: "standing_consent" }>;
-    const key = `${decision.fieldId}\u0000${basis.group}\u0000${basis.statement}`;
+    const key = acceptanceKey(decision);
     if (seen.has(key)) continue;
     seen.add(key);
     const status = getJobPosting(database, jobId)?.status ?? "APPLYING";
-    logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: text.slice(0, 1_000) });
+    // (Track 162) A saved AI consent's question text can run to 4,000 characters and is logged whole.
+    logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: text.slice(0, 5_000) });
   }
+}
+
+/** The field, the standing group or saved fact key, and the statement: a decision logged once per run. */
+function acceptanceKey(decision: FillDecision): string {
+  const basis = decision.basis;
+  if (basis?.kind === "standing_consent") return `${decision.fieldId}\u0000${basis.group}\u0000${basis.statement}`;
+  if (basis?.kind === "fact") return `${decision.fieldId}\u0000${basis.key}\u0000${basis.statement ?? ""}`;
+  return `${decision.fieldId}\u0000\u0000`;
 }
 
 /** The timeline text for a click on a dialog's agree button under the standing settings (Track 40). */

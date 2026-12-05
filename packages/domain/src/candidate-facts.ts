@@ -629,6 +629,82 @@ export const factDefinitions = {
     reusePolicy: "auto",
     explicitUserSourceRequired: true
   },
+  // (Track 162) The candidate's 2026-12-05 statement: never served in the military, never held a government job, never referred to a job,
+  // never held or been denied a clearance, and consent to AI screening and AI interview recording. Saved only with pnpm profile:facts.
+  government_employment_ever: {
+    label: "Ever held a civilian government job or public office (any level), not counting military service or work for a government contractor",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  military_service_ever: {
+    label: "Ever served in any armed forces (U.S. or another country), counting the reserves and National Guard",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 162) Never stored: built at resolve time from government_employment_ever and military_service_ever.
+  government_or_military_service_ever: {
+    label: "Ever employed by a government, counting military service (built from the saved government employment and military service answers)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  security_clearance_ever_held: {
+    label: "Ever held a security clearance (any level, active or not)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  security_clearance_ever_denied_or_revoked: {
+    label: "Ever had a security clearance or access denied, suspended, or revoked",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 162) A Yes must name the company (company scope); a global No answers every application.
+  referred_to_job: {
+    label: "Referred to the job by anyone (an employee, a referral program, a recruiter, or an agency)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global", "company"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  ai_screening_consent: {
+    label: "Consents to AI screening or AI-assisted review of applications",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  ai_interview_recording_consent: {
+    label: "Consents to interviews being recorded or transcribed, including by AI notetakers",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
   salary_expectation: {
     label: "Salary expectation",
     valueType: "text",
@@ -698,7 +774,15 @@ export const candidateFactKeySchema = z.enum([
   "act_taken",
   "prior_internships_count",
   "has_outstanding_offers",
-  "highest_education_completed"
+  "highest_education_completed",
+  "government_employment_ever",
+  "military_service_ever",
+  "government_or_military_service_ever",
+  "security_clearance_ever_held",
+  "security_clearance_ever_denied_or_revoked",
+  "referred_to_job",
+  "ai_screening_consent",
+  "ai_interview_recording_consent"
 ]);
 
 export type CandidateFactKey = z.infer<typeof candidateFactKeySchema>;
@@ -742,12 +826,20 @@ export const candidateFactSchema = z.object({
   if (definition.explicitUserSourceRequired && fact.source !== "user") {
     context.addIssue({ code: "custom", path: ["source"], message: `${fact.key} requires an explicit user source` });
   }
-  if ((fact.key === "previously_worked_here" || fact.key === "relatives_at_company") && fact.value === true && fact.scope.kind !== "company") {
+  if ((fact.key === "previously_worked_here" || fact.key === "relatives_at_company" || fact.key === "referred_to_job") && fact.value === true && fact.scope.kind !== "company") {
     context.addIssue({ code: "custom", path: ["value"], message: `A Yes for ${fact.key} must name the company (company scope).` });
   }
 });
 
 export type CandidateFact = z.infer<typeof candidateFactSchema>;
+
+/** (Track 162) The two saved AI consent facts (the candidate's decision, 2026-12-05); the standing consent settings never stand in for them. */
+export const AI_CONSENT_FACT_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["ai_screening_consent", "ai_interview_recording_consent"]);
+
+/** (Track 162) True for ai_screening_consent and ai_interview_recording_consent. */
+export function isAiConsentFactKey(key: string): key is "ai_screening_consent" | "ai_interview_recording_consent" {
+  return key === "ai_screening_consent" || key === "ai_interview_recording_consent";
+}
 
 export function scopeKey(scope: FactScope): string {
   if (scope.kind === "global") return "global";

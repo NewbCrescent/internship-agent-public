@@ -11,6 +11,7 @@ import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOp
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
+import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
@@ -213,7 +214,8 @@ export function planAutofill(form: RecognizedForm, planned: PlannerInputs): Auto
       pauses.push(pauseRecord(field, decisions[decisions.length - 1], true));
       continue;
     }
-    if (field.kind === "checkbox" && (field.options?.length ?? 0) < 2 && isConsentCheckbox(field.label)) {
+    // (Track 162) A consent box a saved AI consent answers goes to its own rule in decideField (aiConsentDecision).
+    if (field.kind === "checkbox" && (field.options?.length ?? 0) < 2 && isConsentCheckbox(field.label) && !savedAiConsent(inputs.resolutions.get(field.id))) {
       // Consent to keep or process the candidate's data is theirs to give, per application: never ticked automatically.
       decisions.push(pauseDecision(field, { question: CONSENT_QUESTION, key: null, scope: null, safeguard: false }));
       pauses.push(pauseRecord(field, decisions[decisions.length - 1]!, false));
@@ -332,6 +334,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       resolution.key === choiceKey && resolution.scope === scope;
     return requiredChoicePause(field, "This application-specific choice needs your answer.", linked ? choiceKey : null, linked ? scope : null);
   }
+  const aiConsent = aiConsentDecision(field, resolution, question);
+  if (aiConsent) return aiConsent;
   const anyEmployer = anyEmployerAuthorizationQuestion(question);
   if (anyEmployer) {
     const linked = anyEmployer === "exact" && (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") &&
@@ -870,6 +874,49 @@ function rememberedSuggestion(
 }
 
 /** A saved fact whose value picks an offered option by a rule (packages/domain fact-options.ts); the salary rule is never typed or suggested. */
+/** (Track 162) A saved AI screening or interview recording consent resolved for this field. */
+function savedAiConsent(resolution: FieldResolution | undefined): boolean {
+  return resolution?.status === "RESOLVED" && isAiConsentFactKey(resolution.key);
+}
+
+const NEGATED_CONSENT_BOX = /\b(?:do not|don'?t|not) (?:consent|agree|wish|want)\b|\bopt[- ]?out\b|\bdecline\b|\bobject\b/i;
+
+/**
+ * (Track 162, the candidate's decision 2026-12-05: "I do consent to AI screening and AI interview recording.") A saved
+ * ai_screening_consent or ai_interview_recording_consent answers a consent question only about its own topic
+ * (aiConsentTopic, read on the whole question): a single box is checked for a Yes (an optional one stays unchecked for a
+ * No, a required one pauses), and a list or radio set takes its one consent or decline option (aiConsentOption). The
+ * exact question text goes into the decision basis, so the timeline logs it. A cut-off question, a bundled consent
+ * (biometrics, training, other jobs), a negated box, an option naming a bundled consent, or any other field kind
+ * pauses. Null when no saved AI consent is resolved for the field.
+ */
+function aiConsentDecision(field: BrowserField, resolution: FieldResolution | undefined, question: string): FillDecision | null {
+  if (resolution?.status !== "RESOLVED" || !isAiConsentFactKey(resolution.key) || typeof resolution.value !== "boolean") return null;
+  const held = pauseDecision(field, { question: `How should "${field.label}" be answered?`, key: resolution.key, scope: resolution.scope, safeguard: false, heldByRule: true });
+  const expected = resolution.key === "ai_screening_consent" ? "ai_screening" : "ai_interview_recording";
+  if (isQuestionCutOff(field) || aiConsentTopic(question) !== expected) return held;
+  const basis = { kind: "fact" as const, key: resolution.key, scope: resolution.scope, statement: question.slice(0, BROWSER_FIELD_FULL_LABEL_MAX) };
+  const what = resolution.key === "ai_screening_consent" ? "AI screening" : "interview recording";
+  const reason = resolution.value
+    ? `Consented under your saved ${what} answer (your decision, 2026-12-05).`
+    : `Declined under your saved ${what} answer.`;
+  const options = field.options ?? [];
+  if (field.kind === "checkbox" && options.length < 2) {
+    if (options.some((option) => aiConsentBundled(option))) return held;
+    if (resolution.value) {
+      if (NEGATED_CONSENT_BOX.test(question)) return held;
+      return { fieldId: field.id, action: "check", value: "true", basis, reason, pause: null };
+    }
+    return field.required ? held : skip(field, `${reason} The box stays unchecked.`);
+  }
+  if ((field.kind === "select" || field.kind === "radio") && !field.multiple) {
+    const option = aiConsentOption(resolution.value, options);
+    if (!option) return held;
+    return { fieldId: field.id, action: "choose", value: option, basis, reason, pause: null };
+  }
+  return held;
+}
+
 function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolution, { status: "RESOLVED" }>, inputs: PlannerInputs): FillDecision | null {
   if (!FACT_OPTION_KEYS.has(resolution.key)) return null;
   const basis = { kind: "fact" as const, key: resolution.key, scope: resolution.scope };

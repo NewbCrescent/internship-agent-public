@@ -60,7 +60,7 @@ import { formerEmployerNamed, standardAnswerFactFile } from "./standard-answers"
  * never values.
  */
 // Built at resolve time from other saved answers; never written by a fact file.
-const NOT_STORED = [COURSEWORK_FACT_KEY, "us_person", "us_citizen_or_national", "us_citizen_or_permanent_resident", "f1_optional_practical_training", "unrestricted_us_work_authorization", "salary_expectation"] as const;
+const NOT_STORED = [COURSEWORK_FACT_KEY, "us_person", "us_citizen_or_national", "us_citizen_or_permanent_resident", "f1_optional_practical_training", "unrestricted_us_work_authorization", "salary_expectation", "government_or_military_service_ever"] as const;
 
 export const factFileSchema = z.object({
   facts: z.array(z.object({

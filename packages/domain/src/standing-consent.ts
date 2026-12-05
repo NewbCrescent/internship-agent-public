@@ -1,3 +1,4 @@
+import { booleanOption } from "./standard-answers";
 import { manualOnly } from "./submission-mode";
 
 /**
@@ -353,6 +354,104 @@ export function standingStatementDecision(text: string, settings: StandingConsen
   }
   const setting: StandingBasisSetting = needsData && needsAttestation ? "both" : needsData ? "accept_data_consent" : "sign_attestations";
   return { verdict: "accept", setting, groups: classified.groups };
+}
+
+/**
+ * (Track 162, the candidate's decision 2026-12-05: "I do consent to AI screening and AI interview recording.") The two
+ * saved AI consent facts, ai_screening_consent and ai_interview_recording_consent, answer a consent question that is
+ * only about AI screening or AI-assisted review of the application, or only about recording or transcribing interviews
+ * (AI notetakers; interview recording without the word "AI" counts too, as the narrower permission). The Track 151
+ * veto above is unchanged: the standing settings alone never accept AI consent. Deterministic; no model participates.
+ */
+export type AiConsentTopic = "ai_screening" | "ai_interview_recording";
+
+const AI_CONSENT_IDENTITY = /\b(?:likeness|identity verification|verif(?:y|ies|ying) (?:your|my) identity|government[- ]issued id|compar\w* (?:your|my) face)\b/i;
+const AI_CONSENT_VIDEO_ANALYSIS = /\bvideo\b[^.!?]{0,60}\b(?:analy[sz]\w*|assess\w*|evaluat\w*|scor\w*)\b|\b(?:analy[sz]\w*|assess\w*|evaluat\w*|scor\w*)\b[^.!?]{0,60}\bvideo\b/i;
+const AI_CONSENT_TRAINING: readonly RegExp[] = [
+  /\btrain(?:s|ed|ing)?\b/i,
+  /\bimprov\w*\b[^.!?]{0,40}\b(?:models?|algorithms?|products?|services?|tools?|systems?|technolog\w*|AI)\b/i,
+  /\b(?:research|product development)\b/i
+];
+const AI_CONSENT_OTHER_JOBS = /\bretain\w*|\bretention\b|\bkeep (?:your|my) (?:application|information|data|profile)\b|\b(?:additional|future|other|similar|new|upcoming) (?:job |career |employment )?(?:openings?|opportunit(?:y|ies)|roles?|positions?|jobs|vacancies|requisitions)\b|\btalent (?:pool|community|network)\b/i;
+const AI_CONSENT_OTHER_SUBJECT = /\bbackground (?:check|screening)|\bdrug (?:test|screen)|\bterms (?:and|&) conditions\b|\bterms of (?:use|service)\b/i;
+
+/**
+ * (Track 162) The AI or recording consent also covers something the saved facts never answer: biometric processing,
+ * identity or likeness matching, video analysis, training or improving models or products, research, keeping the
+ * application for other or future jobs or a talent pool, marketing or texts, or another consent (background check,
+ * drug test, terms).
+ */
+export function aiConsentBundled(text: string): boolean {
+  const statement = normalize(text);
+  return BIOMETRIC.test(statement)
+    || AI_CONSENT_IDENTITY.test(statement)
+    || AI_CONSENT_VIDEO_ANALYSIS.test(statement)
+    || AI_CONSENT_TRAINING.some((pattern) => pattern.test(statement))
+    || AI_CONSENT_OTHER_JOBS.test(statement)
+    || MARKETING.test(statement)
+    || TEXTS.test(statement)
+    || AI_CONSENT_OTHER_SUBJECT.test(statement);
+}
+
+const AI_CONSENT_SHAPE = /\b(?:consent\w*|agree\w*|opt(?:[- ]?(?:in|out)|s? (?:in|out))|permission|approv\w*|allow\w*|authori[sz]\w*|acknowledg\w*|accept\w*)\b|\bi understand\b|\bwould you like\b|\b(?:can|may) (?:we|\w+) (?:record|transcribe|use)\b/;
+// The candidate's own use of AI, or a policy to comply with ("prohibits the use of unauthorized outside assistance", "without the aid of AI tools").
+const AI_CONSENT_OWN_USE = /\b(?:your|candidates?'?|applicants?'?) (?:own )?use of (?:ai|artificial intelligence|generative)\b|\bhow you use\b|\b(?:prohibit\w*|unauthori[sz]ed|outside assistance|not permitted|refrain|cheat\w*|comply with)\b|\bai (?:usage|policy|policies)\b|\bwithout (?:the )?(?:aid|use|help|assistance) of\b/;
+const AI_CONSENT_DEVICE = /\b(?:camera|microphone|device|internet connect\w*)\b/;
+const AI_CONSENT_RECORDING = /\b(?:record\w*|transcri\w*)\b[^.!?]{0,80}\b(?:interviews?|conversations?|discussions?|calls?|meetings?)\b|\b(?:interviews?|conversations?|discussions?)\b[^.!?]{0,80}\b(?:record\w*|transcri\w*)\b|\bnote-?tak\w*/;
+const AI_CONSENT_AI_TOOL = /\bAI[\s-]+[Nn]ote-?tak\w*|\bAI[\s-]+[Mm]odels?\b|\b[Aa]rtificial [Ii]ntelligence\b/;
+const AI_CONSENT_SCREENING_VERB = /\b(?:screen\w*|review\w*|assess\w*|evaluat\w*|match\w*|rank\w*|grade|grading|scor\w*|sort\w*|insights?|compar\w*|align\w*|analy[sz]\w*|assist\w*|shortlist\w*)\b/;
+const AI_CONSENT_SCREENING_OBJECT = /\b(?:applications?|applicants?|candidates?|candidacy|resumes?|cvs?|qualifications|profile|skills|recruit\w*|hiring|selection|role|job|position|requirements?)\b/;
+
+/**
+ * (Track 162) Which saved AI consent fact a consent question asks about: "ai_screening" for a consent only about AI
+ * screening or AI-assisted review of the application, "ai_interview_recording" for one only about recording or
+ * transcribing interviews (AI notetakers), "held" when it also covers something the facts never answer
+ * (aiConsentBundled) or both topics at once, and null when it is not such a consent question (the candidate's own AI
+ * use, an AI policy, a camera or device question, a notice with no recognized purpose).
+ */
+export function aiConsentTopic(text: string): AiConsentTopic | "held" | null {
+  const statement = normalize(text);
+  const n = statement.toLocaleLowerCase("en-US");
+  if (!AI_CONSENT_SHAPE.test(n)) return null;
+  if (AI_CONSENT_OWN_USE.test(n)) return null;
+  if (AI_CONSENT_DEVICE.test(n)) return null;
+  const recording = AI_CONSENT_RECORDING.test(n);
+  const aiMention = AI_USE.test(statement) || AI_CONSENT_AI_TOOL.test(statement);
+  const screening = aiMention && AI_CONSENT_SCREENING_VERB.test(n) && AI_CONSENT_SCREENING_OBJECT.test(n);
+  if (!recording && !screening) return null;
+  if (aiConsentBundled(statement)) return "held";
+  if (recording && screening) return "held";
+  return recording ? "ai_interview_recording" : "ai_screening";
+}
+
+const AI_CONSENT_PLACEHOLDER = /^(?:select|choose|--|please select)/i;
+const AI_CONSENT_QUALIFIED_OPTION = /\b(?:but|however|although|though|until|unless|except|only)\b/i;
+const AI_CONSENT_NEGATIVE_OPTION = /\b(?:not|don'?t|decline|disagree|opt[- ]?out|refuse)\b/i;
+const AI_CONSENT_YES_OPTION = /^(?:i )?(?:opt[- ]?in|consent|agree|accept)\b/;
+const AI_CONSENT_NO_OPTION = /^(?:i )?(?:do not|don'?t) (?:consent|agree)\b|^(?:opt[- ]?out|decline)\b/i;
+
+/**
+ * (Track 162) The option a saved AI consent answer picks: for a Yes the one consent option ("Yes, I opt-in", "Opt-In",
+ * "Yes, I consent to be recorded"), for a No the one decline option ("No, I opt-out", "Opt out of recording").
+ * Placeholders, options naming something the facts never answer (aiConsentBundled), and qualified options ("but",
+ * "only", "unless") never count. Null when there is not exactly one.
+ */
+export function aiConsentOption(value: boolean, options: readonly string[]): string | null {
+  const kept = options.filter((option) => {
+    const text = normalize(option);
+    return text.length > 0 && !AI_CONSENT_PLACEHOLDER.test(text) && !aiConsentBundled(text) && !AI_CONSENT_QUALIFIED_OPTION.test(text);
+  });
+  const lower = (option: string) => normalize(option).toLocaleLowerCase("en-US");
+  if (value) {
+    const yes = booleanOption(true, kept);
+    if (yes) return AI_CONSENT_NEGATIVE_OPTION.test(yes) ? null : yes;
+    const hits = kept.filter((option) => AI_CONSENT_YES_OPTION.test(lower(option)) && !AI_CONSENT_NEGATIVE_OPTION.test(option));
+    return hits.length === 1 ? hits[0]! : null;
+  }
+  const no = booleanOption(false, kept);
+  if (no) return no;
+  const hits = kept.filter((option) => AI_CONSENT_NO_OPTION.test(lower(option)));
+  return hits.length === 1 ? hits[0]! : null;
 }
 
 const labelKey = (label: string) => normalize(label).toLocaleLowerCase("en-US").replace(/\s*:\s*$/, "");

@@ -105,7 +105,13 @@ export const voiceDraftSchema = z.object({
 
 export const decisionBasisSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("voice_draft"), gate: voiceGateSummarySchema }),
-  z.object({ kind: z.literal("fact"), key: z.string().min(1), scope: z.string().min(1) }),
+  z.object({
+    kind: z.literal("fact"),
+    key: z.string().min(1),
+    scope: z.string().min(1),
+    // (Track 162) The exact question text a saved AI consent answered, logged on the timeline.
+    statement: z.string().min(1).max(BROWSER_FIELD_FULL_LABEL_MAX).optional()
+  }),
   z.object({ kind: z.literal("package-answer"), prompt: z.string().min(1) }),
   z.object({ kind: z.literal("profile"), field: z.string().min(1) }),
   z.object({ kind: z.literal("resume_entry"), entryId: z.string().uuid() }),

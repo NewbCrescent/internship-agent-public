@@ -192,7 +192,7 @@ const BEYOND_RELOCATION = /\b(?:own|expenses?|costs?|assist\w*|support\w*|reimbu
  * relocating and says nothing more ("Yes: I am willing to relocate" beside "Yes: I live nearby or the role is
  * remote"; Track 62); otherwise null. (Track 79) A saved age, sponsorship, previous-employment, relatives,
  * full-time-enrollment, or on-site answer picks its sentence option by sentenceYesNoOption, and (Track 87) so does a
- * saved outstanding-offers answer. Other keys return null.
+ * saved outstanding-offers answer, and (Track 162) a saved referral answer. Other keys return null.
  */
 export function savedYesNoOption(key: string, value: boolean | string, options: readonly string[]): string | null {
   if (typeof value !== "boolean") return null;
@@ -223,7 +223,9 @@ const SENTENCE_VETOES: Record<string, RegExp | null> = {
   enrolled_full_time: /\b(?:part[- ]?time|graduate|master'?s?|ph\.?\s?d)\b/,
   work_arrangement: /\b(?:relocat\w*|live|living|located|reside|commut\w*|remote|require\w*|need\w*)\b/,
   // (Track 87) "No, I do not have any outstanding offers."
-  has_outstanding_offers: null
+  has_outstanding_offers: null,
+  // (Track 162) "No, I was not referred."
+  referred_to_job: null
 };
 const NEGATION = /\b(?:not|never|no)\b/;
 const VISA_CLASS = /\b(?:opt|cpt|h-?1b|h1b|tn|j-?1|f-?1|e-?3|l-?1|o-?1)\b/;

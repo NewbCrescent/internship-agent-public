@@ -363,7 +363,18 @@ export async function answerCandidateQuestion(
       reason: "This answer was not saved."
     };
   }
-  if ((mapping.key === "previously_worked_here" || mapping.key === "relatives_at_company") &&
+  // (Track 162) A referral answer to a narrower wording (referred by an employee, an agency) is used once: a No to one source
+  // is not a No to every referral.
+  if (mapping.key === "referred_to_job" && mapping.narrower) {
+    return {
+      status: "ANSWERED_ONCE",
+      question: parsed.question,
+      mapping,
+      displayAnswer: formatFactValue(value),
+      reason: "A referral answer about one kind of referral is used once; it never becomes your saved referral answer."
+    };
+  }
+  if ((mapping.key === "previously_worked_here" || mapping.key === "relatives_at_company" || mapping.key === "referred_to_job") &&
     value === true && mapping.scope.kind !== "company") {
     return {
       status: "ANSWERED_ONCE",
