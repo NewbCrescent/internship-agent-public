@@ -19,11 +19,12 @@ Decisions that name no page field (Handshake's attached resume, a challenge, a c
 The Track 132 guard uses the same helper.
 Regressions: "a continue whose reopened page shows none of the run's fields (Track 168, fictional answers)" in `testing-harness/agent/continued-auto-submit.integration.test.ts` (`pnpm test:agent:continued`): the closed-page continue and pass for a settled self-identification stop, the same continue for a still-open question, and the settled military service question chosen on the open form.
 
-Not verified live: the two runs are not continued again by this run; the manager's live steps close them.
-
 fixture: modelled (closed-page text from the 2026-12-05 run traces; the board's controls, ids, and options fictional; fictional saved answer)
+The live run below confirmed this modelled fix.
 
-Resolved once a live continue or pass closes a closed posting's run this way.
+Confirmed live 2026-12-05: the pipeline pass after the Track 168 and Track 170 merges continued EQT run <run id> at 15:49:23Z and ParetoHealth run <run id> at 15:49:26Z.
+Both runs are now `cancelled` and their jobs READY_FOR_REVIEW, with the timeline line "Automatic browser run found the posting closed: The posting page at job-boards.greenhouse.io says …" (the closed-posting notice).
+Neither run re-paused on the settled self-identification question.
 
 ## Refuted causes
 - Continue refused the self-identification basis (sensitiveStopSettlement rejecting the military service key, or the planner's sensitive rule running before answered pauses were applied). Evidence: no decision saved by the 05:59 continues of <run id> and <run id> carries a field identity, which withFieldIdentities adds to every decision whose field is on the reopened form, so the field was never on the page and the settlement was never evaluated; the Track 168 open-form test and the Track 91 test in testing-harness/agent/continued-auto-submit.integration.test.ts choose the saved option on continue.

@@ -15,10 +15,14 @@ Not this bug: runs <run id> and <run id> (2026-11-30) failed on an hCaptcha afte
 Regressions: the Lever lines in "names a posting page that says the job is closed" in testing-harness/browser-worker/ats-classification.test.ts (`pnpm test:browser-worker:fast`).
 Regressions: "a continue that finds Lever's 404 page throws PostingClosed …" and "the pass closes the answered run whose continue finds Lever's 404 page as Posting closed …" in testing-harness/agent/continued-auto-submit.integration.test.ts (`pnpm test:agent:continued`).
 Regressions: "closes the run from its capture saved since its last change when its failed continue came later than the window (Track 172)" and the refusal "the only capture predates the run's last change and the window (Track 172)" in testing-harness/agent/stale-stop-settlement.integration.test.ts (`pnpm test:agent:settle`).
-Not verified live: the two runs are closed by the manager's `pnpm pipeline:settle --from-capture`, not by this run.
-Resolved once the manager's settle closes both runs and the board no longer lists be8b8d7cc50.
 
 fixture: captured 2026-12-05 (Lever's 404 page text from the two stop captures; board, ids, and the rest of each fixture fictional)
+The live run below confirmed this fix.
+
+Confirmed live 2026-12-05: the pass after the Track 172 merge continued Halcyon Orbital run <run id> at 15:49:43Z and run <run id> at 15:50:00Z.
+Both runs are now `cancelled` with their jobs READY_FOR_REVIEW and the timeline line "Automatic browser run found the posting closed: The posting page at jobs.lever.co says "The job posting you're looking for might have closed, or it has been removed"".
+The manager's later `pnpm pipeline:settle --profile real --job <run id>|<run id> --from-capture --dry-run` refused both with "it is already skipped as "Posting closed"", so the continue path closed them before the settle was needed.
+The settle's widened capture window (Cause 2) is covered by tests only; no live settle has exercised it.
 
 ## Refuted causes
 
