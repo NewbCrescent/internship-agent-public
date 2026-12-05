@@ -674,6 +674,30 @@ export const suiteManifest = [
     description: "Explicit operational command, never selected by a gate: stores or lists the candidate's uploaded resumes (default and 2029) in the chosen workspace under the pipeline lock. Agents never run it against the real workspace."
   },
   {
+    id: "resume-rebind",
+    features: ["browser", "profile"],
+    tier: "local",
+    script: "test:agent:rebind-resume",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Track 170, disposable workspace and in-memory pages: a held one-page run whose uploaded resume was replaced on the same channel continues with the channel's current upload (checksum-verified copy, decision and base_resume_id rebound, answers given once kept, one timeline event with labels and short hashes and no file names); a candidate-approved run has its approval withdrawn by the swap and submits the newer upload only after a new approval; the auto-submit policy swaps the file, re-checks autoSubmitBlockers, and logs its own approval after the swap event, while a kept attachment still holds; the stop stays for a current upload changed on disk, INTERNSHIP_AGENT_RESUME_SOURCE=generated, the other channel's profile, and a submitted run; pnpm pipeline:rebind-resume's dry run writes nothing, --apply swaps under the pipeline lock and moves the run past an earlier failed continue, a held lock refuses it, and bad arguments print the usage. Supersedes the browser-run-lifecycle description's 'a replaced upload stops the run'."
+  },
+  {
+    id: "pipeline-rebind-resume-cli",
+    features: ["profile"],
+    tier: "benchmark",
+    script: "pipeline:rebind-resume",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-profile-database",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Explicit operational command, never selected by a gate (Track 170): lists held runs (paused or awaiting approval) whose uploaded resume was replaced on the same channel, with ids, labels, short hashes, and counts only; the default dry run opens the database read-only and writes nothing; --apply swaps in each channel's current upload under the pipeline lock, withdrawing any submit approval of the old file. Agents never run it against the real workspace."
+  },
+  {
     id: "github-incremental-sync",
     features: ["github", "evidence", "database"],
     tier: "local",

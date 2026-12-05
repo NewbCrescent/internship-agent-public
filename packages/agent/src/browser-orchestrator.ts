@@ -182,8 +182,11 @@ import { renderResumeDocumentHtml, renderResumeHtml } from "@internship-agent/re
 
 import {
   currentCandidateDocument,
+  rebindSupersededBaseResume,
+  resumeReplacedApprovalMessage,
   stageBaseResumeForUpload,
   uploadedResumeFor,
+  uploadedResumeReason,
   verifiedCandidateDocumentPath
 } from "./base-resume-service";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
@@ -418,10 +421,6 @@ function questionContextFor(channel: ApplicationChannel | null): QuestionContext
 
 function usesTranscript(decisions: FillDecision[]): boolean {
   return decisions.some((decision) => decision.basis?.kind === "candidate_document");
-}
-
-function uploadedResumeReason(resume: BaseResume, profile: ApplicationProfile): string {
-  return `Uploads your uploaded ${profile === "transcript" ? "2029 " : ""}resume "${resume.label}" byte for byte (PDF, checksum-verified).`;
 }
 
 /** Every resume upload sends the candidate's uploaded resume for the profile, when there is one; nothing is printed. */
@@ -2056,13 +2055,15 @@ export async function continueBrowserRun(
   } = {}
 ): Promise<RunReport> {
   const database = options.database ?? getDatabase();
-  const loaded = getBrowserRun(database, runId);
-  if (!loaded) throw new Error("The browser run is unknown.");
-  if (loaded.status !== "paused-needs-input") throw new Error("Only paused runs continue.");
+  const found = getBrowserRun(database, runId);
+  if (!found) throw new Error("The browser run is unknown.");
+  if (found.status !== "paused-needs-input") throw new Error("Only paused runs continue.");
+  const dataDir = resolveDataDir(options.dataDir);
+  // (Track 170) An upload replaced on the same channel since the run was planned is swapped for the current one; answers are kept.
+  const loaded = rebindSupersededBaseResume(database, found, { dataDir }).run;
   // (Track 160) A derived answer whose cited saved information changed or vanished waits for the candidate again.
   const stale = reopenStaleDerivations(database, LOCAL_CANDIDATE_ID, loaded, runQuestionContext(database, loaded));
   const run = stale.reopened.length > 0 ? updateBrowserRun(database, runId, { decisions: stale.decisions, pauses: stale.pauses }) : loaded;
-  const dataDir = resolveDataDir(options.dataDir);
   const standing = options.standingConsent ?? standingConsentSettings(process.env);
   if (parseWorkdayUrl(run.applicationUrl)) {
     const { walk, url, title } = await continueWorkdayRun(database, run, {
@@ -2340,12 +2341,15 @@ export function approveRunSubmission(
 export function approveRunSubmissionAutomatically(
   runId: string,
   basis: string[],
-  options: { database?: DatabaseSync } = {}
+  options: { database?: DatabaseSync; dataDir?: string } = {}
 ): BrowserRun {
   const database = options.database ?? getDatabase();
-  const run = getBrowserRun(database, runId);
-  if (!run) throw new Error("The browser run is unknown.");
+  const found = getBrowserRun(database, runId);
+  if (!found) throw new Error("The browser run is unknown.");
   if (manualOnly()) throw new Error("Manual checklist mode is on; nothing is submitted automatically.");
+  // (Track 170) The policy approves the file it will send: a replaced upload on the same channel is swapped in first
+  // (any standing approval of the old file is withdrawn), then autoSubmitBlockers is checked again on the swapped run.
+  const run = rebindSupersededBaseResume(database, found, { dataDir: options.dataDir }).run;
   const blockers = autoSubmitBlockers(run);
   if (blockers.length > 0) throw new Error("Not submitted automatically: " + blockers.join(" "));
   // Track 80: the policy, never the candidate, takes the site type of an unconfirmed run: the suggested kind on its own site, else unknown (the generic filler's gates).
@@ -2439,8 +2443,14 @@ export async function submitBrowserRun(
 ): Promise<BrowserRun> {
   const database = options.database ?? getDatabase();
   const standing = options.standingConsent ?? standingConsentSettings(process.env);
-  const run = getBrowserRun(database, runId);
-  if (!run) throw new Error("The browser run is unknown.");
+  const found = getBrowserRun(database, runId);
+  if (!found) throw new Error("The browser run is unknown.");
+  // (Track 170) A replaced upload on the same channel is swapped in before anything opens; an approval of the old file is withdrawn and asked for again.
+  const rebound = found.status === "awaiting-approval"
+    ? rebindSupersededBaseResume(database, found, { dataDir: options.dataDir })
+    : { run: found, swaps: [], withdrewApproval: false };
+  const run = rebound.run;
+  if (rebound.withdrewApproval) throw new Error(resumeReplacedApprovalMessage(rebound.swaps));
   if (!run.submissionApprovedAt) {
     throw new Error("Submission needs an explicit human approval first.");
   }

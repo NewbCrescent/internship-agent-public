@@ -840,7 +840,7 @@ export async function advancePipeline(options: {
       ...standingClause,
       ...(unverified.length ? [`pursued on the AI fit with requirements your evidence and resume do not verify (your approval of 2026-11-24): ${unverified.join("; ").slice(0, 300)};`] : []),
       answerSourceSentence(run)
-    ], { database });
+    ], { database, dataDir: options.dataDir });
     try {
       const submitted = await submitBrowserRun(run.id, {
         database, dataDir: options.dataDir, openPage: options.openPage, renderPdf: options.renderPdf, workdayAccounts: runtime,

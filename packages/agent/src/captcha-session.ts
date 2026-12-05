@@ -442,7 +442,7 @@ async function runSession(
 
   const reasons = policyHoldReasons(database, run, { settings, candidateId });
   if (reasons.length > 0) return { result: "held", text: "The run is filled and waits at the submit step: " + reasons.join(" ") };
-  approveRunSubmissionAutomatically(run.id, approvalBasis(database, run, settings), { database });
+  approveRunSubmissionAutomatically(run.id, approvalBasis(database, run, settings), { database, dataDir });
   try {
     await submitBrowserRun(run.id, {
       database, dataDir, openPage: options.openPage, renderPdf: options.renderPdf, workdayAccounts: runtime,

@@ -1293,7 +1293,7 @@ describe("resume uploads and Handshake sessions", () => {
     second.close();
   });
 
-  it("refuses to send an uploaded resume replaced after the run started", async () => {
+  it("withdraws the approval when the uploaded resume is replaced after the run started, and never clicks (Track 170)", async () => {
     const database = disposableDatabase();
     const dataDir = disposableDataDir();
     const jobId = approvedJobId(database);
@@ -1304,15 +1304,16 @@ describe("resume uploads and Handshake sessions", () => {
       database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => fakePage({ controls: FILE_CONTROLS, url, title: "Example" })
     });
     expect(started.run.baseResumeId).toBe(first.id);
-    storeBaseResume({ channel: "default", label: "Resume B", originalName: "b.pdf", bytes: new TextEncoder().encode("%PDF-1.7\n% newer\n%%EOF\n") }, { database, dataDir });
+    const second = storeBaseResume({ channel: "default", label: "Resume B", originalName: "b.pdf", bytes: new TextEncoder().encode("%PDF-1.7\n% newer\n%%EOF\n") }, { database, dataDir });
     confirmRunAts(started.run.id, "greenhouse", { database });
     approveRunSubmission(started.run.id, undefined, { database });
     const submittedFlag = { clicked: false };
     await expect(submitBrowserRun(started.run.id, {
       database, dataDir, renderPdf: async () => ({ pages: 1 }),
       openPage: async () => fakePage({ controls: FILE_CONTROLS, url, title: "Example", submitted: submittedFlag })
-    })).rejects.toThrow(/replaced by a newer upload/);
+    })).rejects.toThrow(/approve it again/);
     expect(submittedFlag.clicked).toBe(false);
+    expect(getBrowserRuns(jobId, database)[0]).toMatchObject({ status: "awaiting-approval", submissionApprovedAt: null, baseResumeId: second.id });
     database.close();
   });
 
