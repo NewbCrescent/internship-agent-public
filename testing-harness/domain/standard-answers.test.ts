@@ -140,10 +140,13 @@ describe("the salary rule", () => {
     expect(text(pay("MONTH", 8_000, 8_000))).toEqual({ kind: "answer", text: "$46.15/hour" });
   });
 
-  it("holds for a stipend, another currency, or no amount; never invents a number", () => {
+  it("holds for a stipend amount or another currency; a pay row with no amount is no stated pay; never invents a number", () => {
     expect(text(pay("STIPEND", 5_000, 5_000))).toMatchObject({ kind: "hold" });
     expect(text(pay("HOUR", 45, 45, "EUR"))).toMatchObject({ kind: "hold" });
-    expect(text(pay("HOUR", null, null))).toMatchObject({ kind: "hold" });
+    expect(text(pay("HOUR", null, null))).toEqual({ kind: "answer", text: "Open to discussion" });
+    expect(text(pay("STIPEND", null, null))).toEqual({ kind: "answer", text: "Open to discussion" });
+    expect(postingPayAnswer(pay("STIPEND", null, null), { fieldKind: "number", question: "Desired hourly rate" })).toMatchObject({ kind: "hold" });
+    expect(postingPayAnswer(pay("STIPEND", null, null), { fieldKind: "select", question: "Desired hourly rate" })).toMatchObject({ kind: "hold" });
     expect(text(null)).toEqual({ kind: "answer", text: "Open to discussion" });
     expect(postingPayAnswer(undefined, { question: "Desired salary" })).toEqual({ kind: "answer", text: "Open to discussion" });
     expect(postingPayAnswer(null, { fieldKind: "number", question: "Desired hourly rate" })).toMatchObject({ kind: "hold" });

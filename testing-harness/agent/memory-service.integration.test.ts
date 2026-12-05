@@ -405,6 +405,21 @@ describe("company-, country-, and protected-scoped answers", () => {
     database.close();
   });
 
+  it("answers the salary questions the salary rule covers (Track 159)", async () => {
+    const database = workspace();
+    save(database, "salary_expectation_rule", { kind: "global" }, "posting_pay_hourly");
+    expect(await resolveCandidateQuestion("What hourly wage are you seeking for an internship?", {
+      fieldKind: "text", postingPay: { minimum: null, maximum: null, currency: "USD", period: "STIPEND" }
+    }, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "Open to discussion" });
+    expect(await resolveCandidateQuestion(
+      "The hourly rate for our 2027 internship program is $30.00. If selected, will you accept this rate?", { fieldKind: "radio" }, { database }
+    )).toMatchObject({ status: "RESOLVED", fact: { key: "salary_expectation_rule" } });
+    expect(await resolveCandidateQuestion("If you have specific salary expectations, please list below. If not, enter \"none\".", {
+      fieldKind: "textarea", postingPay: { minimum: 22.26, maximum: 29.9, currency: "USD", period: "HOUR" }
+    }, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "$22.26–$29.90/hour" });
+    database.close();
+  });
+
   it("never resolves or stores a saved sexual orientation or transgender answer from a question (2026-11-24)", async () => {
     const database = workspace();
     save(database, "eeo_sexual_orientation", { kind: "global" }, "queer");

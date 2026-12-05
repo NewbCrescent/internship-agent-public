@@ -586,6 +586,26 @@ describe("new candidate facts and option questions (2026-11-24)", () => {
     expect(await mapper.map("What are your salary expectations?", { fieldKind: "text" })).toMatchObject({ status: "MAPPED", key: "salary_expectation" });
   });
 
+  it("maps an employer-stated rate asked as accept Yes/No on a list to the salary rule (Track 159)", async () => {
+    const question = "The hourly rate for our 2027 internship program is $30.00. If selected, will you accept this rate?";
+    expect(await mapper.map(question, { fieldKind: "radio" })).toMatchObject({ status: "MAPPED", key: "salary_expectation_rule" });
+    expect(await mapper.map(question, { fieldKind: "select" })).toMatchObject({ status: "MAPPED", key: "salary_expectation_rule" });
+    expect(await mapper.map("Our internship pay rate is $25/hour. Are you comfortable with this rate?", { fieldKind: "radio" })).toMatchObject({
+      status: "MAPPED", key: "salary_expectation_rule"
+    });
+    const text = await mapper.map(question, { fieldKind: "text" });
+    expect(text.status === "MAPPED" ? text.key : text.status).not.toBe("salary_expectation_rule");
+    const below = await mapper.map("Will you accept a rate below $30.00?", { fieldKind: "radio" });
+    expect(below.status === "MAPPED" ? below.key : below.status).not.toBe("salary_expectation_rule");
+  });
+
+  it("reads an \"If not, enter none\" instruction in a salary text box as an instruction, not a negation (Track 159)", async () => {
+    expect(await mapper.map("If you have specific salary expectations, please list below. If not, enter \"none\".", { fieldKind: "textarea" })).toMatchObject({
+      status: "MAPPED", key: "salary_expectation"
+    });
+    expect(await mapper.map("Salary is not negotiable.", { fieldKind: "textarea" })).toMatchObject({ status: "AMBIGUOUS" });
+  });
+
   it("keeps own-expense relocation apart from plain relocation", async () => {
     expect(await mapper.map(
       "Are you located in or near to the city of the advertised role? If not, are you willing to relocate at your own expense?",

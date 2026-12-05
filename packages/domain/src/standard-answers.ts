@@ -274,7 +274,8 @@ const NOT_HOURLY = /\bannual\w*|\byearly\b|\bper year\b|\bmonthly\b|\bper month\
 
 /**
  * The salary rule: the posting's stated pay as an hourly figure or range;
- * "Open to discussion" in a text box when the posting states none; a hold
+ * "Open to discussion" in a text box when the posting states no pay figure
+ * (no pay row, or one with no amount, such as a bare "stipend"); a hold
  * when a number is needed and none can be given exactly. Never invents a
  * number. Hold reasons never contain the candidate's values.
  */
@@ -286,7 +287,7 @@ export function postingPayAnswer(
   if (kind !== undefined && kind !== "text" && kind !== "textarea" && kind !== "number") {
     return { kind: "hold", reason: "The salary rule answers only text and number fields." };
   }
-  if (!pay) {
+  if (!pay || (pay.minimum === null && pay.maximum === null)) {
     if (kind === "number") return { kind: "hold", reason: "The posting states no pay, and this field needs a number." };
     return { kind: "answer", text: "Open to discussion" };
   }

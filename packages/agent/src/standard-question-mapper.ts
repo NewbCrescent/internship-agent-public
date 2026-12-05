@@ -18,6 +18,8 @@ const HEADING = /^[A-Z][A-Z0-9 &/,'’()-]{2,80}(?::|\s[-–—])\s+/;
 const YES_NO_LEAD = /^(?:are|is|do|does|did|have|has|had|will|would|can|could|were|was|should)\b/;
 const WH_LEAD = /^(?:what|which|when|how|where|who|list|describe|explain|please (?:describe|explain|list|provide))\b/;
 const NEGATION = /\bnever\b|\bnot\b|n't\b|\bno longer\b/;
+// (Track 159) "If not, enter "none"." is an instruction for a salary text box, not a negation of the question.
+const NONE_INSTRUCTION = /\bif (?:not|none|no)\b,?\s*(?:please\s+)?(?:enter|type|write|put|answer|respond with|say)\s+["“']?(?:none|n\/a|na|no|not applicable)["”']?\.?/g;
 const EXPLAIN = /\bexplain\b|\bdescribe\b|\bdetails?\b|\belaborate\b|\bprovide (?:more )?information\b|\bif (?:yes|so)\b/;
 
 const SALARY = /\bsalary\b|\bcompensation\b|\bpay\s+(?:expectations?|requirements?|range|rate)\b|\b(?:desired|expected|target|requested)\s+(?:pay|rate|wage|hourly rate|compensation|salary)\b|\bhourly\s+(?:rate|wage|pay)\b|\brate of pay\b|\bwage expectations?\b/;
@@ -126,7 +128,8 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
   const matched = (Object.keys(groups) as Array<keyof typeof groups>).filter((group) => groups[group]);
   if (matched.length === 0) return null;
   if (matched.length > 1) return ambiguous("The question combines several saved legal or background answers; answer it directly.");
-  if (prepared.statement && NEGATION.test(n)) return ambiguous("A negated statement is answered directly.");
+  const negationText = matched[0] === "salary" ? n.replace(NONE_INSTRUCTION, " ") : n;
+  if (prepared.statement && NEGATION.test(negationText)) return ambiguous("A negated statement is answered directly.");
 
   switch (matched[0]!) {
     case "salary": return salary(prepared);
@@ -150,9 +153,13 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
 // "Are you comfortable with the advertised salary range?" asked as a list: the salary rule (the posting's stated pay) agrees.
 const RANGE_COMFORT = /\b(?:comfortable|okay|ok|fine|agree|accept(?:able)?|align\w*|happy)\b[^?]{0,60}\b(?:advertised|posted|listed|stated|published|displayed)\b[^?]{0,20}\b(?:range|rate|salary|pay|compensation|wage)\b|\b(?:advertised|posted|listed|stated|published)\s+(?:salary |pay |compensation |hourly )?(?:range|rate)\b[^?]{0,40}\b(?:comfortable|okay|acceptable|agree|align\w*)\b/;
 
+// (Track 159) "The hourly rate for our 2027 internship program is $30.00. If selected, will you accept this rate?" asked as a list:
+// the employer states the pay and asks whether you accept it, which the salary rule (the posting's stated pay) agrees with.
+const STATED_RATE_ACCEPT = /\b(?:rate|pay|salary|compensation|wage|stipend)\b[^?]{0,100}\$\s?\d[\d,]*(?:\.\d{1,2})?[^?]{0,120}\b(?:will|would|do|can|are)\s+you\s+(?:be\s+)?(?:willing\s+to\s+)?(?:accept|agree\s+(?:to|with)|comfortable\s+with|(?:okay|ok|fine)\s+with)\s+(?:this|that|the|these|our)\s+(?:hourly\s+|pay\s+)?(?:rate|pay|salary|compensation|wage|range|amount|stipend)\b/;
+
 function salary(question: Prepared): QuestionMapping {
   const { n } = question;
-  if (question.choiceField && RANGE_COMFORT.test(n)) {
+  if (question.choiceField && (RANGE_COMFORT.test(n) || STATED_RATE_ACCEPT.test(n))) {
     return mapped("salary_expectation_rule", "Comfortable with the posting's advertised pay range; your salary rule is the posting's stated pay.");
   }
   if (/\b(?:current|previous|prior|last|past|most recent|present)\s+(?:base\s+)?(?:salary|pay|compensation|wage|hourly rate|rate)\b|\bsalary history\b|\bcompensation history\b/.test(n) ||
