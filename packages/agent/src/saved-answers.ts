@@ -114,6 +114,18 @@ export function usCitizenSettles(database: DatabaseSync, candidateId: string, fa
 }
 
 /**
+ * (Track 177) Whether the candidate's saved No to ever holding a security clearance settles which No option a saved No to holding
+ * one picks ("No, Never have held a Security Clearance" beside "No, Currently Inactive …"): the fact is a No to holding a
+ * clearance, and the current global `security_clearance_ever_held` fact is a No the candidate saved for automatic reuse.
+ * A narrow mirror of `usCitizenSettles`.
+ */
+export function clearanceNeverHeldSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact): boolean {
+  if (fact.key !== "holds_security_clearance" || fact.value !== false) return false;
+  const ever = getCurrentFact(database, candidateId, "security_clearance_ever_held", { kind: "global" });
+  return ever !== null && ever.value === false && ever.source === "user" && ever.reusePolicy === "auto";
+}
+
+/**
  * (Track 140) Whether the candidate's saved U.S. citizenship settles a combined sponsorship denial (Podium, Aquatic):
  * the fact is a No to employment sponsorship, and the current global `us_citizen` fact is a Yes the candidate saved
  * for automatic reuse. Only then may the planner pick the one option that affirms citizenship while denying

@@ -201,8 +201,10 @@ function clearanceNoneOption(options: readonly string[]): string | null {
   return hits.length === 1 ? hits[0]! : null;
 }
 
-const CLEARANCE_HISTORY_OPTION = /\b(?:previously held|expired)\b/i;
-const CLEARANCE_NEVER_HELD = /\bnever (?:held|had|been granted|obtained)\b/i;
+// (Track 177) "inactive" ("No, Currently Inactive (less than 24 months)") is a clearance-history option too.
+const CLEARANCE_HISTORY_OPTION = /\b(?:previously held|expired|inactive)\b/i;
+// (Track 177) "Never have held a Security Clearance" reads as never held.
+const CLEARANCE_NEVER_HELD = /\bnever (?:have |has )?(?:held|had|been granted|obtained)\b/i;
 const CLEARANCE_NEVER_HELD_QUALIFIED = /\b(?:disclose|prefer|but|except|however)\b/i;
 
 /**
@@ -218,6 +220,17 @@ function clearanceNeverHeldOption(options: readonly string[]): string | null {
   return hits.length === 0 ? clearanceNoneOption(options) : null;
 }
 
+/** (Track 177) For a saved No to holding a clearance together with a saved No to ever holding one: the one never-held option (clearanceNeverHeldOption). */
+export function neverHeldClearanceOption(options: readonly string[]): string | null {
+  return clearanceNeverHeldOption(options);
+}
+
+/** (Track 177) Several No options that differ on clearance history ("No, Currently Inactive …", "No, Never have held …"): a saved No to holding a clearance alone does not settle them. */
+export function clearanceNoOptionsDifferOnHistory(options: readonly string[]): boolean {
+  const no = options.filter((option) => /^no\b/.test(optionKey(option)));
+  return no.length >= 2 && no.some((option) => CLEARANCE_HISTORY_OPTION.test(optionKey(option)) || CLEARANCE_NEVER_HELD.test(optionKey(option)));
+}
+
 /** (Track 149) A clearance-level list a saved No to holding a clearance picks nothing from: it names a level and has no single plain none option. */
 export function clearanceListWithoutPlainNone(options: readonly string[]): boolean {
   return options.some((option) => CLEARANCE_LEVEL.test(optionKey(option))) && clearanceNoneOption(options) === null;
@@ -226,6 +239,14 @@ export function clearanceListWithoutPlainNone(options: readonly string[]): boole
 // (Track 89) "Are you one of the following: a U.S. citizen, a U.S. national, …?"
 // (Track 79) A question that requires or asks U.S.-person status ("applicant must be a U.S. citizen, lawful permanent resident …", "are you a U.S. person?", "comply with ITAR"; Track 83: "U.S. person status (including …").
 const US_PERSON_ASKED = /\bmust (?:either )?be (?:a )?["“]?u\.?s\.? (?:person|citizen)|\bare you a ["“]?u\.?s\.? person\b|\b(?:applicant|candidate|you) must be a u\.?s\.? citizen\b|\bu\.?s\.? person\b.{0,80}\b(?:includ\w*|defined)\b|\bcomply with itar\b|\bare you (?:one|any) of the following\s*:?\s*(?:an? )?u\.?s\.? citizen\b/;
+// (Track 177) "Are you a U.S. citizen, lawful permanent resident of the U.S., protected individual …, or eligible to obtain …?": a question listing the U.S.-person categories it accepts.
+const US_PERSON_LISTED = /\bare you (?:a |an )?["“]?u\.?s\.? citizen\b,?\s+(?:or\s+)?(?:an?\s+)?(?:lawful(?:ly admitted)?\s+)?(?:u\.?s\.?\s+)?permanent resident\b/;
+// (Track 177) A question that ends asking whether the candidate will need an export license ("… Will you need an export license to access …?").
+const LICENSE_ASKED = /\b(?:will|would|do|does)\s+you\s+(?:need|require)\s+(?:an?\s+)?(?:u\.?s\.?\s+)?(?:government\s+)?(?:export\s+)?licen[cs]e\b[^?]*\?\s*$/;
+// (Track 177) The question says the categories it lists may access the controlled data without a license.
+const LICENSE_EXEMPT = /\bif you (?:fall (?:into|under|within)|belong to|are in|meet) (?:one|any) of\b[^.?]{0,160}\bwithout (?:an? )?(?:u\.?s\.? )?(?:export )?licen[cs]e\b/;
+// (Track 177) Words a license question may add that a saved status never settles.
+const LICENSE_UNSETTLED = /\b(?:non-?u\.?s\b|foreign (?:person|national)s?\b|cuba\b|iran\b|north korea\b|syria\b|sudan\b|crimea\b|sanction\w*|dual citizen\w*)/;
 // Words that ask something the saved status does not settle: a non-U.S. person, sanctioned countries, a needed license, dual citizenship.
 const US_PERSON_NOT_SETTLED = /\b(?:not a|non-?u\.?s\.?|foreign (?:person|national)|cuba|iran|north korea|syria|sudan|crimea|sanction\w*|license (?:is )?required|require (?:an )?(?:export )?license|dual citizen\w*)\b/;
 // (Track 152) A question asking whether the candidate is willing to provide information for, or take part in, export-control screening: never answered from the saved status.
@@ -252,21 +273,69 @@ const US_PERSON_CATEGORIES: ReadonlySet<ExportControlCategory> = new Set<ExportC
  * (round 2). Null for any other key, a saved "none" status, a saved category the question does not accept, a
  * question naming what the status does not settle (a non-U.S. person, sanctioned countries, a needed license, dual
  * citizenship), a question asking whether the candidate is willing to provide export-control screening information
- * (Track 152), or any other option. Placeholders ("Select One") never count.
+ * (Track 152), or any other option. Placeholders ("Select One") never count. (Track 177) A question listing the
+ * categories it accepts ("Are you a U.S. citizen, lawful permanent resident of the U.S., protected individual …?") takes
+ * Yes for a saved category it names (savedCategoryNamed), and a question ending in "Will you need an export license …?"
+ * is never answered here (exportLicenseOption answers it).
  */
 export function usPersonYesNoOption(question: string, key: string, value: boolean | string, options: readonly string[]): string | null {
   if (key !== "us_person_export_controls" || typeof value !== "string") return null;
   const category = exportControlCategory(value);
   if (!category || category === "none") return null;
   const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
-  if (!US_PERSON_ASKED.test(asked) || US_PERSON_NOT_SETTLED.test(asked) || SCREENING_WILLINGNESS.test(asked)) return null;
-  const accepted = acceptedUsPersonCategories(question, asked);
-  if (!accepted.has(category)) return null;
+  // (Track 177) A question asking whether a license is needed is answered only by exportLicenseOption.
+  if (LICENSE_ASKED.test(separatedQuestion(question))) return null;
+  const listed = !US_PERSON_ASKED.test(asked) && US_PERSON_LISTED.test(asked);
+  if ((!US_PERSON_ASKED.test(asked) && !listed) || US_PERSON_NOT_SETTLED.test(asked) || SCREENING_WILLINGNESS.test(asked)) return null;
+  if (listed) {
+    // (Track 177) A listed-categories question accepts U.S. citizens plus each category it names.
+    const named = new Set<ExportControlCategory>([...exportControlCategoriesOf(question)].filter((entry) => entry !== "none"));
+    named.add("citizen_or_national");
+    if (!savedCategoryNamed(value, category, named, question)) return null;
+  } else if (!acceptedUsPersonCategories(question, asked).has(category)) return null;
   const yes = booleanOption(true, options);
   if (!yes) return null;
   const text = optionKey(yes);
   if (/^yes[.!]?$/.test(text)) return yes;
   return /^yes,/.test(text) && /\bcomply\b/.test(text) && !QUALIFIED.test(text) ? yes : null;
+}
+
+/**
+ * (Track 177) The No option of a Yes/No question that ends asking whether the candidate will need an export license, when the
+ * question itself says the categories it lists may access the controlled data without one (Crane-shaped) and the saved
+ * export-control status names one of those categories (savedCategoryNamed). Null for any other key, a saved "none" or
+ * unreadable status, a category the question does not list, a question naming what the status does not settle (a non-U.S. or
+ * foreign person, sanctioned countries, dual citizenship) or asking about screening willingness, or when no option is exactly "No".
+ */
+export function exportLicenseOption(question: string, key: string, value: boolean | string, options: readonly string[]): string | null {
+  if (key !== "us_person_export_controls" || typeof value !== "string") return null;
+  const category = exportControlCategory(value);
+  if (!category || category === "none") return null;
+  const asked = separatedQuestion(question);
+  if (!LICENSE_ASKED.test(asked) || !LICENSE_EXEMPT.test(asked)) return null;
+  if (LICENSE_UNSETTLED.test(asked) || SCREENING_WILLINGNESS.test(asked)) return null;
+  const named = exportControlCategoriesOf(question.replace(/([A-Za-z])(\d)/g, "$1 $2"));
+  if (!savedCategoryNamed(value, category, named, question)) return null;
+  const no = booleanOption(false, options);
+  return no && /^no[.!]?$/.test(optionKey(no)) ? no : null;
+}
+
+/** (Track 177) The question ends asking whether the candidate will need an export license. */
+export function asksExportLicenseNeed(question: string): boolean {
+  return LICENSE_ASKED.test(separatedQuestion(question));
+}
+
+/** (Track 177) The question with glued words split ("Citizen2." → "Citizen 2.", "issuanceWill" → "issuance Will"), then normalized like `asked`. */
+function separatedQuestion(question: string): string {
+  return question.normalize("NFKC").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Za-z])(\d)/g, "$1 $2")
+    .toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+}
+
+/** (Track 177) The saved category is one the question names; a saved citizen-or-national status counts for a question naming citizens only when the saved text says citizen or the question names nationals (a national who is not a citizen is not one). */
+function savedCategoryNamed(saved: string, category: ExportControlCategory, named: ReadonlySet<ExportControlCategory>, question: string): boolean {
+  if (!named.has(category)) return false;
+  if (category !== "citizen_or_national") return true;
+  return /\bcitizen\b/i.test(saved) || /\bnationals?\b/i.test(question);
 }
 
 /** (Track 124) the question names something a saved export-control status never settles (dual citizenship, sanctioned countries, a license, a non-U.S. person). */

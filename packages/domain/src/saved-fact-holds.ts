@@ -1,6 +1,12 @@
 import type { BrowserField } from "./browser";
 import { graduationOptionsMiss, isGraduationMonthQuestion } from "./fact-options";
-import { asksScreeningWillingness, clearanceListWithoutPlainNone, usPersonQuestionUnsettled } from "./standard-answers";
+import {
+  asksExportLicenseNeed,
+  asksScreeningWillingness,
+  clearanceListWithoutPlainNone,
+  clearanceNoOptionsDifferOnHistory,
+  usPersonQuestionUnsettled
+} from "./standard-answers";
 import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
 
 /**
@@ -122,7 +128,7 @@ export function savedFactOptionHold(input: {
   const { key, value, question, options, window } = input;
   const statement = statementOptionHold(input);
   if (statement) return statement;
-  if (key === "us_person_export_controls" && typeof value === "string" && usPersonQuestionUnsettled(question)) {
+  if (key === "us_person_export_controls" && typeof value === "string" && (usPersonQuestionUnsettled(question) || asksExportLicenseNeed(question))) {
     return "It asks something your saved export-control status does not settle (dual citizenship, sanctioned countries, a license, or a non-U.S. status).";
   }
   if (key === "graduation_date" && typeof value === "string" && graduationOptionsMiss(options, value)) {
@@ -144,6 +150,10 @@ export function savedFactOptionHold(input: {
   }
   if (key === "holds_security_clearance" && value === false && clearanceListWithoutPlainNone(options)) {
     return "The clearance list offers no single plain none option (only never held, expired, or not disclosed), which your saved answer does not settle.";
+  }
+  // (Track 177) "No, Currently Inactive …" beside "No, Never have held …": a saved No to holding a clearance alone does not pick one.
+  if (key === "holds_security_clearance" && value === false && clearanceNoOptionsDifferOnHistory(options)) {
+    return "The No options differ on whether and when you last held a clearance, which your saved answer to holding one does not settle.";
   }
   if (key === "work_arrangement" && value === true) {
     const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));

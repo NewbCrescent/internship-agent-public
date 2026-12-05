@@ -11,6 +11,7 @@ import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOp
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
+import { exportLicenseOption, neverHeldClearanceOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
 
@@ -32,6 +33,8 @@ export type FieldResolution =
       usCitizen?: true;
       /** (Track 89) a saved on-site Yes on a U.S. posting with a saved U.S.-wide relocation Yes; it may pick the one "Yes, I will relocate …" option. */
       usRelocation?: true;
+      /** (Track 177) the candidate saved No to holding a clearance and No to ever holding one; it may pick the one never-held option. */
+      neverHeldClearance?: true;
     }
   | { status: "NEEDS_INPUT"; key: string | null; scope: string | null }
   | {
@@ -747,6 +750,8 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       ) ?? (resolution.key === "pronouns" ? matchPronounOption(resolution.display, field.options) : undefined)
         ?? (standardAnswerOption(resolution.key, resolution.value, field.options) ?? undefined)
         ?? (usPersonYesNoOption(question, resolution.key, resolution.value, field.options) ?? undefined)
+        ?? (exportLicenseOption(question, resolution.key, resolution.value, field.options) ?? undefined)
+        ?? (resolution.neverHeldClearance && resolution.key === "holds_security_clearance" && resolution.value === false ? (neverHeldClearanceOption(field.options) ?? undefined) : undefined)
         ?? (savedYesNoOption(resolution.key, resolution.value, field.options) ?? undefined);
       if (!match) {
         const citizen = citizenOption(field, resolution);

@@ -74,12 +74,17 @@ function resolutionMapping(resolution: QuestionResolution): MappedQuestion | nul
   }
 }
 
+// (Track 177) The export-control status choice and the U.S.-person Yes/No built from it read the same saved status.
+const EXPORT_STATUS_KEYS: ReadonlySet<string> = new Set(["us_person", "us_person_export_controls"]);
+
 /**
  * (Track 152) The resolution of a question recognition clipped (its label) reconciled with its whole text: a whole text the
  * catalog blocks or that needs confirmation wins; both readings mapping the same saved fact at the same scope use the whole
  * text's resolution (its option and hold rules read the whole question); both unmapped keep the label's (question memory is
  * keyed by the label); anything else waits for the candidate as AMBIGUOUS, so a long preamble never ties a question to
- * another saved fact. Pure.
+ * another saved fact. Pure. (Track 177) The export-control status choice (`us_person_export_controls`) and the U.S.-person
+ * Yes/No built from it (`us_person`) read the same saved status, so a label and whole text that differ only between these
+ * two keys, at the same scope, use the whole text's resolution.
  */
 export function reconcileFullQuestion(label: QuestionResolution, full: QuestionResolution): QuestionResolution {
   if (full.status === "REQUIRES_CONFIRMATION") return full;
@@ -87,9 +92,9 @@ export function reconcileFullQuestion(label: QuestionResolution, full: QuestionR
   const labelMapping = resolutionMapping(label);
   const fullMapping = resolutionMapping(full);
   if (labelMapping && fullMapping) {
-    return labelMapping.key === fullMapping.key && scopeKey(labelMapping.scope) === scopeKey(fullMapping.scope)
-      ? full
-      : { status: "AMBIGUOUS", question: full.question, reason: FULL_QUESTION_DIFFERS };
+    const sameScope = scopeKey(labelMapping.scope) === scopeKey(fullMapping.scope);
+    if (sameScope && (labelMapping.key === fullMapping.key || (EXPORT_STATUS_KEYS.has(labelMapping.key) && EXPORT_STATUS_KEYS.has(fullMapping.key)))) return full;
+    return { status: "AMBIGUOUS", question: full.question, reason: FULL_QUESTION_DIFFERS };
   }
   if (label.status === "UNMAPPED" && full.status === "UNMAPPED") return label;
   if (label.status === "AMBIGUOUS" && full.status === "AMBIGUOUS") return full;

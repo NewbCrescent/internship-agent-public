@@ -237,7 +237,9 @@ const NO_VISA = new Set(["none", "none needed", "none required", "no sponsorship
  * work picks the one option that starts with that Yes or No (booleanOption) and names nothing the key's veto lists;
  * a saved No to previous employment or relatives picks the one negated statement ("I have not previously been
  * employed at …") when no other option is negated; a saved No to sponsorship picks the one "None" option of a
- * visa-class list ("OPT | H1B | TN | None | Other"). Null otherwise.
+ * visa-class list ("OPT | H1B | TN | None | Other"). (Track 177) A saved No to previous employment also picks the one
+ * "Neither"/"None of the above" option of a list whose other options name only a current or former employment relation
+ * ("Current Employee | Current Contractor | Neither"; employmentNeitherOption). Null otherwise.
  */
 function sentenceYesNoOption(key: string, value: boolean, options: readonly string[]): string | null {
   const veto = SENTENCE_VETOES[key] ?? null;
@@ -248,6 +250,7 @@ function sentenceYesNoOption(key: string, value: boolean, options: readonly stri
   const keys = options.map(optionKey);
   if (key === "previously_worked_here" || key === "relatives_at_company") {
     const negated = options.filter((_, index) => NEGATION.test(keys[index]!));
+    if (negated.length === 0 && key === "previously_worked_here") return employmentNeitherOption(options);
     if (negated.length !== 1) return null;
     const text = optionKey(negated[0]!);
     return says(text) ? null : negated[0]!;
@@ -258,6 +261,22 @@ function sentenceYesNoOption(key: string, value: boolean, options: readonly stri
     return none.length === 1 ? none[0]! : null;
   }
   return null;
+}
+
+// (Track 177) Options naming only a current or former employment relation with the company ("Current Employee", "Current Contractor", "Former Intern").
+const EMPLOYMENT_RELATION_OPTION = /^(?:(?:i am|i'm) (?:a |an )?|an? )?(?:current|former|previous|past|active)\s+(?:[a-z&'-]+\s+){0,2}?(?:employee|contractor|intern|consultant|worker|associate|team member|temp|temporary worker)s?[.!]?$/;
+const NEITHER_OPTION = /^(?:neither|none|none of the above|none of these)[.!]?$/;
+const RELATION_PLACEHOLDER = /^(?:select(?: one)?|please select|choose one)\b|^-+$/;
+
+/** (Track 177) For a saved No to previous employment: the one "Neither"/"None of the above" option of a list whose every other option names only a current or former employment relation. Null otherwise. */
+function employmentNeitherOption(options: readonly string[]): string | null {
+  const offered = options.filter((option) => {
+    const text = optionKey(option);
+    return text !== "" && !RELATION_PLACEHOLDER.test(text);
+  });
+  const neither = offered.filter((option) => NEITHER_OPTION.test(optionKey(option)));
+  const relations = offered.filter((option) => EMPLOYMENT_RELATION_OPTION.test(optionKey(option)));
+  return neither.length === 1 && relations.length >= 1 && neither.length + relations.length === offered.length ? neither[0]! : null;
 }
 
 // An option that affirms work authorization: it starts with a Yes, "Authorized", "Eligible", "Unrestricted" or "U.S. citizen", or says "I am authorized / eligible / permitted / a citizen".
@@ -482,6 +501,9 @@ const MONTH_WORDS = ["january", "february", "march", "april", "may", "june", "ju
 const SEASONS: Record<string, [number, number]> = { spring: [4, 6], summer: [7, 8], fall: [9, 12], autumn: [9, 12] };
 const TERM = /^(?:(spring|summer|fall|autumn)(?:\s*[\/-]\s*(spring|summer|fall|autumn|winter))?|(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)\.?)\s+(20\d\d)(?:\s+(or later|or after|and later|and after|or earlier|or before|and earlier|and before))?$/;
 
+// (Track 177) "2028 Spring", "2028 - Fall" (Activision-shaped): a year-first season term reads as "Spring 2028".
+const YEAR_FIRST_TERM = /^(20\d\d)\s*[-,:]?\s*((?:spring|summer|fall|autumn)(?:\s*[\/-]\s*(?:spring|summer|fall|autumn|winter))?)$/;
+
 const MONTH_ALT = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec";
 const SEASON_ALT = "spring|summer|fall|autumn";
 // (Track 79) "May/June 2028", "January - June 2028", "Spring 2028 (January - May)", "Summer 2028 (June or later)", "2029 or later", "After Spring 2028", "Before 2026".
@@ -559,7 +581,7 @@ function extendedTermMonths(key: string): { from: number; to: number } | null {
  * 2027", "December 2027", "Dec 2027", "December 2028 or later", "Spring 2026 or earlier"; (Track 79) "May/June 2028",
  * "January – June 2028", "Spring 2028 (January - May)", "Summer 2028 (June or later)", "2029 or later", "After Spring
  * 2028", "Later than Summer 2028", "Before 2026", (Track 124) "05/2028"-style MM/YYYY, and any of these with another trailing parenthetical ("2026 or earlier
- * (already graduated …)"). Winter alone stays unread. Null when it names none.
+ * (already graduated …)"); (Track 177) year-first season terms ("2028 Spring"). Winter alone stays unread. Null when it names none.
  */
 export function graduationTermMonths(option: string): { from: number; to: number } | null {
   const key = optionKey(option);
@@ -570,7 +592,8 @@ export function graduationTermMonths(option: string): { from: number; to: number
 }
 
 function baseTermMonths(key: string): { from: number; to: number } | null {
-  const match = TERM.exec(key);
+  const yearFirst = YEAR_FIRST_TERM.exec(key);
+  const match = TERM.exec(yearFirst ? `${yearFirst[2]} ${yearFirst[1]}` : key);
   if (!match) return null;
   const year = Number(match[4]);
   let first: number;
