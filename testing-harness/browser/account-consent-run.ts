@@ -33,7 +33,7 @@
  * 2026-12-02 at three iCIMS career sites, names fictional): Publicis's described box beside a notice and iCIMS's data-retention
  * preference list is ticked under the data-consent setting with the list answered "this job opportunity only" (held, nothing typed
  * or chosen, without the setting), TRC's acknowledgement is read past the stray </p>'s empty paragraph, and Keysight's long
- * statement bundling a promotional-email consent holds as the candidate's choice. Jobvite's residence follows the profile country and Accept is clicked,
+ * statement bundling a promotional-email consent holds as the candidate's choice. Track 164 (wrapper structure captured 2026-12-04 at an iCIMS career site, names fictional): a login wrapper that never draws iCIMS's content frame holds with "iCIMS's sign-in form never appeared" after the content wait, nothing typed; the same wrapper drawing the frame a second late (modelled) is waited for and the account created; and a host another run held for a CAPTCHA keeps that hold unchanged, nothing typed. Jobvite's residence follows the profile country and Accept is clicked,
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
@@ -94,11 +94,12 @@ async function main(): Promise<void> {
     const file = join(temp, "config", "icims-accounts.json");
     let mail: () => Promise<MailMessage[]> = async () => [];
     const mailbox: VerificationMailboxFactory = async () => ({ messagesSince: () => mail(), close: async () => undefined });
-    const runtime: IcimsAccountRuntime = { email: EMAIL, file, mailbox, mailPollMs: 50, mailTimeoutMs: 500, accountWait: { timeoutMs: 8_000, pollMs: 100 } };
+    const runtime: IcimsAccountRuntime = { email: EMAIL, file, mailbox, mailPollMs: 50, mailTimeoutMs: 500, accountWait: { timeoutMs: 8_000, pollMs: 100 }, contentWait: { timeoutMs: 4_000, pollMs: 100 } };
 
     const fixture = (name: string) => readFileSync(join(process.cwd(), "testing-harness/browser/fixtures", name), "utf8");
     const icimsFlow = fixture("icims-account.html");
     const icimsWrapper = fixture("icims-account-frame.html");
+    const icimsBlankWrapper = fixture("icims-account-blank-wrapper.html");
     const documents: Record<string, string> = {
       "jobs.jobvite.com/fixturerobotics/job/oFixture2": fixture("jobvite-posting.html").replaceAll("oFixture1", "oFixture2"),
       "jobs.jobvite.com/fixturerobotics/job/oFixture2/apply": fixture("jobvite-consent-policy.html"),
@@ -113,7 +114,8 @@ async function main(): Promise<void> {
       if (url && request.resourceType() === "document") {
         if (/^careers-fixture\d*\.icims\.com$/.test(url.hostname)) {
           const wrapper = url.searchParams.get("in_iframe") !== "1" && /\/login\/?$/.test(url.pathname);
-          await route.fulfill({ status: 200, contentType: "text/html", body: wrapper ? icimsWrapper : icimsFlow });
+          const blank = wrapper && url.searchParams.get("wrapper") === "blank";
+          await route.fulfill({ status: 200, contentType: "text/html", body: blank ? icimsBlankWrapper : wrapper ? icimsWrapper : icimsFlow });
           return;
         }
         const body = documents[`${url.hostname}${url.pathname.replace(/\/$/, "")}`];
@@ -149,10 +151,10 @@ async function main(): Promise<void> {
       return frame.evaluate((query) => (document.querySelector(query) as HTMLInputElement | null)?.value ?? null, selector);
     };
 
-    async function icims(name: string, host: string, mode: string, acceptDataConsent = true, framed = false, signAttestations = false): Promise<{ tab: Page; result: string | null; error: Error | null }> {
+    async function icims(name: string, host: string, mode: string, acceptDataConsent = true, framed = false, signAttestations = false, extraQuery = ""): Promise<{ tab: Page; result: string | null; error: Error | null }> {
       scenarios += 1;
       const tab = await context.newPage();
-      const applicationUrl = framed ? framedLoginUrl(host, mode) : loginUrl(host, mode);
+      const applicationUrl = (framed ? framedLoginUrl(host, mode) : loginUrl(host, mode)) + extraQuery;
       await tab.goto(applicationUrl);
       const page = createApplicationPage(tab);
       try {
@@ -471,6 +473,40 @@ async function main(): Promise<void> {
     check(getIcimsAccount(file, framedCaptchaHost)?.hold?.kind === "captcha", "framed captcha: the hold is not captcha");
     check((await frameInputValue(framedCaptcha.tab, "#email")) === "", "framed captcha: the email was typed");
     await framedCaptcha.tab.close();
+
+    // Track 164 (wrapper structure and text captured 2026-12-04 from an iCIMS career site's icims-account evidence and run trace;
+    // names fictional): a login wrapper that never draws iCIMS's content frame is read again for the content wait, then holds
+    // with a reason naming the missing frame instead of an unrecognized page; nothing is typed.
+    const blankWrapperHost = "careers-fixture29.icims.com";
+    const blankWrapper = await icims("blank wrapper", blankWrapperHost, "new", true, true, false, "&wrapper=blank");
+    heldWith("blank wrapper", blankWrapper, `iCIMS ${blankWrapperHost}: the account step stopped (iCIMS's sign-in form never appeared; the page showed no iCIMS frame and no form). Finish the step at ${blankWrapperHost} yourself.`);
+    check(getIcimsAccount(file, blankWrapperHost)?.hold?.kind === "unexpected", `blank wrapper: the hold is ${getIcimsAccount(file, blankWrapperHost)?.hold?.kind}`);
+    check(contentFrame(blankWrapper.tab) === null, "blank wrapper: a content frame was drawn");
+    check(((await fixtureState(blankWrapper.tab)).emailSubmits ?? 0) === 0, "blank wrapper: the email was submitted");
+    await blankWrapper.tab.close();
+
+    // Track 164 (the one-second delay modelled): the same wrapper drawing iCIMS's content frame after it loads is waited for,
+    // and the account is created in the frame.
+    const lateFrameHost = "careers-fixture30.icims.com";
+    const lateFrame = await icims("late frame", lateFrameHost, "new", true, true, false, "&wrapper=blank&frame=late");
+    check(lateFrame.result === "created", `late frame: expected "created", got ${lateFrame.result ?? lateFrame.error?.message}`);
+    check(/\/candidate\?/.test(contentFrame(lateFrame.tab)?.url() ?? ""), `late frame: the content frame is not on the application (${contentFrame(lateFrame.tab)?.url()})`);
+    check(getIcimsAccount(file, lateFrameHost)?.account === "created", `late frame: entry is ${getIcimsAccount(file, lateFrameHost)?.account}`);
+    await lateFrame.tab.close();
+
+    // Track 164: a host another run held for a CAPTCHA after the pass checked it keeps that hold unchanged; nothing is typed.
+    const heldHost = "careers-fixture31.icims.com";
+    const heldReason = `iCIMS ${heldHost}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${heldHost} yourself.`;
+    const heldAt = new Date(Date.now() - 13_000).toISOString();
+    putIcimsAccount(file, { host: heldHost, email: EMAIL, password: null, account: null, hold: { kind: "captcha", reason: heldReason, at: heldAt, attempts: 1 }, createdAt: heldAt, updatedAt: heldAt });
+    const heldCaptcha = await icims("held for a CAPTCHA", heldHost, "new", true, true);
+    heldWith("held for a CAPTCHA", heldCaptcha, heldReason);
+    const heldEntry = getIcimsAccount(file, heldHost);
+    check(heldEntry?.hold?.kind === "captcha" && heldEntry.hold.attempts === 1 && heldEntry.hold.at === heldAt && heldEntry.password === null,
+      `held for a CAPTCHA: the entry changed (${heldEntry?.hold?.kind}, ${heldEntry?.hold?.attempts}, ${heldEntry?.hold?.at === heldAt}, password ${heldEntry?.password === null ? "none" : "saved"})`);
+    const heldState = await fixtureState(heldCaptcha.tab);
+    check((heldState.emailSubmits ?? 0) === 0 && (heldState.creates ?? 0) === 0, `held for a CAPTCHA: ${heldState.emailSubmits} email submits, ${heldState.creates} creates`);
+    await heldCaptcha.tab.close();
 
     // Jobvite: the posting's Apply, then the residence from the profile country and Accept.
     scenarios += 1;

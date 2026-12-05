@@ -111,6 +111,8 @@ Track 142 replaced its Easy Apply page with the undrawn shell captured 2026-12-0
 
 `testing-harness/browser/fixtures/cookieyes-posting.html` (Track 102, reduced from a read-only capture of 2026-11-28) is a careers page under CookieYes's opt-out banner and hidden opt-out center that embeds a Greenhouse application, driven by `site-navigation-run.ts`; CookieYes's containers are in every copy of the cookie-consent list (`packages/browser/src/cookie-consent.ts`).
 
+`testing-harness/browser/fixtures/icims-account-blank-wrapper.html` (Track 164; structure and visible text captured 2026-12-04 from an iCIMS career site's `icims-account` evidence and run trace, names fictional; its `frame=late` switch modelled) is an iCIMS career-site login wrapper that never draws iCIMS's content frame, or draws it a second after loading, driven by `testing-harness/browser/account-consent-run.ts`.
+
 `testing-harness/browser/fixtures/rippling-custom-questions.html` (Track 151, modelled on APEX Analytix run <run id>'s trace text, screenshot, and failure note; question markup captured 2026-12-04 by Track 156) is a Rippling-style form with input-less `div role="combobox"` lists, a `div role="radiogroup"` button group, a custom radio question with hidden native radios and a CSS-drawn required star, and an Apply button kept aria-disabled until the required questions are answered, driven by `unrecognized-forms-run.ts`.
 
 `packages/browser/src/submit-gate.ts` also names a submit control the site keeps disabled (Track 151: `SubmitControlDisabled`, `requiredFieldsWithoutAnswer`, `submitDisabledMessage`), checked right before the click by `submitDisabledHold` in `handshake-executor.ts`.

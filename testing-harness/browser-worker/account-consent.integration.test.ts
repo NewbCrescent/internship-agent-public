@@ -38,6 +38,7 @@ import {
   getIcimsAccount,
   IcimsAccountHeld,
   prepareApplication,
+  putIcimsAccount,
   readJobEvidence,
   startBrowserRun,
   type IcimsAccountRuntime,
@@ -830,6 +831,34 @@ describe("iCIMS's account step on an automatic run", () => {
     expect(opened).not.toHaveBeenCalled();
     expect(second.waiting).toEqual([{ jobId, siteKey: `icims:${HOST}`, reason: "icims-account", detail: held }]);
     expect(readJobEvidence(dataDir, jobId).map((entry) => entry.outcome)).toEqual(["icims-account"]);
+    database.close();
+  });
+
+  it("Track 164: keeps a CAPTCHA hold another run left on the iCIMS host after the pass checked it, typing nothing", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = approvedJobId(database, "qualified");
+    prepareApplication(jobId, { database });
+    // The posting sits on the employer's own careers site, so the pass's gate cannot know its iCIMS host; another run holds that
+    // host for a CAPTCHA while this run opens (careers-reyescocacola.icims.com, 2026-12-04: 13 s apart).
+    const CAREERS = "https://careers.fixturerobotics.example/jobs/1005?icims=1";
+    database.prepare("UPDATE jobs SET source_url = ?, external_application_url = ? WHERE id = ?").run(CAREERS, CAREERS, jobId);
+    const file = accountsFile();
+    const page = icimsPage(file, "new");
+    const held = `iCIMS ${HOST}: iCIMS shows a CAPTCHA, and the agent never solves CAPTCHAs. Finish the step at ${HOST} yourself.`;
+    const at = "2026-12-04T22:48:34.000Z";
+    const openPage = async (): Promise<BrowserPage> => {
+      putIcimsAccount(file, { host: HOST, email: EMAIL, password: null, account: null, hold: { kind: "captcha", reason: held, at, attempts: 1 }, createdAt: at, updatedAt: at });
+      return page;
+    };
+    const settings: PipelineSettings = { minFit: 0, autoApply: true, icimsAccounts: { email: EMAIL, file, mailbox: null } };
+    vi.stubEnv("INTERNSHIP_AGENT_ACCEPT_DATA_CONSENT", "1");
+    const first = await advancePipeline({ database, dataDir, settings, voiceDrafter: null, renderPdf: async () => ({ pages: 1 }), openPage });
+    expect(first.waiting).toEqual([{ jobId, siteKey: `icims:${HOST}`, reason: "icims-account", detail: held }]);
+    expect(getIcimsAccount(file, HOST)?.hold).toEqual({ kind: "captcha", reason: held, at, attempts: 1 });
+    expect(page.icimsState.typed).toEqual([]);
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId)).toContain(`Automatic browser run waiting: ${held}`);
     database.close();
   });
 });

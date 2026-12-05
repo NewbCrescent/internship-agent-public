@@ -20,11 +20,15 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * Track 117: each box carries its own label and whether its statement is its whole own block, so the agent can read a bare "I accept" as agreement to the notice in that block.
  * Track 119: at the email step a required box in iCIMS's #gdpr_container also carries its container's visible text and its accessible description (aria-describedby), so the agent can read a bare "I accept" described only by iCIMS's consent-to-processing sentence.
  * Track 133: such a box may also sit beside iCIMS's notice (#gdpr_legal_text) and its data-retention preference list (#gdpr_consent_type), which the email step answers with its one this-job-only option before submitting; a box's own block over 600 characters is carried as `longBlock` so the agent can veto it; the nearest-text fallback skips empty paragraphs (iCIMS's stray `</p>`).
+ * Track 164: a page showing no iCIMS content (no same-host content frame, no visible control in the top document) is read again for up to 15 s (`waitForIcimsContent`), since a career-site wrapper can draw iCIMS's frame late.
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
 /** How long to wait for iCIMS's answer to a submit: by default 30 s after a create, 20 s otherwise, checked every 500 ms. */
 export type IcimsWaitOptions = { timeoutMs?: number; pollMs?: number };
+
+/** Track 164: how long the account step reads a page showing no iCIMS content again before stopping (every 500 ms by default). */
+export const ICIMS_CONTENT_WAIT_MS = 15_000;
 
 /**
  * `accepted` holds the statements of the boxes the step ticked. `message` is
@@ -382,6 +386,11 @@ function screenOf(url: string, inspection: Inspection, captcha: boolean): IcimsA
  * "captcha", so a solved widget's frame Playwright still calls visible does not keep the screen there.
  */
 export async function readIcimsAccountScreen(page: Page, reads: CandidateReads = createCandidateReads()): Promise<IcimsAccountScreen> {
+  return (await readScreenAndContent(page, reads)).screen;
+}
+
+/** Track 164: the screen, and whether the page shows no iCIMS content: no same-host content frame and no visible control in the top document. */
+async function readScreenAndContent(page: Page, reads: CandidateReads): Promise<{ screen: IcimsAccountScreen; bare: boolean }> {
   const frame = await icimsAccountFrame(page);
   const seen = await readIcimsChallenge(page, frame, reads);
   const captcha = seen !== null
@@ -389,7 +398,39 @@ export async function readIcimsAccountScreen(page: Page, reads: CandidateReads =
       (await visible(page, OTHER_CAPTCHA).count().catch(() => 0)) > 0
       || (frame !== page.mainFrame() && (await visible(frame, OTHER_CAPTCHA).count().catch(() => 0)) > 0)
     ));
-  return screenOf(frame.url(), await inspect(page, frame), captcha);
+  const inspection = await inspect(page, frame);
+  const screen = screenOf(frame.url(), inspection, captcha);
+  return { screen, bare: screen === "other" && frame === page.mainFrame() && inspection.controls === 0 };
+}
+
+/**
+ * Track 164: while the page shows no iCIMS content (a career-site wrapper whose content frame is not drawn yet;
+ * careers-reyescocacola.icims.com on 2026-12-04 showed only its header and footer), reads the screen again every `pollMs`
+ * (500 ms) up to `timeoutMs` (ICIMS_CONTENT_WAIT_MS): "content" once any other screen shows, "bare" when the time runs out on
+ * a page still showing no iCIMS content, and "other" at once for an unrecognized page that has a content frame or a visible
+ * control. Reads only; never clicks or types.
+ */
+export async function waitForIcimsContent(
+  page: Page,
+  reads: CandidateReads = createCandidateReads(),
+  wait: IcimsWaitOptions = {}
+): Promise<"content" | "bare" | "other"> {
+  const timeoutMs = wait.timeoutMs ?? ICIMS_CONTENT_WAIT_MS;
+  const pollMs = wait.pollMs ?? 500;
+  const deadline = Date.now() + timeoutMs;
+  let bare = false;
+  for (;;) {
+    try {
+      const read = await readScreenAndContent(page, reads);
+      if (read.screen !== "other") return "content";
+      if (!read.bare) return "other";
+      bare = true;
+    } catch {
+      // A read during a navigation: read again.
+    }
+    if (Date.now() >= deadline) return bare ? "bare" : "other";
+    await page.waitForTimeout(pollMs);
+  }
 }
 
 function onHost(page: Page, host: string): boolean {
@@ -648,6 +689,8 @@ export type IcimsAccountSteps = {
   afterChallenge?(from: IcimsAccountScreen, after: "sign-in" | "create", wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
   /** Track 114: the text of iCIMS's content frame (collapsed, at most 20,000 characters); "" when the page has no content frame or on any error. Read only. */
   contentText?(): Promise<string>;
+  /** Track 164: reads the screen again while the page shows no iCIMS content, up to 15 s by default (`waitForIcimsContent`). Read only. */
+  waitForContent?(wait?: IcimsWaitOptions): Promise<"content" | "bare" | "other">;
 };
 
 /** iCIMS's account steps on a Playwright page; the host is read from the page when each step runs. */
@@ -672,6 +715,7 @@ export function icimsAccountSteps(page: Page, reads: CandidateReads = createCand
         return "";
       }
     },
+    waitForContent: (wait) => waitForIcimsContent(page, reads, wait),
     openInNewTab: async (url) => {
       const tab = await page.context().newPage();
       try {

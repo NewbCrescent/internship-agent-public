@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture Holdings | Our Culture</title></head>
+<body class="ourculture external">
+  <!--
+    Track 164: an iCIMS career-site login wrapper that never draws iCIMS's content frame. Its structure and visible text are
+    reduced from the icims-account evidence and run trace of 2026-12-04 at an iCIMS career site: the top document's header
+    and footer text, its title, eight inputs none of them visible, no frame, and a screenshot showing an empty strip between
+    the navigation and the footer. Every company name and host here is fictional; nothing from the candidate is included.
+    With `frame=late` its script draws iCIMS's same-host content frame (icims_content_iframe, `in_iframe=1`) one second after
+    the load event; that delay is modelled, not captured.
+  -->
+  <a href="#main">Skip to Main Content</a>
+  <header>
+    <p>CAREERS</p>
+    <nav><a href="#">Our Culture</a> <a href="#">Join Our Talent Community</a> <a href="#">Employee Login</a></nav>
+    <nav><a href="#">Fixture Holdings</a> <a href="#">Fixture Beverage Group</a> <a href="#">Fixture Logistics</a> <a href="#">Fixture Bottling</a> <a href="#">Fixture Fleet Management</a> <a href="#">All Jobs</a></nav>
+  </header>
+  <main id="main"><div id="icims_content_holder" class="iCIMS_MainWrapper"></div></main>
+  <footer>
+    <p>FIXTURE CAREERS</p>
+    <div><p>Search By Category</p><a href="#">Human Resources</a> <a href="#">Warehouse</a> <a href="#">Drivers and Transportation</a> <a href="#">Maintenance</a> <a href="#">Marketing</a> <a href="#">Internal Careers</a></div>
+    <div><p>Search By Country</p><a href="#">United States</a> <a href="#">Canada</a> <a href="#">Great Britain</a> <a href="#">Ireland</a></div>
+    <div><p>Discover Our Business Units</p><a href="#">Fixture Holdings</a> <a href="#">Fixture Beverage Group</a> <a href="#">Fixture Logistics</a> <a href="#">Fixture Bottling</a></div>
+    <p>©2026 Fixture Holdings</p>
+    <p><a href="#">Illinois AI Notice</a> <a href="#">Privacy Policy</a> <a href="#">CCPA Notice</a> <a href="#">Biometric Policy</a> <a href="#">News</a> <a href="#">LinkedIn</a></p>
+    <button type="button" class="ot-floating-button__open">Cookie Settings</button>
+  </footer>
+  <div id="onetrust-pc-sdk" style="display:none">
+    <input type="text" id="vendor-search-handler" aria-label="Search">
+    <input type="checkbox" id="ot-group-id-C0002" aria-label="Performance Cookies">
+    <input type="checkbox" id="ot-group-id-C0003" aria-label="Functional Cookies">
+    <input type="checkbox" id="ot-group-id-C0004" aria-label="Targeting Cookies">
+    <input type="checkbox" id="ot-group-id-C0005" aria-label="Social Media Cookies">
+    <input type="checkbox" id="chkbox-id" aria-label="Select all">
+    <input type="checkbox" id="select-all-hosts-groups-handler" aria-label="Select all hosts">
+    <input type="checkbox" id="select-all-vendor-groups-handler" aria-label="Select all vendors">
+  </div>
+  <script>
+    if (new URLSearchParams(location.search).get("frame") === "late") {
+      window.addEventListener("load", function () {
+        setTimeout(function () {
+          var frame = document.createElement("iframe");
+          frame.id = "icims_content_iframe";
+          frame.name = "icims_content_iframe";
+          frame.title = "iCIMS Content iFrame";
+          frame.style.width = "100%";
+          frame.height = "900";
+          frame.src = location.pathname + location.search + (location.search ? "&" : "?") + "in_iframe=1";
+          document.getElementById("icims_content_holder").appendChild(frame);
+        }, 1000);
+      });
+    }
+  </script>
+</body>
+</html>

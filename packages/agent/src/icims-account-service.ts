@@ -8,7 +8,7 @@ import { icimsHostOf, resolveDataDir, type IcimsAccountSteps, type IcimsBoxConte
 import { DATA_CONSENT_GROUPS, describedAgreementDecision, longNoticeVeto, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { gmailMailboxFactory } from "./gmail-mailbox";
-import { getIcimsAccount, icimsAccountsFile, IcimsAccountsFileError, putIcimsAccount, type IcimsAccountEntry, type IcimsAccountHoldKind } from "./icims-account-store";
+import { getIcimsAccount, icimsAccountsFile, IcimsAccountsFileError, putIcimsAccount, type IcimsAccountEntry, type IcimsAccountHold, type IcimsAccountHoldKind } from "./icims-account-store";
 import { pollIcimsVerificationLink } from "./icims-verification-mail";
 import { IcimsAccountHeld } from "./run-errors";
 import { generateWorkdayPassword } from "./workday-account-store";
@@ -30,6 +30,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * Track 117: a bare agreement box read with its whole block (iCIMS's #gdpr_container) is decided on the notice in that block (`noticeAgreementDecision`).
  * Track 119: at the email step a bare "I accept"/"I agree" box in #gdpr_container with no visible statement, described only by iCIMS's consent-to-processing sentence, is data-processing consent under the data-consent setting (`describedAgreementDecision`); the timeline line quotes that sentence.
  * Track 133: such a box beside iCIMS's notice and data-retention preference list is decided with the notice vetted (the line quotes the notice too, and the list's this-job-only choice is logged); a box's own block over 600 characters vetoes it when it holds a statement of fact or a marketing consent, and a marketing veto holds as the candidate's choice.
+ * Track 164: a start's account step checks the host's stored hold again before reading the page (a posting on an employer careers site shows its iCIMS host only after its Apply), so a hold another run wrote after the pass's gate is kept, never driven past or replaced; and a page showing no iCIMS content is read again for up to 15 s before it holds.
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -48,6 +49,8 @@ export type IcimsAccountRuntime = {
   now?: () => Date;
   /** How long a step waits for iCIMS's answer to a submit; tests only (production uses the defaults). */
   accountWait?: IcimsWaitOptions;
+  /** Track 164: how long the account step waits for iCIMS's content on a page showing none; tests only (production: 15 s, every 500 ms). */
+  contentWait?: IcimsWaitOptions;
 };
 
 export type ResolvedIcimsAccounts = { runtime: IcimsAccountRuntime } | { disabled: string };
@@ -94,6 +97,22 @@ function verifyDue(at: string, attempts: number, now: Date): boolean {
   return now.getTime() - Date.parse(at) >= wait;
 }
 
+/** Track 164: why a stored hold still keeps the host waiting, or null when it allows a run; the gate's rule, also checked by the account step. */
+function icimsHoldReason(
+  hold: IcimsAccountHold,
+  now: Date,
+  acceptDataConsent: boolean,
+  signAttestations: boolean,
+  options: { captchaHoldPasses?: boolean }
+): string | null {
+  // Track 114: the CAPTCHAs tab asks whether a session may take the step; the candidate is the one who solves the CAPTCHA.
+  if (hold.kind === "captcha" && options.captchaHoldPasses) return null;
+  if (hold.kind === "verify-email") return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
+  if (hold.kind === "consent-setting") return acceptDataConsent ? null : hold.reason;
+  if (hold.kind === "attestation-setting") return signAttestations ? null : hold.reason;
+  return hold.reason;
+}
+
 /** Why the pipeline must not open this iCIMS host yet, or null when it may. */
 export function icimsAccountWait(
   resolved: ResolvedIcimsAccounts,
@@ -115,12 +134,7 @@ export function icimsAccountWait(
   }
   const hold = entry?.hold;
   if (!hold) return null;
-  // Track 114: the CAPTCHAs tab asks whether a session may take the step; the candidate is the one who solves the CAPTCHA.
-  if (hold.kind === "captcha" && options.captchaHoldPasses) return null;
-  if (hold.kind === "verify-email") return verifyDue(hold.at, hold.attempts, now) ? null : hold.reason;
-  if (hold.kind === "consent-setting") return acceptDataConsent ? null : hold.reason;
-  if (hold.kind === "attestation-setting") return signAttestations ? null : hold.reason;
-  return hold.reason;
+  return icimsHoldReason(hold, now, acceptDataConsent, signAttestations, options);
 }
 
 /** Track 114: at most this many CAPTCHA turns for the candidate in one account step. */
@@ -281,6 +295,16 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
     throw new IcimsAccountHeld(current.hold?.reason ?? `iCIMS ${host}: iCIMS refused the saved account. ${yourself}`);
   }
 
+  // Track 164: the host's hold is checked again with the gate's rule before the page is read. A posting on the employer's own
+  // careers site shows its iCIMS host only once its Apply is followed, after the pass's gate: on 2026-12-04 such a run reached
+  // careers-reyescocacola.icims.com 13 s after another run held it for a CAPTCHA, and its stop replaced that hold. A held host
+  // throws its stored reason unchanged (a CAPTCHA hold stays in the CAPTCHAs tab); a dashboard CAPTCHA session still takes a
+  // CAPTCHA hold, and a continue or submit sign-in (signInOnly) keeps its own handling.
+  if (!input.signInOnly && current?.hold) {
+    const waiting = icimsHoldReason(current.hold, now(), acceptDataConsent, signAttestations, { captchaHoldPasses: Boolean(input.handOff) });
+    if (waiting) throw new IcimsAccountHeld(waiting);
+  }
+
   // Only a statement the candidate's standing settings cover (data consent, attestations), and only while that setting is on.
   // Track 117: a box read with its whole block may agree to that block's notice (noticeAgreementDecision); each box's decision is
   // kept by its statement, so the timeline line and any hold use the decision the step made.
@@ -364,6 +388,7 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
   let signedIn = false;
   let verified = false;
   let createSubmitted = false;
+  let waitedForContent = false;
   for (let screens = 0; screens < 8; screens += 1) {
     const screen = await safely(() => page.icims.screen());
     // The challenge went away by itself: the new screen is handled normally.
@@ -551,8 +576,17 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       }
       case "code":
         return hold("verify-email", `iCIMS ${host}: iCIMS asks for a code it emailed; the agent does not enter iCIMS codes yet. ${yourself}`);
-      default:
+      default: {
+        // Track 164: a page showing no iCIMS content yet (a career-site wrapper whose content frame is not drawn) is read again
+        // for up to 15 s, once per step, before the step stops; a page that stays empty holds with a reason naming the missing frame.
+        if (!waitedForContent && page.icims.waitForContent) {
+          waitedForContent = true;
+          const content = await safely(() => page.icims.waitForContent!(runtime.contentWait));
+          if (content === "content") continue;
+          if (content === "bare") return unexpected("iCIMS's sign-in form never appeared; the page showed no iCIMS frame and no form");
+        }
         return hold("unexpected", `iCIMS ${host}: the account step stopped (a page the agent does not recognize). ${yourself}`);
+      }
     }
   }
   return unexpected("too many account screens");
