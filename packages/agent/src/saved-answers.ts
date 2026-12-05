@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { getCurrentFact } from "@internship-agent/db";
 import {
   selfIdentificationKeys,
+  statedPostingTerm,
   type CandidateFact,
   type JobLocation,
   type JobPosting,
@@ -21,10 +22,12 @@ import { readPlace } from "@internship-agent/jobs";
  * country, the title's one exact country word does (Track 79: "Software
  * Engineering Intern (US) - Summer 2027"). A posting in several countries, or
  * none known, gives no country, so authorization and sponsorship questions
- * without a country keep pausing.
+ * without a country keep pausing. (Track 169) Also the one season and year the
+ * posting states (title first, then the snapshot text), for the term-standing
+ * rule; none or several give no term.
  */
 export function postingQuestionContext(
-  posting: Pick<JobPosting, "companyName" | "locations"> & Partial<Pick<JobPosting, "compensation" | "title">> | null | undefined
+  posting: Pick<JobPosting, "companyName" | "locations"> & Partial<Pick<JobPosting, "compensation" | "title" | "snapshot">> | null | undefined
 ): QuestionContext {
   if (!posting) return {};
   const located = [...new Set(posting.locations.map(locationCountry).filter((code): code is string => Boolean(code)))];
@@ -36,11 +39,13 @@ export function postingQuestionContext(
     const countryCode = locationCountry(location);
     return city && countryCode ? [{ city, countryCode }] : [];
   }).slice(0, 50);
+  const term = posting.title !== undefined ? statedPostingTerm(posting.title, posting.snapshot?.normalizedText ?? "") : null;
   return {
     companyName: posting.companyName,
     ...(countries.length === 1 ? { postingCountryCode: countries[0]! } : {}),
     ...(places.length > 0 ? { postingPlaces: places } : {}),
-    ...(pay ? { postingPay: { minimum: pay.minimum, maximum: pay.maximum, currency: pay.currency, period: pay.period } } : {})
+    ...(pay ? { postingPay: { minimum: pay.minimum, maximum: pay.maximum, currency: pay.currency, period: pay.period } } : {}),
+    ...(term ? { postingTerm: term } : {})
   };
 }
 

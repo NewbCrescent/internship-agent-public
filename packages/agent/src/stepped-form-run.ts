@@ -73,6 +73,7 @@ import type { PauseReviewer } from "./pause-review";
 import { answeredDecisionForPause } from "./question-answers";
 import { AutomaticRunStopped } from "./run-errors";
 import { postingLocationNames, postingQuestionContext } from "./saved-answers";
+import { revokedFactDecision } from "./stale-fact-decisions";
 import { logStandingAcceptances } from "./standing-consent";
 import { fillStops, savePostSubmitEvidenceQuietly, saveStopEvidenceQuietly } from "./submit-evidence";
 import { applyVoiceDrafts, draftSourcesFor, type VoiceDrafter } from "./voice-drafting";
@@ -217,7 +218,8 @@ async function planSteppedStep(ctx: SteppedContext, step: number, form: Recogniz
       return filled;
     }
     const earlier = ctx.earlier.get(prefixed);
-    if (decision.action === "pause" && earlier && VALUE_ACTIONS.has(earlier.action) && earlier.value !== null) {
+    // (Track 169) Never one whose saved fact was removed since: today's plan stands.
+    if (decision.action === "pause" && earlier && VALUE_ACTIONS.has(earlier.action) && earlier.value !== null && !revokedFactDecision(ctx.database, ctx.candidateId, earlier)) {
       // The run keeps what it already decided there (an approved voice draft, an AI review match).
       settled.add(decision.fieldId);
       return { ...earlier, fieldId: decision.fieldId };

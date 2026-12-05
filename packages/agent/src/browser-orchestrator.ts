@@ -215,6 +215,7 @@ import {
   answeredDecisionForPause,
   answeredPauseDecision,
   pauseAnswerEventDetail,
+  pauseReplacedEventDetail,
   planPauseMemory,
   rememberedAnswerFor,
   usedOnce,
@@ -240,6 +241,7 @@ import {
   type SensitiveSettlement
 } from "./pause-recheck";
 import { buildSpanBasis, verifyCitationRefs } from "./span-basis";
+import { revokedFactDecision } from "./stale-fact-decisions";
 import { continueSteppedRun, startSteppedRun, submitSteppedRun, type SteppedRunDeps } from "./stepped-form-run";
 import { blockedPause, walkWorkday, WorkdaySignInRequired, type WorkdayRunContext } from "./workday-run";
 import { workdayAccountWait, type WorkdayAccountRuntime } from "./workday-account-service";
@@ -1450,18 +1452,29 @@ export async function answerRunPause(
   fieldId: string,
   answer: string,
   remember: boolean,
-  options: { database?: DatabaseSync } = {}
+  options: { database?: DatabaseSync; replace?: boolean } = {}
 ): Promise<{ run: BrowserRun; remembered: boolean; outcome: PauseAnswerOutcome; rechecked: number }> {
   const database = options.database ?? getDatabase();
   const run = getBrowserRun(database, runId);
   if (!run) throw new Error("The browser run is unknown.");
+  // (Track 169) Replacing an answer: only on a held run whose submission is not approved (never a submitted one).
+  const replace = options.replace === true;
+  if (replace && ((run.status !== "paused-needs-input" && run.status !== "awaiting-approval") || run.submissionApprovedAt !== null)) {
+    throw new Error("Only a held run whose submission is not approved can have an answer replaced.");
+  }
   const pause = run.pauses.find((entry) => entry.fieldId === fieldId);
   if (!pause) throw new Error("The paused field is unknown.");
   if (pause.safeguard) throw new Error("Safeguard challenges are never answered through; resolve them in your own browser session.");
   if (pause.upload) {
     throw new Error("This field needs a document, not a typed answer. Attach it yourself in the application, or upload your transcript on the profile page and start a new run.");
   }
-  if (pause.status === "answered") throw new Error("This pause is already answered; continue the run.");
+  if (replace) {
+    if (pause.status !== "answered") throw new Error("This pause is not answered yet; answer it without --replace.");
+    if (pause.span?.outcome === "derived") throw new Error("This answer was derived from your saved information; revoke it with --revoke-derived, then answer it.");
+    if (pause.sensitive) throw new Error("A demographic answer is not replaced here.");
+    if (fieldId === ATTACHED_RESUME_FIELD) throw new Error("The attached-resume confirmation is not replaced here.");
+  }
+  if (pause.status === "answered" && !replace) throw new Error("This pause is already answered; continue the run.");
   if (fieldId === ATTACHED_RESUME_FIELD) {
     if (!/^\s*(?:yes|y)\s*$/i.test(answer)) {
       throw new Error("Only a yes keeps the attached resume. Update your resume on Handshake, then start a new run.");
@@ -1525,14 +1538,24 @@ export async function answerRunPause(
     outcome = usedOnce(plan.reason);
   }
   // (Track 160) A question span answering left to the candidate and the candidate now answers: a possible false negative.
-  const spanAsked = pause.span?.outcome === "asked" ? pause.span : null;
+  const spanAsked = pause.span?.outcome === "asked" && !replace ? pause.span : null;
   const pauses = run.pauses.map((entry) =>
     entry.fieldId === fieldId
       ? { ...entry, status: "answered" as const, answer: chosen.value, ...(spanAsked ? { span: { ...spanAsked, candidateAnswered: true as const } } : {}) }
       : entry
   );
-  const updated = updateBrowserRun(database, runId, { pauses });
+  // (Track 169) A replaced answer: the field's filled decision waits again, so the next continue fills it from the new answer.
+  const updated = replace
+    ? updateBrowserRun(database, runId, {
+      pauses,
+      decisions: run.decisions.map((decision) => (decision.fieldId === fieldId && decision.action !== "pause" ? reopenedDecision(pause, decision) : decision)),
+      status: "paused-needs-input"
+    })
+    : updateBrowserRun(database, runId, { pauses });
   const status = posting?.status ?? "APPLYING";
+  if (replace) {
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: status, toStatus: status, detail: pauseReplacedEventDetail(pause.label) });
+  }
   if (spanAsked) {
     logApplicationEvent(database, {
       jobId: run.jobId, fromStatus: status, toStatus: status,
@@ -2111,8 +2134,34 @@ export async function continueBrowserRun(
     const decisions: FillDecision[] = [];
     // An answer that fits no option of its list reopens its pause instead of being typed into the list.
     const reopened = new Set<string>();
+    // (Track 169) Pauses today's plan opens for fields whose saved fact was removed (no pause record of their own yet).
+    const addedPauses: PauseRecord[] = [];
     for (const decision of keyed.decisions) {
       if (decision.action !== "pause") {
+        // (Track 169) A fill whose saved fact was removed since the run paused is planned again with today's answers;
+        // a field the candidate answered through a pause keeps that answer.
+        const answeredHere = keyed.pauses.some((entry) => entry.fieldId === decision.fieldId && entry.status === "answered");
+        const staleField = !answeredHere && revokedFactDecision(database, LOCAL_CANDIDATE_ID, decision) ? fieldOf(decision) : undefined;
+        const replannedDecision = staleField ? fresh.get(staleField.id) : undefined;
+        if (staleField && replannedDecision) {
+          decisions.push(replannedDecision);
+          if (replannedDecision.action === "pause") {
+            const today = freshPauses.get(staleField.id);
+            if (today) {
+              if (keyed.pauses.some((entry) => entry.fieldId === staleField.id)) settled.set(staleField.id, today);
+              else addedPauses.push(today);
+            }
+          }
+          // Today's plan giving the same answer needs no timeline line.
+          if (replannedDecision.action !== decision.action || replannedDecision.value !== decision.value) {
+            const status = posting?.status ?? "APPLYING";
+            logApplicationEvent(database, {
+              jobId: run.jobId, fromStatus: status, toStatus: status,
+              detail: `The saved answer used for "${staleField.label.replace(/\s+/g, " ").trim().slice(0, 150)}" was removed; it is planned again with your current answers.`
+            });
+          }
+          continue;
+        }
         decisions.push(decision);
         continue;
       }
@@ -2178,7 +2227,10 @@ export async function continueBrowserRun(
       }
       decisions.push(decision);
     }
-    let pauses = keyed.pauses.map((entry) => reopened.has(entry.fieldId) ? { ...entry, status: "open" as const, answer: null } : settled.get(entry.fieldId) ?? entry);
+    let pauses = [
+      ...keyed.pauses.map((entry) => reopened.has(entry.fieldId) ? { ...entry, status: "open" as const, answer: null } : settled.get(entry.fieldId) ?? entry),
+      ...addedPauses.filter((entry) => !keyed.pauses.some((existing) => existing.fieldId === entry.fieldId))
+    ];
     // Only the fields that were paused take a recorded wording's answer now.
     const wasPaused = new Set(keyed.decisions.filter((decision) => decision.action === "pause").map((decision) => decision.fieldId));
     const aliased = settleAliasHits(decisions, aliasHits, wasPaused);

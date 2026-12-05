@@ -1,0 +1,8 @@
+`pnpm profile:entries --profile real|demo [--list | --entry <id or 8+ character prefix> --role "<role>" [--dry-run]]` (Track 169, 2026-12-05) lists the candidate's resume entries or sets an experience entry's role without the dashboard.
+`--list` (or no action) prints each active entry as `<id8> <section> "<title>" role "<role>" (<current | start–end | no dates>; <approved | pending>; <on resume | off resume>; <in work history | not in work history>)`, the work-history part for experience entries only.
+`--entry` with `--role` matches one active entry by its full id or a hex prefix of at least 8 characters and saves the role as a new approved revision through the Resume page's service (`editResumeEntry`), keeping every other field, the on-resume choice, and the work-history choice.
+The save runs under the workspace's pipeline lock, since a revision bumps the AI-fit context version (migration 0024).
+It refuses an unknown or ambiguous reference, a project or skills entry (`Only experience entries carry a role.`), and an entry whose current revision waits for approval; the same role prints `unchanged`, takes no lock, and writes nothing.
+`--dry-run` prints `would change …` and writes nothing; an empty role and unknown flags print the usage (exit 2); a role over 160 characters is refused.
+It prints `changed <id8> "<title>" role "<old>" → "<new>" (new approved revision <rev8>; on-resume and work-history choices unchanged)`.
+The candidate, 2026-12-05: "dont' put co-founder", "put what I put in my resume", "as the title" (the current job's title follows the resume; see 10-candidate-memory-policy/132).

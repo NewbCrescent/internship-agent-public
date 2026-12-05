@@ -11,6 +11,8 @@ import {
   type ExportControlCategory
 } from "./export-control";
 import { compensationPeriodSchema } from "./job-posting";
+import { relativeGovernmentYesOption } from "./relative-government";
+import { termStandingOption } from "./term-standing";
 
 /**
  * The candidate's standard legal and background answers (2026-11-20): the
@@ -59,7 +61,15 @@ export const STANDARD_ANSWER_KEYS: ReadonlySet<CandidateFactKey> = new Set<Candi
   "government_owned_company_employment_ever",
   "government_service_or_owned_entity_ever",
   "work_history_complete",
-  "currently_employed"
+  "currently_employed",
+  // (Track 169) The candidate's 2026-12-05 answers, saved only with pnpm profile:facts, and the answers built at resolve time.
+  "current_employer",
+  "current_job_title",
+  "term_class_standing",
+  "term_class_standing_matches",
+  "relationships_with_employer",
+  "outside_activities_during_employment",
+  "relative_government_employee"
 ]);
 
 /** Built from other saved answers at resolve time and never stored as facts. */
@@ -72,7 +82,11 @@ export const DERIVED_STANDARD_KEYS: ReadonlySet<CandidateFactKey> = new Set<Cand
   "salary_expectation",
   "government_or_military_service_ever",
   "government_service_or_owned_entity_ever",
-  "currently_employed"
+  "currently_employed",
+  // (Track 169)
+  "current_job_title",
+  "term_class_standing",
+  "term_class_standing_matches"
 ]);
 
 export function isStandardAnswerKey(key: string): boolean {
@@ -150,9 +164,11 @@ export function booleanOption(value: boolean, options: readonly string[]): strin
 export function standardAnswerOption(key: string, value: boolean | string, options: readonly string[]): string | null {
   if (!isStandardAnswerKey(key)) return null;
   if (key === "us_person_export_controls" && typeof value === "string") return matchExportControlOption(value, options) ?? usPersonOption(value, options);
+  if (key === "term_class_standing" && typeof value === "string") return termStandingOption(value, options);
   if (typeof value === "boolean") {
     const option = booleanOption(value, options);
     if (option) return option;
+    if (key === "relative_government_employee" && value) return relativeGovernmentYesOption(options);
     if (key === "us_citizen" && value) return usCitizenOption(options);
     if (key === "holds_security_clearance" && !value) return clearanceNoneOption(options);
     if (key === "security_clearance_ever_held" && !value) return clearanceNeverHeldOption(options);

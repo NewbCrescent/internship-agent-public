@@ -253,3 +253,9 @@ export function pauseAnswerEventDetail(label: string, outcome: PauseAnswerOutcom
   }
   return detail.slice(0, 1000);
 }
+
+/** (Track 169) The application timeline's line for an answer the candidate replaced on a held run; never includes either answer. */
+export function pauseReplacedEventDetail(label: string): string {
+  const shown = label.replace(/\s+/g, " ").trim().slice(0, 150);
+  return `Answer to "${shown}" replaced by you before submission; the earlier answer is not used.`.slice(0, 1000);
+}

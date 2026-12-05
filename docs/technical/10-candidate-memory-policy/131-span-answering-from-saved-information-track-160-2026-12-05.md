@@ -26,6 +26,7 @@ The existing `us_citizen_or_national` and `us_citizen_or_permanent_resident` bra
 A saved citizenship never entails "Do you hold any other citizenship?"; that stays with the candidate.
 A saved complete work history (`work_history_complete`, Track 165, the candidate's decision 2026-12-05) is a standard answer, so it never enters the basis and no model claim can cite it.
 Its only uses are the hand-written work-history entailments (`WORK_HISTORY_ENTAILMENTS`, `packages/domain/src/span-answers.ts`): no role at the posting's company, and current employment.
+(Track 169) A saved current employer (`current_employer`) answers current employment Yes ahead of the complete-history rule, only while one approved current experience entry names it (132); the previous-employment rule is unchanged.
 The review and verifier instructions add that a list of jobs, even a complete one, never proves a No about how a job ended, agreements signed, contractor work, an industry, or an employer's clients.
 Tier B is a closed factual question: a list, radio, or checkbox, or a short text, number, or link box.
 A tier B derivation is applied only when every deterministic check passes and an independent verifier model call agrees.
@@ -44,6 +45,7 @@ The filter before any model call (`pauseReviewEligible`) checks the label, the w
 `standard answer`: a standard legal answer, multi-select, or skill-set question the deterministic rules own.
 `negated wording` and `compound question`: the misread guards (`spanMisreadGuard`); a negated question or one joining two questions goes to the candidate.
 `time-relative standing` (Track 166): a class-standing or year-of-study question asked about another point in time than today (completed, completing, entering, rising, "will you be", by the start of the internship, next fall, as of, or a named month or year) goes to the candidate, since the saved standing and graduation date describe today; a plain "What is your current class standing?" may still be derived.
+(Track 169) When the posting states a summer term, the question mapper maps these questions to the term-standing rule (132), so span answering refuses them as `mapped question` and the rule answers them; with no stated summer term the refusal above still applies.
 `field kind`: a file, email, phone, date, or unknown control, or a password field.
 `citation`: no citation, or a citation that is not a sent basis item.
 `no matching option` and `option disagrees`: the answer must be exactly one offered option (check-all: offered options joined by "; ") and must agree with the model's option.

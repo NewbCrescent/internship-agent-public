@@ -1,4 +1,4 @@
-import { mentionsCompany, SAN_FRANCISCO, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { mentionsCompany, relativeGovernmentReading, SAN_FRANCISCO, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 
 /**
  * Deterministic phrasings of the candidate's standard legal and background
@@ -41,6 +41,8 @@ const OTHER_COVENANT = /\bnon[- ]?disclosure\b|\bconfidentiality\b|\bnda\b|\bint
 const COI = /\bconflicts? of interest\b/;
 const RELATIVE = /\brelatives?\b|\bfamily members?\b|\bimmediate family\b|\bhousehold members?\b|\brelated to\b|\bspouse\b/;
 const GOVERNMENT = /\bgovernment\b|\bpublic officials?\b|\bforeign officials?\b|\bstate[- ]owned\b|\bfederal agency\b|\bpublic office\b/;
+// (Track 169) A relative employed by a public body (a public school, agency, or the civil service), and politically exposed persons.
+const PUBLIC_BODY = /\bpublic (?:schools?|agenc(?:y|ies)|institutions?|universit(?:y|ies)|sector|employees?)\b|\bcivil service\b|\bpolitically exposed\b/;
 const HEALTH = /\bhealth ?care (?:professionals?|providers?|practitioners?|workers?)\b|\bphysicians?\b|\bdoctors?\b|\bnurses?\b|\bpharmacists?\b|\bprescribers?\b|\bclinicians?\b|\blicensed (?:health|medical)\b/;
 const DISTANCE = /\bwithin\s+(\d{1,4}|fifty)\s*(?:-\s*)?(?:mi\b|miles?\b|mile radius)/;
 const DOD = /\bdepartment of defense\b|\bdod\b|\bdefense (?:projects?|programs?|contracts?|work|customers?|industry|sector)\b/;
@@ -148,7 +150,7 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
     debarment: DEBARMENT.test(n),
     covenant,
     coi: COI.test(n),
-    relativeGov: RELATIVE.test(n) && GOVERNMENT.test(n),
+    relativeGov: RELATIVE.test(n) && (GOVERNMENT.test(n) || PUBLIC_BODY.test(n)),
     familyHealth: RELATIVE.test(n) && HEALTH.test(n),
     distance: DISTANCE.test(n),
     dod: DOD.test(n) && !clearance && !governmentService,
@@ -376,13 +378,33 @@ function namesEmployer(question: Prepared): boolean {
     Boolean(question.context.companyName && mentionsCompany(question.text, question.context.companyName));
 }
 
+const SELF_TOO = /\b(?:are|have|were) you,? or (?:a |an |any |your )?(?:relative|family|immediate|member|spouse|household)/;
+const NON_PARENT_ONLY = /\bspouse\b|\bhousehold\b|\bdomestic partner\b|\bchildren\b|\bsiblings?\b|\bdependents?\b/;
+const PARENT_OR_RELATIVES = /\bparents?\b|\bmother\b|\bfather\b|\brelatives?\b|\bfamily members?\b|\bimmediate family\b|\bfamily\b/;
+
+/**
+ * (Track 169, the candidate's decision 2026-12-05) A question defining "government official" broadly (any employee of a
+ * government body or public institution, a public school, the civil service) reads relative_government_employee; one
+ * limited to foreign, elected, appointed, senior or politically exposed officials, state-owned companies, or officials
+ * with authority over the employer reads relative_government_official (always narrower); an undefined bare "government
+ * official" is answered directly and kept per wording. A broad question only about a spouse, household, children or
+ * siblings is narrower, so a saved Yes about a parent never answers it.
+ */
 function relativeGovernment(question: Prepared): QuestionMapping {
   const { n } = question;
   if (/\bassociates?\b|\bfriends?\b|\bbusiness partners?\b/.test(n) || namesEmployer(question)) {
     return ambiguous("The question asks about more than relatives in government; answer it directly.");
   }
-  return yesNo(question, "relative_government_official", "Relatives who are government officials question.", {
-    narrower: /\bforeign\b|\bstate[- ]owned\b|\bimmediate family\b|\bspouse\b|\bhousehold\b/.test(n)
+  const reading = relativeGovernmentReading(question.text);
+  if (reading === "undefined") {
+    return { status: "UNMAPPED", reason: "(Track 169) The question does not define \"government official\"; answer it directly (your answer is kept for this wording)." };
+  }
+  if (reading === "narrow") {
+    if (SELF_TOO.test(n)) return ambiguous("The question asks about you and your relatives together; answer it directly.");
+    return yesNo(question, "relative_government_official", "(Track 169) Relatives who are government officials in the narrow sense (foreign, elected, appointed, senior, politically exposed, state-owned, or with authority over the employer).", { narrower: true });
+  }
+  return yesNo(question, "relative_government_employee", "(Track 169) Relatives employed by a government body or public institution.", {
+    narrower: NON_PARENT_ONLY.test(n) && !PARENT_OR_RELATIVES.test(n)
   });
 }
 

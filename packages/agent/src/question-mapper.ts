@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { aiConsentTopic, anyEmployerAuthorizationQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { aiConsentTopic, anyEmployerAuthorizationQuestion, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion } from "./standard-question-mapper";
@@ -182,6 +182,51 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         confidence: 0.9,
         method: "deterministic",
         explanation: aiConsent === "ai_screening" ? "(Track 162) AI screening consent." : "(Track 162) Interview recording or AI notetaker consent."
+      };
+    }
+
+    // (Track 169, the candidate's decision 2026-12-05) Class standing at the start of the posting's stated summer term, built
+    // from this application's graduation date. Without a stated term nothing maps here, so span answering keeps refusing
+    // model-derived time-relative standing (Track 166).
+    if (context.postingTerm) {
+      const standing = termStandingQuestion(trimmed, context.postingTerm);
+      if (standing) {
+        return {
+          status: "MAPPED",
+          key: standing.kind === "standing" ? "term_class_standing" : "term_class_standing_matches",
+          scope: context.applicationChannel ? { kind: "application_channel", channel: context.applicationChannel } : { kind: "global" },
+          confidence: 0.9,
+          method: "deterministic",
+          explanation: "(Track 169) Class standing at the start of the posting's stated summer term, built from this application's graduation date."
+        };
+      }
+    }
+
+    // (Track 169, the candidate's decision 2026-12-05: "no relationships with any company, [current venture] answer is no") Relationships
+    // with the company applied to, and outside activities or employment while employed by it.
+    const relationship = employerRelationshipQuestion(trimmed, { companyName: context.companyName ?? null, employerSite: context.employerSite ?? null, fieldKind: context.fieldKind });
+    const outside = outsideActivitiesQuestion(trimmed, context.fieldKind);
+    if (relationship && outside) {
+      return { status: "AMBIGUOUS", reason: "(Track 169) The question asks about relationships with the company and outside activities together; answer it directly." };
+    }
+    if (relationship) {
+      return {
+        status: "MAPPED",
+        key: "relationships_with_employer",
+        scope: companyScope(context),
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 169) Relationships with the company you apply to."
+      };
+    }
+    if (outside) {
+      return {
+        status: "MAPPED",
+        key: "outside_activities_during_employment",
+        scope: { kind: "global" },
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 169) Outside business activities or other employment while employed by the company."
       };
     }
 
@@ -504,7 +549,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       (/\b(?:work(?:s|ing)?|employ(?:ed|ee|ees)|director|officer|board)\b/i.test(normalized) ||
         EMPLOYER_REFERENCE.test(normalized) ||
         Boolean(context.companyName && mentionsCompany(trimmed, context.companyName))) &&
-      !/\b(?:competitor|government|public\s+official|official|politic\w*)\b/i.test(normalized) &&
+      !/\b(?:competitor|government|public\s+official|official|politic\w*|public\s+(?:schools?|agenc\w*|institutions?|sector|employees?)|civil\s+service)\b/i.test(normalized) &&
       // Family who buy from, sell to, or practice health care with the company is a different question.
       !/\b(?:products?|purchas\w*|customers?|clients?|vendors?|suppliers?|health\s*care|practic\w*)\b/i.test(normalized)) {
       return {

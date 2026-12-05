@@ -23,7 +23,9 @@ export const questionContextSchema = z.object({
   /** The posting's stated pay; only the salary rule reads it. */
   postingPay: postingPaySchema.optional(),
   /** The Workday tenant of the application site (micron for micron.wd1.myworkdayjobs.com): the employer that runs the form, for previous-employment questions. */
-  employerSite: z.string().trim().min(1).max(100).optional()
+  employerSite: z.string().trim().min(1).max(100).optional(),
+  /** (Track 169) The one season and year the posting states (title first, then text); only the term-standing rule reads it. */
+  postingTerm: z.object({ season: z.enum(["summer", "fall", "winter", "spring"]), year: z.number().int().min(2000).max(2100) }).optional()
 });
 
 export const mappedQuestionSchema = z.object({

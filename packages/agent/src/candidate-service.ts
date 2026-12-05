@@ -37,7 +37,7 @@ import {
 
 import { courseworkAnswerFact } from "./coursework";
 import { DeterministicQuestionMapper, placeInUnitedStates, type SemanticQuestionMapper } from "./question-mapper";
-import { experienceNamesPostingEmployer, formerEmployerNamed, resolveStandardAnswer, workHistoryPreviousEmploymentFact } from "./standard-answers";
+import { experienceNamesPostingEmployer, formerEmployerNamed, resolveCurrentEmploymentQuestion, resolveStandardAnswer, workHistoryPreviousEmploymentFact } from "./standard-answers";
 
 export function getCandidateWorkspace(database: DatabaseSync = getDatabase()) {
   return {
@@ -114,7 +114,11 @@ export async function resolveCandidateQuestion(
     };
   }
   if (mapping.status === "AMBIGUOUS") return { status: "AMBIGUOUS", question, reason: mapping.reason };
-  if (mapping.status === "UNMAPPED") return { status: "UNMAPPED", question, reason: mapping.reason };
+  if (mapping.status === "UNMAPPED") {
+    // (Track 169) Current employer and job title, only once the candidate saved a current employer.
+    const current = resolveCurrentEmploymentQuestion(database, LOCAL_CANDIDATE_ID, question, context);
+    return current ?? { status: "UNMAPPED", question, reason: mapping.reason };
+  }
   if (factDefinitions[mapping.key].sensitivity === "protected") return protectedRefusal(question);
 
   // Relevant coursework is built from the saved courses, never read from candidate_facts.

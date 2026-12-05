@@ -490,8 +490,10 @@ describe("standard legal and background phrasings (fictional companies and place
     ["Would your non-solicitation agreement restrict you from performing the duties of this role?", { key: "non_solicitation_restricts_this_job" }],
     // Conflicts, relatives in government or health care.
     ["Do you have any potential conflicts of interest?", { key: "conflict_of_interest" }],
-    ["Do you have any relatives employed by a government agency or who are public officials?", { key: "relative_government_official" }],
-    ["Is any member of your immediate family a government official?", { key: "relative_government_official", narrower: true }],
+    // (Track 169) Employment by a government agency defines officials broadly: the relative-in-government-employment fact answers it.
+    ["Do you have any relatives employed by a government agency or who are public officials?", { key: "relative_government_employee" }],
+    // (Track 169) An undefined bare "government official" is answered directly and kept per wording.
+    ["Is any member of your immediate family a government official?", "UNMAPPED"],
     ["Are any of your immediate family members health care professionals?", { key: "immediate_family_health_care_professional" }],
     ["Are any of your immediate family members practicing health care professionals that may use or purchase Fixture Robotics products?",
       { key: "immediate_family_health_care_professional", narrower: true }, { companyName: "Fixture Robotics", postingCountryCode: "US" }],
@@ -987,8 +989,9 @@ describe("(Track 162) candidate history and AI consent wordings (held runs' word
     const family = await mapper.map("Are you or any immediate family member a current or former government official?", context);
     const TRACK_162 = ["government_employment_ever", "military_service_ever", "government_or_military_service_ever"];
     expect(family.status === "MAPPED" ? TRACK_162.includes(family.key) : false).toBe(false);
+    // (Track 169) Employment by a government agency defines officials broadly (relative_government_employee).
     expect(await mapper.map("Do you have any relatives employed by a government agency or who are public officials?", context))
-      .toMatchObject({ status: "MAPPED", key: "relative_government_official" });
+      .toMatchObject({ status: "MAPPED", key: "relative_government_employee" });
     expect(await mapper.map("Have you ever been debarred, suspended, or excluded from participation in any federal government program?", context))
       .toMatchObject({ status: "MAPPED", key: "government_debarment_or_exclusion" });
     expect(await mapper.map("Do you have any concerns about working on Department of Defense projects?", context))

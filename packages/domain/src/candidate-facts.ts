@@ -466,7 +466,8 @@ export const factDefinitions = {
     explicitUserSourceRequired: true
   },
   relative_government_official: {
-    label: "Relative who is a government official",
+    // (Track 169) Narrowed on 2026-12-05: a relative employed by a government body as a non-official is relative_government_employee.
+    label: "Relative who is a government official in the narrow sense: an elected, appointed, or senior office holder, a politically exposed person, a foreign (non-U.S.) official, an employee of a state-owned or government-owned company, or an official with authority over the employer's business",
     valueType: "boolean",
     valueSchema: z.boolean(),
     allowedScopes: ["global"],
@@ -745,6 +746,77 @@ export const factDefinitions = {
     reusePolicy: "auto",
     explicitUserSourceRequired: true
   },
+  // (Track 169) The candidate, 2026-12-05: "lmaooo say yes then for [current venture]" / "for employment if that was the standard".
+  // Saved only with pnpm profile:facts; answers current employment only while one approved current experience entry names it.
+  current_employer: {
+    label: "Current employer: which approved current experience entry the candidate counts as current employment (the candidate's statement)",
+    valueType: "text",
+    valueSchema: z.string().trim().min(1).max(160),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The candidate, 2026-12-05: "dont' put co-founder" / "put what I put in my resume" / "as the title". Never stored.
+  current_job_title: {
+    label: "Current job title (built from the role on the approved current experience entry naming the saved current employer)",
+    valueType: "text",
+    valueSchema: z.string().trim().min(1).max(160),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The candidate, 2026-12-05: "For 2027 summer, if I am turning in my resume that says graduation date 2028, then yes." Never stored.
+  term_class_standing: {
+    label: "Class standing at the start of a summer internship (built from the application's graduation date and the posting's stated summer term)",
+    valueType: "text",
+    valueSchema: z.enum(["Sophomore", "Junior", "Senior"]),
+    allowedScopes: ["global", "application_channel"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The same 2026-12-05 decision, for Yes/No wordings. Never stored.
+  term_class_standing_matches: {
+    label: "Whether a stated class standing holds at the start of a summer internship (built from the application's graduation date and the posting's stated summer term)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global", "application_channel"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The candidate, 2026-12-05: "no relationships with any company, [current venture] answer is no". Saved only with pnpm profile:facts.
+  relationships_with_employer: {
+    label: "Has an active or potential business, client, investor, vendor, or other relationship with the company applied to (a Yes names the company)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global", "company"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The same 2026-12-05 words: the candidate's current venture does not continue during the internship. Saved only with pnpm profile:facts.
+  outside_activities_during_employment: {
+    label: "Will be engaged in outside business activities or other employment while employed by the company applied to, including during an internship",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 169) The candidate, 2026-12-05: a parent works in a U.S. public school as a non-official employee. Stores only the boolean.
+  relative_government_employee: {
+    label: "An immediate family member is employed by a U.S. federal, state, or local government body or public institution (such as a public school), not as an elected, appointed, or senior official",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
   salary_expectation: {
     label: "Salary expectation",
     valueType: "text",
@@ -826,7 +898,15 @@ export const candidateFactKeySchema = z.enum([
   "government_owned_company_employment_ever",
   "government_service_or_owned_entity_ever",
   "work_history_complete",
-  "currently_employed"
+  "currently_employed",
+  // (Track 169)
+  "current_employer",
+  "current_job_title",
+  "term_class_standing",
+  "term_class_standing_matches",
+  "relationships_with_employer",
+  "outside_activities_during_employment",
+  "relative_government_employee"
 ]);
 
 export type CandidateFactKey = z.infer<typeof candidateFactKeySchema>;
@@ -870,7 +950,7 @@ export const candidateFactSchema = z.object({
   if (definition.explicitUserSourceRequired && fact.source !== "user") {
     context.addIssue({ code: "custom", path: ["source"], message: `${fact.key} requires an explicit user source` });
   }
-  if ((fact.key === "previously_worked_here" || fact.key === "relatives_at_company" || fact.key === "referred_to_job") && fact.value === true && fact.scope.kind !== "company") {
+  if ((fact.key === "previously_worked_here" || fact.key === "relatives_at_company" || fact.key === "referred_to_job" || fact.key === "relationships_with_employer") && fact.value === true && fact.scope.kind !== "company") {
     context.addIssue({ code: "custom", path: ["value"], message: `A Yes for ${fact.key} must name the company (company scope).` });
   }
 });

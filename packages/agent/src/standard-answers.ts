@@ -1,23 +1,31 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { getCurrentFact, getCurrentFacts, listResumeEntries } from "@internship-agent/db";
+import { getCandidate, getCurrentFact, getCurrentFacts, listResumeEntries } from "@internship-agent/db";
 import {
   anyEmployerAuthorizationQuestion,
   candidateFactSchema,
+  currentEmploymentQuestion,
+  employerRelationshipQuestion,
+  enteringYearAtSummer,
   experienceNamesEmployer,
   exportControlCategory,
   factDefinitions,
   formatFactValue,
   mentionsCompany,
+  outsideActivitiesQuestion,
   planApplicationHistory,
   postingPayAnswer,
   restrictiveCovenantActive,
   SAN_FRANCISCO,
+  savedCurrentRole,
   scopeKey,
+  termStandingQuestion,
+  termStandingValue,
   tierAEntailment,
   type CandidateFact,
   type CandidateFactKey,
   type CandidateFactValue,
+  type CurrentRoleEntry,
   type ExportControlCategory,
   type FactScope,
   type MappedQuestion,
@@ -48,7 +56,10 @@ import type { FactFile } from "./profile-facts";
  * and its explanation is not used), and the guard that never lets the
  * explanation name a former employer. Every answer comes from the
  * candidate's saved facts; a missing one asks the candidate. Reasons never
- * contain saved values or employer names.
+ * contain saved values or employer names. (Track 169) Also current employment, employer and job title from a saved
+ * current employer and its one approved current experience entry, class standing at the start of the posting's stated
+ * summer term from the application's graduation date, and the saved relationship and outside-activity answers ("None"
+ * for a list wording when the answer is No).
  */
 
 const NOTE = "Standard legal and background answers given by the candidate (pnpm profile:facts).";
@@ -71,7 +82,7 @@ function withValue(fact: CandidateFact, value: CandidateFactValue): CandidateFac
 }
 
 /** A schema-valid fact built from saved facts; never a candidate_facts row. */
-function derived(candidateId: string, key: CandidateFactKey, value: CandidateFactValue, base: CandidateFact, note: string): CandidateFact {
+function derived(candidateId: string, key: CandidateFactKey, value: CandidateFactValue, base: Pick<CandidateFact, "rememberedAt" | "createdAt">, note: string): CandidateFact {
   const definition = factDefinitions[key];
   return candidateFactSchema.parse({
     id: `derived:${key}`,
@@ -110,6 +121,47 @@ export function savedExperience(database: DatabaseSync, candidateId: string): Wo
   return listed
     .filter((entry) => entry.section === "experience" && !entry.archivedAt)
     .map((entry) => ({ company: entry.current.title, current: entry.current.isCurrent, workRow: workIds.has(entry.id) }));
+}
+
+/** (Track 169) The saved experience entries (not archived) as current-role candidates for the saved current employer. */
+function currentExperience(database: DatabaseSync, candidateId: string): CurrentRoleEntry[] {
+  return listResumeEntries(database, candidateId)
+    .filter((entry) => entry.section === "experience" && !entry.archivedAt)
+    .map((entry) => ({ company: entry.current.title, role: entry.current.role, current: entry.current.isCurrent, approved: entry.current.reviewStatus === "APPROVED" }));
+}
+
+/**
+ * (Track 169, the candidate's decision 2026-12-05) A short current-employer or current-job-title question, answered only
+ * once the candidate saved a current employer: the employer itself, or the role on the one approved current experience
+ * entry naming it. Null (today's handling continues) when the question is not one of these or no current employer is saved.
+ */
+export function resolveCurrentEmploymentQuestion(
+  database: DatabaseSync,
+  candidateId: string,
+  question: string,
+  context: QuestionContext
+): QuestionResolution | null {
+  const which = currentEmploymentQuestion(question, context.fieldKind);
+  if (!which) return null;
+  const saved = getCurrentFact(database, candidateId, "current_employer", { kind: "global" });
+  if (!saved || saved.source !== "user" || typeof saved.value !== "string") return null;
+  const mapping: MappedQuestion = {
+    status: "MAPPED",
+    key: which === "employer" ? "current_employer" : "current_job_title",
+    scope: { kind: "global" },
+    confidence: 0.9,
+    method: "deterministic",
+    explanation: "(Track 169) Current employer or job title, from your saved current employer and its current experience entry."
+  };
+  if (saved.reusePolicy !== "auto") {
+    return { status: "REQUIRES_CONFIRMATION", question, reason: "This fact's reuse policy requires direct confirmation.", policy: "fact_policy", fact: saved };
+  }
+  const lookup: Lookup = { question, mapping };
+  const role = savedCurrentRole(saved.value, currentExperience(database, candidateId));
+  if ("hold" in role) return needs(lookup, role.hold);
+  if (which === "employer") return resolved(lookup, saved);
+  if (!role.role) return needs(lookup, "Your current experience entry has no role; answer it directly.");
+  return resolved(lookup, derived(candidateId, "current_job_title", role.role, saved, "Built from the role on your current experience entry for your saved current employer."));
 }
 
 /** (Track 165) True when a saved experience entry names the posting's company or the employer site's tenant, or the question names the entry's company (strict). */
@@ -201,7 +253,7 @@ function resolveRule(
   get: (key: CandidateFactKey, scope?: FactScope) => CandidateFact | null
 ): QuestionResolution | null {
   const key = lookup.mapping.key;
-  const make = (value: CandidateFactValue, base: CandidateFact, note: string) => resolved(lookup, derived(candidateId, key, value, base, note));
+  const make = (value: CandidateFactValue, base: Pick<CandidateFact, "rememberedAt" | "createdAt">, note: string) => resolved(lookup, derived(candidateId, key, value, base, note));
   const noExport = "No export-control status is saved; the candidate adds it with pnpm profile:facts.";
 
   if (key === "us_person") {
@@ -364,6 +416,13 @@ function resolveRule(
 
   // (Track 165) Current employment from the saved complete work history (WORK_HISTORY_ENTAILMENTS).
   if (key === "currently_employed") {
+    // (Track 169) A saved current employer answers Yes, only while one approved current experience entry names it.
+    const employer = get("current_employer");
+    if (employer && employer.source === "user" && typeof employer.value === "string") {
+      const role = savedCurrentRole(employer.value, currentExperience(database, candidateId));
+      if ("hold" in role) return needs(lookup, role.hold);
+      return make(true, employer, "Built from your saved current employer: an approved experience entry for it is marked current.");
+    }
     const complete = get("work_history_complete");
     if (complete?.value !== true || complete.source !== "user") {
       return needs(lookup, "Your saved answers do not say that your work history is complete; answer it directly.");
@@ -375,7 +434,61 @@ function resolveRule(
       : "Built from your saved complete work history: no job in it is marked current.");
   }
 
+  // (Track 169) Class standing at the start of the posting's stated summer term, from this application's graduation date.
+  if (key === "term_class_standing" || key === "term_class_standing_matches") {
+    const unsettled = "The question does not ask your class standing at the start of the internship in a way the rule settles; answer it directly.";
+    const term = context.postingTerm;
+    if (!term) return needs(lookup, "The posting does not state its term, so your class standing at its start is not worked out; answer it directly.");
+    if (term.season !== "summer") return needs(lookup, "Only a summer term's class standing is worked out from your graduation date; answer it directly.");
+    const asked = termStandingQuestion(lookup.question, term);
+    if (!asked) return needs(lookup, unsettled);
+    const graduation = applicationGraduation(database, candidateId, context, get);
+    if (!graduation) return needs(lookup, "No graduation date is saved for this application's profile; answer it directly.");
+    const entering = enteringYearAtSummer(graduation.date, term);
+    if (entering === null) return needs(lookup, "Your graduation date does not place you in a four-year bachelor's program during this summer term; answer it directly.");
+    const value = termStandingValue(asked, entering);
+    if ((key === "term_class_standing") !== (typeof value === "string")) return needs(lookup, unsettled);
+    return make(value, graduation.base, "Built from this application's graduation date and the posting's stated summer term.");
+  }
+
+  // (Track 169) Relationships with the company applied to, and outside activities while employed by it.
+  if (key === "relationships_with_employer" || key === "outside_activities_during_employment") {
+    const own = key === "relationships_with_employer" && lookup.mapping.scope.kind === "company" ? get(key, lookup.mapping.scope) : null;
+    const fact = own ?? get(key);
+    if (!fact || fact.source !== "user") {
+      return needs(lookup, key === "relationships_with_employer"
+        ? "No answer about relationships with the companies you apply to is saved; answer it directly."
+        : "No answer about outside activities while employed is saved; answer it directly.");
+    }
+    const kind = key === "relationships_with_employer"
+      ? employerRelationshipQuestion(lookup.question, { companyName: context.companyName ?? null, employerSite: context.employerSite ?? null, fieldKind: context.fieldKind })
+      : outsideActivitiesQuestion(lookup.question, context.fieldKind);
+    if (fact.value === true) return kind === "list" ? needs(lookup, "Your saved answer is Yes; describe it directly.") : resolved(lookup, fact);
+    return kind === "list" ? { ...resolved(lookup, fact), displayAnswer: "None" } as QuestionResolution : resolved(lookup, fact);
+  }
+
   return null;
+}
+
+/**
+ * (Track 169) The graduation date this application's resume prints, in the run's own order (runGraduation): a
+ * channel application reads only the channel's saved date; any other the global saved date, else the profile's.
+ */
+function applicationGraduation(
+  database: DatabaseSync,
+  candidateId: string,
+  context: QuestionContext,
+  get: (key: CandidateFactKey, scope?: FactScope) => CandidateFact | null
+): { date: string; base: Pick<CandidateFact, "rememberedAt" | "createdAt"> } | null {
+  const dated = (value: unknown): value is string => typeof value === "string" && /^\d{4}-\d{2}/.test(value);
+  if (context.applicationChannel) {
+    const fact = get("graduation_date", { kind: "application_channel", channel: context.applicationChannel });
+    return fact && dated(fact.value) ? { date: fact.value, base: fact } : null;
+  }
+  const fact = get("graduation_date");
+  if (fact && dated(fact.value)) return { date: fact.value, base: fact };
+  const candidate = getCandidate(database, candidateId);
+  return candidate && dated(candidate.graduationDate) ? { date: candidate.graduationDate, base: { rememberedAt: null, createdAt: candidate.updatedAt } } : null;
 }
 
 /** The standard answers file as profile:facts entries (source "user", provenance notes); preferred_first_name goes to the profile instead. */

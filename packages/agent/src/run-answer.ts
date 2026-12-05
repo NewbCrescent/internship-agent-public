@@ -65,6 +65,9 @@ import { WorkdaySignInRequired } from "./run-errors";
  * (Track 160) `run:questions` also lists the answers span answering derived
  * (never their values), and `run:answer --q <n> --revoke-derived` revokes one
  * on a held run (paused or awaiting approval, not yet approved for submission).
+ * (Track 169) `run:answer --q <n> --answer "<text>" --replace` replaces an answered question on such a held run (never a
+ * submitted or approved one), records the replacement on the timeline without either answer, and continues only with
+ * `--continue`.
  */
 
 export type RunCommandDeps = {
@@ -79,7 +82,7 @@ export type RunCommandDeps = {
 export type ProfileAnswersDeps = Pick<RunCommandDeps, "open" | "close" | "log">;
 
 const QUESTIONS_USAGE = "Usage: pnpm run:questions (--run <id or 8-character prefix> | --digest <n>) [--profile real|demo]";
-const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--once] [--continue] [--profile real|demo] (several options of a check-all-that-apply question: --answer \"Option A; Option B\"); revoke a derived answer: pnpm run:answer --run <ref> --q <n> --revoke-derived";
+const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--replace] [--once] [--continue] [--profile real|demo] (several options of a check-all-that-apply question: --answer \"Option A; Option B\"); revoke a derived answer: pnpm run:answer --run <ref> --q <n> --revoke-derived; replace an answered question on a held run: pnpm run:answer --run <ref> --q <n> --answer \"<text>\" --replace [--once] [--continue]";
 const PROFILE_ANSWERS_USAGE = "Usage: pnpm profile:answers [--profile real|demo] [--revoke <id or 8-character prefix> | --revoke-alias <id or 8-character prefix> | --promote <id or 8-character prefix> --key <fact key> [--dry-run]]";
 const QUESTIONS_RECHECK_USAGE = "Usage: pnpm questions:recheck [--profile real|demo] [--apply]";
 const FULL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -264,7 +267,7 @@ export async function runQuestionsCommand(argv: string[], deps: Partial<RunComma
 
 export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandDeps> = {}): Promise<number> {
   const io = runDeps(deps);
-  const flags = parseFlags(argv, ["--run", "--digest", "--q", "--answer", "--profile"], ["--once", "--continue", "--use-draft", "--revoke-derived"]);
+  const flags = parseFlags(argv, ["--run", "--digest", "--q", "--answer", "--profile"], ["--once", "--continue", "--use-draft", "--revoke-derived", "--replace"]);
   const profile = parseProfile(flags?.values.get("--profile"));
   const target = flags ? runTarget(flags.values) : null;
   const qText = flags?.values.get("--q");
@@ -274,9 +277,12 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
   const proceed = flags?.set.has("--continue") ?? false;
   const useDraft = flags?.set.has("--use-draft") ?? false;
   const revoke = flags?.set.has("--revoke-derived") ?? false;
+  const replace = flags?.set.has("--replace") ?? false;
   const answering = !revoke && (qText !== undefined || answer !== undefined || useDraft);
   const valid = flags && profile && target
-    && (revoke
+    && (replace
+      ? !revoke && !useDraft && q !== null && q >= 1 && answer !== undefined && answer.trim() !== ""
+      : revoke
       ? q !== null && q >= 1 && answer === undefined && !useDraft && !once && !proceed
       : answering
         ? q !== null && q >= 1 && (useDraft ? answer === undefined : answer !== undefined && answer.trim() !== "")
@@ -324,7 +330,13 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       io.log(stillOpenLine(run));
       return 0;
     }
-    if (run.status !== "paused-needs-input") {
+    if (replace) {
+      // (Track 169) Only a held run whose submission is not approved can have an answer replaced.
+      if ((run.status !== "paused-needs-input" && run.status !== "awaiting-approval") || run.submissionApprovedAt !== null) {
+        io.log(`Run ${ref(run.id)} is ${run.status}; only a held run whose submission is not approved can have an answer replaced.`);
+        return 1;
+      }
+    } else if (run.status !== "paused-needs-input") {
       io.log(`Run ${ref(run.id)} is ${run.status}; only paused runs take answers.`);
       return 1;
     }
@@ -343,7 +355,7 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       const given = useDraft ? suggestion : answer ?? "";
       let result: Awaited<ReturnType<typeof answerRunPause>>;
       try {
-        result = await answerRunPause(run.id, pause.fieldId, given, !once, { database });
+        result = await answerRunPause(run.id, pause.fieldId, given, !once, { database, replace });
       } catch (error) {
         io.log(error instanceof ZodError
           ? "Not answered: that answer is not valid for this question."
@@ -352,6 +364,7 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       }
       const label = labelOf(pause);
       const { outcome } = result;
+      if (replace) io.log(`Q${q} replaced: "${label}"`);
       if (outcome.saved && outcome.store === "question") {
         const note = outcome.status === "unchanged" ? " (unchanged)" : outcome.status === "replaced" ? " (replaces the earlier answer)" : "";
         io.log(`Q${q} saved for reuse${note}: "${label}"`);
@@ -366,7 +379,7 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       run = result.run;
       io.log(stillOpenLine(run));
     }
-    if (proceed || openNumbers(run).length === 0) {
+    if (proceed || (!replace && openNumbers(run).length === 0)) {
       let report: RunReport;
       try {
         report = await io.continueRun(run.id, { database, dataDir, voiceDrafter: null, pauseReviewer: null });
@@ -388,6 +401,8 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       } else if (report.run.status === "paused-needs-input") {
         io.log(stillOpenLine(report.run));
       }
+    } else if (replace) {
+      io.log("Not continued: add --continue to refill the form now.");
     } else {
       io.log("Not continued: answer the open questions, or add --continue to refill the form now.");
     }
