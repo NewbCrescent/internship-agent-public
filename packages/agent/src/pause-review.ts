@@ -34,6 +34,7 @@ import {
   formatFactValue,
   isDraftableQuestion,
   matchOfferedOption,
+  mentionsProtectedTopic,
   normalizeAnswerText,
   questionSaveBlocker,
   scopeKey,
@@ -303,7 +304,10 @@ export type SpanReviewContext = {
   today: string;
   /** Labels (spanRevocationEventDetail) whose derived answer the candidate revoked on this application. */
   revokedDetails: ReadonlySet<string>;
-  /** Values the missing-item text may not contain (basis values, the candidate's name, email, and phone); never sent. */
+  /**
+   * Values the missing-item text may not contain (basis values, the values of items left out of the basis for naming a
+   * protected topic (Track 166), the candidate's name, email, and phone); never sent.
+   */
   forbidden: readonly string[];
   /** The saved availability window the date-boundary check reads. */
   availability: AvailabilityWindow;
@@ -437,7 +441,10 @@ export async function applyPauseReview(
   const asked = (entry: Eligible, review: PauseReview | null, check: SpanCheck, verifier: SpanDecision["verifier"], refs: readonly string[]) => {
     if (!span?.enabled) return;
     const keyInput = { suggestedKey: entry.pause.suggestedKey, modelKey: review?.missingItemKey ?? null };
-    const item = cleanMissingItem(review?.missingItem ?? null, span.forbidden);
+    const raw = review?.missingItem ?? null;
+    // (Track 166) The whole model-written text is screened for a protected topic before cleanMissingItem clips it to 160
+    // characters, so a topic past the clip is never kept.
+    const item = raw !== null && mentionsProtectedTopic(raw) ? null : cleanMissingItem(raw, span.forbidden);
     const source = missingItemKeySource(keyInput)?.source;
     const key = missingItemKeyFor(keyInput);
     const record: SpanDecision = {
@@ -656,6 +663,7 @@ export function createPauseReviewer(deps: {
         revokedDetails: new Set(listApplicationEvents(deps.database, request.jobId).map((event) => event.detail ?? "")),
         forbidden: [
           ...basis.items.flatMap((item) => item.values),
+          ...basis.withheldValues,
           ...[candidate?.fullName, candidate?.preferredName, candidate?.email, candidate?.phone, candidate?.legalFirstName, candidate?.legalLastName]
             .filter((value): value is string => Boolean(value))
         ],

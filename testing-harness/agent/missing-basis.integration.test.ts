@@ -268,6 +268,7 @@ describe("missing basis items (Track 161)", () => {
     const tierA = heldRun(ws, fixtureJob(ws, "Fixture Stale Tier A"), [pause(KIT_ONE, "kit", { span: asked("fixture_kit", null, { tier: "A", check: "statement of fact" }) })]);
     const openEnded = heldRun(ws, fixtureJob(ws, "Fixture Stale Open Ended"), [pause(KIT_ONE, "kit", { span: asked(null, null, { tier: "open-ended", check: "open-ended" }) })]);
     const mapped = heldRun(ws, fixtureJob(ws, "Fixture Stale Mapped"), [pause(KIT_ONE, "kit", { span: asked(null, null, { check: "mapped question" }) })]);
+    const timeRelative = heldRun(ws, fixtureJob(ws, "Fixture Stale Time Relative"), [pause(KIT_ONE, "kit", { span: asked(null, null, { check: "time-relative standing" }) })]);
     const unmeasured = heldRun(ws, fixtureJob(ws, "Fixture Stale Unmeasured"), [pause(KIT_ONE, "kit")]);
     const noVersion = heldRun(ws, fixtureJob(ws, "Fixture Stale No Version"), [pause(KIT_ONE, "kit", { span: asked("fixture_kit", KIT_ITEM, { basisVersion: null }) })]);
 
@@ -276,8 +277,30 @@ describe("missing basis items (Track 161)", () => {
     saveQuestionAnswer(ws.database, { candidateId: LOCAL_CANDIDATE_ID, question: "Which fixture robot do you build with?", answerKind: "text", answer: "Fixture Rover", sourceRunId: null });
     const stale = staleSpanRuns(ws.database).map((entry) => entry.run.id);
     expect(stale).toEqual([current.id]);
-    for (const run of [tierA, openEnded, mapped, unmeasured, noVersion]) expect(stale).not.toContain(run.id);
+    for (const run of [tierA, openEnded, mapped, timeRelative, unmeasured, noVersion]) expect(stale).not.toContain(run.id);
     expect(rankMissingBasisItems(ws.database).staleRuns).toBe(1);
+    ws.database.close();
+  });
+
+  it("never lists or ranks a missing item whose text or key names a protected topic; it is counted as self-identification (Track 166)", async () => {
+    const ws = workspace();
+    heldRun(ws, fixtureJob(ws, "Fixture Protected Item"), [
+      pause("Which fixture club do you lead?", "club", { fieldKind: "text", options: undefined, span: asked(null, "Does the candidate lead a veterans' club?") }),
+      pause("Which fixture society do you chair?", "society", { fieldKind: "text", options: undefined, span: asked("fixture_society", "Is the candidate in a disability advocacy society?") }),
+      pause("Which fixture team do you coach?", "team", { fieldKind: "text", options: undefined, span: asked("veteran_team", null) }),
+      pause(KIT_ONE, "kit", { span: asked("fixture_kit", KIT_ITEM) })
+    ]);
+    const ranking = rankMissingBasisItems(ws.database);
+    expect(ranking.items.map((item) => item.id)).toEqual(["key:fixture_kit"]);
+    expect(ranking.items[0]).toMatchObject({ fullyUnblocked: 0, partlyUnblocked: 1 });
+    expect(ranking.selfIdentification).toEqual({ questions: 3, applications: 1 });
+    const output: string[] = [];
+    expect(await runQuestionsSpanCommand(["--report", "--profile", "demo"], {
+      openReadOnly: () => ws.database, closeReadOnly: () => {}, log: (line) => output.push(line), env: {}
+    })).toBe(0);
+    for (const text of [JSON.stringify(ranking), JSON.stringify(await listMissingInfo(ws.database)), output.join("\n")]) {
+      expect(text).not.toMatch(/veteran|disabilit|fixture_society/i);
+    }
     ws.database.close();
   });
 });
@@ -366,6 +389,28 @@ describe("the pipeline pass's span re-check (Track 161)", () => {
     const calls = model.requests.length;
     expect(await passSpanRecheck(ws.database, { env: {}, provider: () => model.provider })).toBeNull();
     expect(model.requests).toHaveLength(calls);
+    ws.database.close();
+  });
+
+  it("counts a run that changed while it was checked only as changed (Track 166)", async () => {
+    const ws = workspace();
+    createResumeEntry(ws.database, {
+      candidateId: LOCAL_CANDIDATE_ID, section: "experience", source: { kind: "user" }, reviewStatus: "APPROVED",
+      content: {
+        title: "Fixture Code Academy", role: "Programming Tutor", linkLabel: null, linkUrl: null, location: "Example City, CA", dateText: "2024 - 2025",
+        bullets: ["Taught weekly Python lessons to middle school students."], startMonth: "2024-06", endMonth: "2025-08", isCurrent: false
+      }
+    });
+    const tutorRun = heldRun(ws, fixtureJob(ws, "Fixture Changing Tutor"), [
+      pause(TUTOR, "tutor", { fieldKind: "select", options: ["Yes", "No"], span: asked(null, "Has the candidate tutored?") })
+    ], { updatedAt: "2026-12-01T00:00:00.000Z" });
+    const changing = fakeModel((input) => {
+      updateBrowserRun(ws.database, tutorRun.id, {});
+      return reviewOf(input);
+    });
+    expect(await passSpanRecheck(ws.database, { env: {}, provider: () => changing.provider }))
+      .toBe("Span answering: looked again at 1 held application(s) whose saved information changed: 0 question(s) derived from your saved information, 0 left to you, 1 changed while checking.");
+    expect(getBrowserRun(ws.database, tutorRun.id)!.pauses[0]!.status).toBe("open");
     ws.database.close();
   });
 });

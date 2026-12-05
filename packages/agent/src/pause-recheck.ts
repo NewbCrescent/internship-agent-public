@@ -15,7 +15,6 @@ import {
   isWorkdayRequiredFieldPause,
   mentionsProtectedTopic,
   questionReuseBlocked,
-  questionTextOf,
   STANDARD_ANSWER_KEYS,
   textMessageTopic,
   type BrowserField,
@@ -181,7 +180,9 @@ export function fillTimeoutStop(pause: PauseRecord): boolean {
 export function pauseReviewEligible(pause: PauseRecord, field: BrowserField): boolean {
   // (Track 160) A question naming a protected self-identification topic (gender, race or ethnicity, veteran or military
   // status, disability, sexual orientation, transgender identity), even outside an EEO section, never reaches any model call.
-  if (mentionsProtectedTopic(questionTextOf(field), field.options ?? [])) return false;
+  // (Track 166) The label, the whole text (fullLabel), and the options are each checked, so a benign whole text never
+  // hides a label naming such a topic.
+  if (mentionsProtectedTopic(field.label, field.options ?? []) || (field.fullLabel !== undefined && mentionsProtectedTopic(field.fullLabel))) return false;
   // (Track 122) The AI review never sees a Workday error pause.
   if (isWorkdayErrorPauseId(pause.fieldId)) return false;
   if (!stopEligible(pause)) return false;

@@ -23,7 +23,8 @@ import {
  * approved resume entries and their bullets; and coursework. Never the name, contact details, address lines, postal
  * code, high school, any ID, sensitive or protected values, secrets, or browser state; never preferences ("Preferences
  * are not application answers"). Each item has a stable id and a citation ref `<stable id>#<sha256 of its text, first
- * 16 hex>`, so a derivation whose cited item changed or vanished is caught.
+ * 16 hex>`, so a derivation whose cited item changed or vanished is caught. (Track 166) Any item whose text or values name
+ * a protected self-identification topic is left out; its values are kept only to keep them out of missing-item text.
  */
 
 export type SpanBasisItem = {
@@ -39,7 +40,12 @@ export type SpanBasisItem = {
   derive?: SpanDerivable;
 };
 
-export type SpanBasis = { items: SpanBasisItem[]; version: string };
+export type SpanBasis = {
+  items: SpanBasisItem[];
+  version: string;
+  /** (Track 166) The values of items left out because they name a protected self-identification topic: never sent to a model; only kept out of missing-item text. */
+  withheldValues: string[];
+};
 
 const REF_MAX = 160;
 
@@ -50,12 +56,19 @@ function hash16(text: string): string {
 /** The basis for a question context; pure apart from reading the saved information. */
 export function buildSpanBasis(database: DatabaseSync, candidateId: string, context: QuestionContext): SpanBasis {
   const items: SpanBasisItem[] = [];
+  const withheld: string[] = [];
   const add = (stableId: string, kind: SpanBasisKind, text: string, values: Array<string | null | undefined>, derive?: SpanDerivable) => {
     const flat = text.replace(/\s+/g, " ").trim();
     const ref = `${stableId}#${hash16(flat)}`;
     // A ref over the schema's length is never cited: the item is left out.
     if (ref.length > REF_MAX || !flat) return;
     const kept = [...new Set(values.map((value) => value?.trim() ?? "").filter((value) => value !== ""))];
+    // (Track 166) An item whose text or values name a protected self-identification topic (a bullet about a veterans'
+    // group, an entry at a disability organization, a course title naming gender) never enters the basis.
+    if (mentionsProtectedTopic(flat) || kept.some((value) => mentionsProtectedTopic(value))) {
+      withheld.push(...kept);
+      return;
+    }
     items.push({ ref, stableId, kind, text: flat, values: kept, ...(derive ? { derive } : {}) });
   };
 
@@ -130,7 +143,7 @@ export function buildSpanBasis(database: DatabaseSync, candidateId: string, cont
   }
 
   const version = hash16(items.map((item) => `${item.stableId}\u0000${item.text}`).sort().join("\n"));
-  return { items, version };
+  return { items, version, withheldValues: [...new Set(withheld)] };
 }
 
 /** Whether every cited ref is still in the basis with the same text (same stable id and hash), and at least one is cited. */

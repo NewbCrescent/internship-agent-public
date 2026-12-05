@@ -11,6 +11,7 @@ import type { ModelProvider, ModelTask } from "./model/provider";
  * and offered options, the proposed answer, and the basis items the answer cites (no posting, no other saved
  * information), and must agree. A disagreement, an unsure verdict, a missing verdict, or any failure sends the
  * question to the candidate. One call per review batch, tier cheap, recorded in model_invocations (failures too).
+ * (Track 166) Two different verdicts for the same item count as unsure; a repeated identical verdict counts once.
  */
 
 export const SPAN_VERIFY_TASK: ModelTask = "application.span_verify";
@@ -40,7 +41,10 @@ export type SpanVerifyItem = {
   cited: Array<{ id: string; text: string }>;
 };
 
-/** Verdicts by item id for one batch; every item gets one (a missing verdict or a failure is "unsure"). */
+/**
+ * Verdicts by item id for one batch; every item gets one (a missing verdict or a failure is "unsure"; (Track 166) two
+ * different verdicts for the same item are "unsure", a repeated identical verdict counts once).
+ */
 export type SpanVerifier = (jobId: string, items: readonly SpanVerifyItem[]) => Promise<Map<string, SpanVerdict>>;
 
 function clip(text: string, max: number): string {
@@ -81,12 +85,15 @@ export function createSpanVerifier(deps: {
         task: SPAN_VERIFY_TASK, tier: "cheap", model: result.model, jobId, inputTokens: result.inputTokens,
         outputTokens: result.outputTokens, durationMs: result.durationMs, outcome: "succeeded"
       });
-      const seen = new Set<string>();
+      const given = new Map<string, SpanVerdict>();
+      const conflicted = new Set<string>();
       for (const entry of result.value.verdicts) {
-        if (!verdicts.has(entry.id) || seen.has(entry.id)) continue;
-        seen.add(entry.id);
-        verdicts.set(entry.id, entry.verdict);
+        if (!verdicts.has(entry.id)) continue;
+        const earlier = given.get(entry.id);
+        if (earlier === undefined) given.set(entry.id, entry.verdict);
+        else if (earlier !== entry.verdict) conflicted.add(entry.id);
       }
+      for (const [id, verdict] of given) verdicts.set(id, conflicted.has(id) ? "unsure" : verdict);
     } catch {
       record({ task: SPAN_VERIFY_TASK, tier: "cheap", model: "unavailable", jobId, inputTokens: 0, outputTokens: 0, durationMs: 0, outcome: "failed" });
     }

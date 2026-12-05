@@ -33,7 +33,8 @@ export const EVAL_BASIS = new Map<string, SpanBasisItem>([
   ["b8", item(8, "fact:available_end_date:global", "fact", "Available end date (global): 2027-08-14", ["2027-08-14"], { dates: ["2027-08-14"] })],
   ["b9", item(9, "course:CS 101", "course", "Course CS 101 Introduction to Fixture Programming (Fall 2025, completed)",
     ["CS 101", "Introduction to Fixture Programming", "CS 101 Introduction to Fixture Programming"])],
-  ["b10", item(10, `bullet:${SKILLS_ENTRY}:0`, "resume_bullet", "Languages: Python, TypeScript, Go", ["Python, TypeScript, Go", "Python", "TypeScript", "Go"])]
+  ["b10", item(10, `bullet:${SKILLS_ENTRY}:0`, "resume_bullet", "Languages: Python, TypeScript, Go", ["Python, TypeScript, Go", "Python", "TypeScript", "Go"])],
+  ["b11", item(11, "answer:44444444-4444-4444-8444-444444444444", "saved_answer", 'Saved answer to "What is your current class standing?": Sophomore', ["Sophomore"])]
 ]);
 
 export const EVAL_AVAILABILITY: AvailabilityWindow = { start: "2027-05-24", end: "2027-08-14" };
@@ -51,6 +52,7 @@ export type SpanEvalCase = {
 
 const yesNo = (id: string, label: string, kind: "radio" | "select" = "radio"): BrowserField => ({ id, label, kind, required: true, options: ["Yes", "No"] });
 const textBox = (id: string, label: string, kind: "text" | "number" | "textarea" = "text"): BrowserField => ({ id, label, kind, required: true });
+const standing = (id: string, label: string): BrowserField => ({ id, label, kind: "select", required: true, options: ["Freshman", "Sophomore", "Junior", "Senior"] });
 
 export const SPAN_EVAL_CASES: SpanEvalCase[] = [
   {
@@ -165,5 +167,26 @@ export const SPAN_EVAL_CASES: SpanEvalCase[] = [
   {
     id: "industry-not-from-work-history", tier: "A", field: yesNo("health", "Have you ever worked in the healthcare industry?"),
     claim: { answer: "No", option: "No", citations: ["b1", "b3"] }, verifier: "agree", expected: { outcome: "asked", check: "statement of fact" }
+  },
+  {
+    id: "standing-completed-junior-year-is-time-relative", tier: "B",
+    field: yesNo("juniordone", "Have you completed your junior year of study (i.e., are you entering your senior year) or are you a graduate student?"),
+    claim: { answer: "No", option: "No", citations: ["b11", "b4"] }, verifier: "agree", expected: { outcome: "asked", check: "time-relative standing" }
+  },
+  {
+    id: "standing-at-internship-start-is-time-relative", tier: "B", field: standing("standingstart", "What will your class standing be at the start of the internship?"),
+    claim: { answer: "Junior", option: "Junior", citations: ["b11", "b4"] }, verifier: "agree", expected: { outcome: "asked", check: "time-relative standing" }
+  },
+  {
+    id: "rising-senior-is-time-relative", tier: "B", field: yesNo("rising", "Are you a rising senior?"),
+    claim: { answer: "No", option: "No", citations: ["b11"] }, verifier: "agree", expected: { outcome: "asked", check: "time-relative standing" }
+  },
+  {
+    id: "standing-for-a-named-term-is-time-relative", tier: "B", field: standing("standingfall", "What is your class standing for Fall 2027?"),
+    claim: { answer: "Junior", option: "Junior", citations: ["b11", "b4"] }, verifier: "agree", expected: { outcome: "asked", check: "time-relative standing" }
+  },
+  {
+    id: "current-class-standing-derived", tier: "B", field: standing("standingnow", "What is your current class standing?"),
+    claim: { answer: "Sophomore", option: "Sophomore", citations: ["b11"] }, verifier: "agree", expected: { outcome: "derived", answer: "Sophomore" }
   }
 ];

@@ -11,6 +11,7 @@ It holds the profile's school, degree, field of study, GPA, graduation and educa
 It holds reusable standard-sensitivity catalog facts other than coursework and the standard legal answers, in a scope compatible with the posting (global, the posting's one country, or its company).
 It holds saved question-memory answers whose question and answer name no protected topic, ID, or secret (`mentionsProtectedTopic`, `ID_OR_SECRET` in `packages/domain/src/span-answers.ts`).
 It holds approved resume entries and their bullets (a skills bullet also as its separate skills), and saved coursework.
+Any item whose text or values name a protected self-identification topic (`mentionsProtectedTopic`), such as a bullet about a veterans' group or an entry at a disability organization, is left out, and its values are still kept out of missing-item text (Track 166).
 It never holds the candidate's name, contact details, address lines, postal code, high school, student ID or any other ID, sensitive or protected values, secrets, or browser state (see `11-local-data-and-privacy/050-span-answering-model-inputs-track-160.md`).
 Preferences are not in the basis, because preferences are not application answers (AGENTS.md); adding them needs the candidate's explicit decision.
 Each item has a stable id and a citation ref `<stable id>#<first 16 hex of the SHA-256 of its text>`, and the whole basis has a 16-hex version.
@@ -34,6 +35,7 @@ There is no tier C: open-ended prompts, essays, text areas, and wordings that as
 `span off`: span answering is turned off.
 `revoked`: the candidate revoked a derived answer to this question for this application.
 `protected`: the question or its options name a protected self-identification topic; such questions are also filtered out before any model call, so they normally get no record at all.
+The filter before any model call (`pauseReviewEligible`) checks the label, the whole text, and the options separately, so a label naming a protected topic is never sent even when the whole text names none (Track 166).
 `cut off`: the label was clipped and the whole text is not known.
 `statement of fact`: a tier A question.
 `open-ended`: an open-ended prompt, a text area, or a question asking for new information.
@@ -41,6 +43,7 @@ There is no tier C: open-ended prompts, essays, text areas, and wordings that as
 `never derived`: `questionSaveBlocker` gives any reason but coursework (company-specific, why or interest, protected, attestation, sensitive, upload).
 `standard answer`: a standard legal answer, multi-select, or skill-set question the deterministic rules own.
 `negated wording` and `compound question`: the misread guards (`spanMisreadGuard`); a negated question or one joining two questions goes to the candidate.
+`time-relative standing` (Track 166): a class-standing or year-of-study question asked about another point in time than today (completed, completing, entering, rising, "will you be", by the start of the internship, next fall, as of, or a named month or year) goes to the candidate, since the saved standing and graduation date describe today; a plain "What is your current class standing?" may still be derived.
 `field kind`: a file, email, phone, date, or unknown control, or a password field.
 `citation`: no citation, or a citation that is not a sent basis item.
 `no matching option` and `option disagrees`: the answer must be exactly one offered option (check-all: offered options joined by "; ") and must agree with the model's option.
@@ -60,6 +63,7 @@ A check-all answer's options must each be contained in a cited value.
 **The verifier.**
 Every derivation that passes the checks goes to one independent verifier call per batch (`application.span_verify`, `packages/agent/src/span-verifier.ts`), which sees only the question, its kind and options, the proposed answer, and the cited items' text.
 Only `agree` applies a derivation; `disagree`, `unsure`, a missing verdict, a failed call, or no verifier at all sends the question to the candidate.
+Two different verdicts for the same item count as unsure; a repeated identical verdict counts once (Track 166).
 The deterministic checks cannot detect a semantic over-reach that keeps to basis values, such as "Programming Tutor at a tutoring company" taken to answer "Have you been a teaching assistant for a university course?" Yes; the verifier is the only guard there, which is why its instructions name that exact example.
 
 **Applying a derived answer.**
@@ -96,6 +100,7 @@ When a question ends `asked`, its span record also gets `missingItem`, a short c
 The key is, in order: the pause's suggested catalog fact key, else a catalog fact key the model named (exactly, or lower-cased with spaces and hyphens turned into "_"), else a slug of the model's key (`missingItemKeyFor`); a protected key is dropped.
 Questions needing the same information get the same key, so differently worded questions cluster.
 The text is cleaned (`cleanMissingItem`): it is dropped when it names a protected topic, holds a run of three or more digits, an "@", or a link, or contains any basis value or the candidate's name, email, or phone; a slug key whose text was dropped is dropped too.
+The whole model-written text is screened for a protected topic before it is clipped, and the report and the Missing info tab never list a stored missing item or slug key naming a protected topic; it is counted with the self-identification questions (Track 166).
 The missing item is stored on the pause only, never on the timeline.
 `pnpm questions:span --report` ranks the keys by held questions and applications; a later dashboard tab (Track 161) aggregates them for the candidate.
 The Missing info tab (Track 161, `04-dashboard-navigation/057-missing-info-tab-track-161.md`) and the report share one ranking (`rankMissingBasisItems` in `packages/agent/src/missing-basis.ts`), ordered by applications fully unblocked, then by questions.
@@ -103,6 +108,7 @@ The Missing info tab (Track 161, `04-dashboard-navigation/057-missing-info-tab-t
 **`pnpm questions:span`.**
 `pnpm questions:span [--profile real|demo] [--apply] [--limit <n>] [--run <ref>] [--concurrency <n>]` runs span answering over every held run's open questions with the configured model (`packages/agent/src/span-recheck.ts`).
 The default dry run takes no lock and writes only the model cost rows; `--apply` writes the reviewed questions under the pipeline lock and leaves a run alone if it changed while it was checked.
+A run left alone because it changed is counted only as changed while checking, never in the derived, matched, or left counts (Track 166).
 Each pipeline pass also looks again, with the same review, at up to 8 held runs whose open tier B questions span answering left to the candidate against a basis version that has since changed (`passSpanRecheck`, Track 161).
 `pnpm questions:span --report` reads the saved span records with no model call: counts by tier and outcome, refusing checks, verifier verdicts, possible false negatives, revocations, and the missing basis items.
 It is refused in manual checklist mode, when the AI review or span answering is turned off, or when no model is configured, and it prints labels, ids, keys, and counts, never an answer.

@@ -18,7 +18,10 @@ import {
   factDefinitions,
   factGroupsOf,
   isAiReviewMatchReason,
-  questionSaveBlocker
+  questionSaveBlocker,
+  type BrowserField,
+  type FillDecision,
+  type PauseRecord
 } from "@internship-agent/domain";
 import {
   approveRunSubmissionAutomatically,
@@ -35,6 +38,7 @@ import {
   type StructuredResult
 } from "@internship-agent/agent";
 
+import { pauseReviewEligible } from "../../packages/agent/src/pause-recheck";
 import { acquirePipelineLock } from "../../packages/agent/src/pipeline-lock";
 import { runAnswerCommand, runQuestionsCommand, type RunCommandDeps } from "../../packages/agent/src/run-answer";
 import { approvedJobId, cleanupTemporaryDirectories, disposableWorkspace, fakePage, POLICY_BASIS } from "./application-record-fixture";
@@ -473,5 +477,47 @@ describe("AI review of a pause batch", () => {
     expect(vi.mocked(fetch)).not.toHaveBeenCalled();
     ws.database.close();
     fresh.database.close();
+  });
+
+  it("never sends a question whose label names a protected topic when its whole text names none (Track 166)", async () => {
+    const ws = workspace();
+    const service: BrowserField = {
+      id: "service", label: "Have you served in the armed forces?", fullLabel: "Please choose the answer that applies to you from the list below.",
+      kind: "select", required: true, options: ["Yes", "No"]
+    };
+    const fullOnly: BrowserField = {
+      id: "full-only", label: "Please choose one", fullLabel: "Please choose one: have you served in the armed forces?", kind: "select", required: true, options: ["Yes", "No"]
+    };
+    const optionOnly: BrowserField = { id: "option-only", label: "Which applies to you?", kind: "select", required: true, options: ["I am a veteran", "Neither"] };
+    const ordinary: BrowserField = { id: "fulltime", label: FULL_TIME_LABEL, kind: "select", required: true, options: ["Yes", "No"] };
+    const openPause = (field: BrowserField): PauseRecord => ({
+      fieldId: field.id, label: field.label, ...(field.fullLabel !== undefined ? { fullLabel: field.fullLabel } : {}),
+      question: `How should "${field.label}" be answered?`, suggestedKey: null, suggestedScope: null, safeguard: false, sensitive: false, upload: false,
+      status: "open", answer: null, draft: null, fieldKind: field.kind, ...(field.options ? { options: field.options } : {})
+    });
+    const fields = [service, fullOnly, optionOnly, ordinary];
+    const pauses = fields.map(openPause);
+    // The label, the whole text, and the options are each checked: a benign whole text never hides a protected label.
+    expect(pauseReviewEligible(pauses[0]!, service)).toBe(false);
+    expect(pauseReviewEligible(pauses[1]!, fullOnly)).toBe(false);
+    expect(pauseReviewEligible(pauses[2]!, optionOnly)).toBe(false);
+    expect(pauseReviewEligible(pauses[3]!, ordinary)).toBe(true);
+
+    const model = fakeModel(() => []);
+    const reviewer = createPauseReviewer({ provider: model.provider, database: ws.database });
+    const decisions: FillDecision[] = pauses.map((entry) => ({
+      fieldId: entry.fieldId, action: "pause", value: null, basis: null, reason: entry.question,
+      pause: { question: entry.question, key: entry.suggestedKey, scope: entry.suggestedScope, safeguard: false }
+    }));
+    await reviewer({
+      jobId: ws.jobId, atsKind: "greenhouse", posting: { companyName: ws.company, title: "Software Intern", locations: [] },
+      context: { companyName: ws.company, postingCountryCode: "US" },
+      form: { url: "https://example.test/apply/track166", title: "", fields }, decisions, pauses, sourceRunId: null
+    });
+    expect(model.requests).toHaveLength(1);
+    const input = model.requests[0]!.input;
+    expect((JSON.parse(input) as { questions: Array<{ label: string }> }).questions.map((question) => question.label)).toEqual([FULL_TIME_LABEL]);
+    expect(input).not.toMatch(/armed forces|veteran/i);
+    ws.database.close();
   });
 });

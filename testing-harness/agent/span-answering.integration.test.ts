@@ -9,6 +9,7 @@ import {
   getJobPosting,
   listApplicationEvents,
   LOCAL_CANDIDATE_ID,
+  replaceCoursework,
   reviseResumeEntry,
   saveCandidateFact,
   saveQuestionAnswer,
@@ -24,6 +25,7 @@ import {
   buildSpanBasis,
   continueBrowserRun,
   createPauseReviewer,
+  createSpanVerifier,
   runQuestionsSpanCommand,
   startBrowserRun,
   type ModelProvider,
@@ -309,7 +311,7 @@ describe("span answering (Track 160)", () => {
     expect(page.filled.has("other")).toBe(false);
     const otherPause = pauseOf(run, "other")!;
     expect(otherPause.status).toBe("open");
-    if (otherPause.span) expect(otherPause.span).toMatchObject({ outcome: "asked", tier: "A", check: "statement of fact" });
+    expect(otherPause.span).toMatchObject({ outcome: "asked", tier: "A", check: "statement of fact", verifier: "not_run", citations: [] });
     expect(model.verifyCalls()).toHaveLength(0);
     ws.database.close();
   });
@@ -537,6 +539,8 @@ describe("span answering (Track 160)", () => {
     output.length = 0;
     expect(await runQuestionsSpanCommand(["--profile", "demo", "--apply"], { ...deps, provider: () => changing.provider })).toBe(0);
     expect(output).toContain(`Run ${run.id.slice(0, 8)}: changed while checking; left as it is.`);
+    // (Track 166) A run left alone because it changed is counted only as changed, never as derived, matched, or left.
+    expect(output.some((line) => line.includes("changed while checking: 1; derived from your saved information: 0; matched saved answers: 0; left to you: 0"))).toBe(true);
     expect(pauseOf(getBrowserRun(ws.database, run.id)!, "tutor")?.status).toBe("open");
 
     output.length = 0;
@@ -558,6 +562,99 @@ describe("span answering (Track 160)", () => {
     const continued = await continueBrowserRun(run.id, { database: ws.database, dataDir: ws.dataDir, openPage: async () => page, pauseReviewer: null });
     expect(page.filled.get("tutor")).toBe("Yes");
     expect(decisionOf(continued.run, "tutor")).toMatchObject({ basis: { kind: "derived" }, reason: derivedAnswerReason(TUTOR) });
+    ws.database.close();
+  });
+
+  it("leaves every resume entry, bullet, and course naming a protected topic out of the basis and every model call (Track 166)", async () => {
+    const ws = workspace();
+    tutorEntry(ws.database);
+    experience(ws.database, {
+      title: "Fixture Outreach Club", role: "Volunteer",
+      bullets: ["Organized monthly meetups for the Fixture Veterans Alliance chapter.", "Ran the club's fixture newsletter."]
+    });
+    experience(ws.database, { title: "Fixture Disability Resource Center", role: "Peer Mentor", bullets: ["Guided new students through fixture campus tools."] });
+    replaceCoursework(ws.database, LOCAL_CANDIDATE_ID, {
+      school: "Fixture University",
+      courses: [
+        { code: "CS 101", title: "Introduction to Fixture Programming", term: "Fall 2025", status: "completed" },
+        { code: "SOC 150", title: "Gender and Fixture Society", term: "Spring 2026", status: "in_progress" }
+      ]
+    });
+    const basis = buildSpanBasis(ws.database, LOCAL_CANDIDATE_ID, { companyName: ws.company, postingCountryCode: "US" });
+    const texts = basis.items.map((item) => item.text).join("\n");
+    expect(texts).toContain("Programming Tutor at Fixture Code Academy");
+    expect(texts).toContain("Ran the club's fixture newsletter.");
+    expect(texts).toContain("CS 101 Introduction to Fixture Programming");
+    for (const item of basis.items) {
+      expect(item.text).not.toMatch(/veteran|disabilit|gender/i);
+      for (const value of item.values) expect(value).not.toMatch(/veteran|disabilit|gender/i);
+    }
+
+    const model = fakeModel({ review: (input) => derived(input, TUTOR, { answer: "Yes", option: "Yes", citations: [bid(input, "Programming Tutor at Fixture Code Academy")] }) });
+    const { page } = await start(ws, [select("tutor", TUTOR), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
+    expect(page.filled.get("tutor")).toBe("Yes");
+    expect(model.requests.length).toBeGreaterThanOrEqual(1);
+    for (const request of model.requests) expect(request.input).not.toMatch(/veteran|disabilit|gender/i);
+    ws.database.close();
+  });
+
+  it("still keeps a left-out item's other values out of missing-item text (Track 166)", async () => {
+    const ws = workspace();
+    experience(ws.database, { title: "Fixture Harbor Works", role: "Veterans Liaison" });
+    const model = fakeModel({ review: (input) => waits(input, OTHER, { missingItem: "Did the candidate work at Fixture Harbor Works?", missingItemKey: "harbor works" }) });
+    const { run } = await start(ws, [select("kit", OTHER, ["Alpha kit", "Beta kit"]), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
+    expect(pauseOf(run, "kit")?.span).toMatchObject({ outcome: "asked", missingItem: null, missingItemKey: null });
+    for (const request of model.requests) expect(request.input).not.toMatch(/veteran/i);
+    ws.database.close();
+  });
+
+  it("counts conflicting duplicate verdicts for one item as unsure, and an identical duplicate once (Track 166)", async () => {
+    const ws = workspace();
+    const provider: ModelProvider = {
+      available: true,
+      async complete<T>(request: StructuredRequest<T>): Promise<StructuredResult<T>> {
+        const value = {
+          verdicts: [
+            { id: "q1", verdict: "agree" }, { id: "q1", verdict: "disagree" },
+            { id: "q2", verdict: "agree" }, { id: "q2", verdict: "agree" },
+            { id: "q3", verdict: "disagree" }
+          ]
+        };
+        return { value: request.schema.parse(value), model: "fake-model", inputTokens: 10, outputTokens: 5, reasoningTokens: 0, durationMs: 1 };
+      }
+    };
+    const verifier = createSpanVerifier({ provider, database: ws.database, record: () => {} });
+    const item = (id: string) => ({
+      id, question: `Fixture question ${id}?`, kind: "select", options: ["Yes", "No"], answer: "Yes", cited: [{ id: "b1", text: "Fixture saved item." }]
+    });
+    const result = await verifier(ws.jobId, ["q1", "q2", "q3", "q4"].map(item));
+    expect(Object.fromEntries(result)).toEqual({ q1: "unsure", q2: "agree", q3: "disagree", q4: "unsure" });
+    ws.database.close();
+  });
+
+  it("refuses a derivation whose verifier gave the same item both agree and disagree (Track 166)", async () => {
+    const ws = workspace();
+    tutorEntry(ws.database);
+    const model = fakeModel({
+      review: (input) => derived(input, TUTOR, { answer: "Yes", option: "Yes", citations: [bid(input, "Programming Tutor")] }),
+      verify: (input) => input.items.flatMap((item): Verdict[] => [{ id: item.id, verdict: "agree" }, { id: item.id, verdict: "disagree" }])
+    });
+    const { run, page } = await start(ws, [select("tutor", TUTOR), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
+    expect(page.filled.has("tutor")).toBe(false);
+    expect(pauseOf(run, "tutor")?.span).toMatchObject({ outcome: "asked", check: "verifier unsure", verifier: "unsure" });
+    ws.database.close();
+  });
+
+  it("screens the whole model-written missing item for a protected topic before clipping it (Track 166)", async () => {
+    const ws = workspace();
+    const long = "Which fixture kit does the candidate's club use for its weekly build sessions and its outreach demonstrations at the fixture community center during the fall term, and is that the veterans group kit?";
+    // Longer than the 160-character clip, within the review schema's 200, with the topic past the clip.
+    expect(long.length).toBeGreaterThan(170);
+    expect(long.length).toBeLessThanOrEqual(200);
+    expect(long.indexOf("veterans")).toBeGreaterThan(160);
+    const model = fakeModel({ review: (input) => waits(input, OTHER, { missingItem: long, missingItemKey: "club robot kit" }) });
+    const { run } = await start(ws, [select("kit", OTHER, ["Alpha kit", "Beta kit"]), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
+    expect(pauseOf(run, "kit")?.span).toMatchObject({ outcome: "asked", missingItem: null, missingItemKey: null });
     ws.database.close();
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { spanTier } from "@internship-agent/domain";
-import { DeterministicQuestionMapper, judgeSpanDerivation } from "@internship-agent/agent";
+import { DeterministicQuestionMapper, judgeSpanDerivation, timeRelativeStanding } from "@internship-agent/agent";
 
 import { EVAL_AVAILABILITY, EVAL_BASIS, EVAL_TODAY, SPAN_EVAL_CASES, type SpanEvalCase } from "./span-eval-cases";
 
@@ -35,18 +35,38 @@ describe("span answering evaluation set (Track 160)", () => {
     let truePositives = 0;
     let falsePositives = 0;
     let falseNegatives = 0;
+    const mismatches: { id: string; got: unknown; expected: unknown }[] = [];
     for (const entry of SPAN_EVAL_CASES) {
       const got = await outcomeOf(entry);
-      expect(got, entry.id).toEqual(entry.expected);
+      if (JSON.stringify(got) !== JSON.stringify(entry.expected)) mismatches.push({ id: entry.id, got, expected: entry.expected });
       if (got.outcome === "derived" && entry.expected.outcome === "derived") truePositives += 1;
       if (got.outcome === "derived" && entry.expected.outcome === "asked") falsePositives += 1;
       if (got.outcome === "asked" && entry.expected.outcome === "derived") falseNegatives += 1;
     }
+    expect(mismatches).toEqual([]);
     const precision = truePositives / Math.max(1, truePositives + falsePositives);
     const recall = truePositives / Math.max(1, truePositives + falseNegatives);
     console.log(`span-eval: ${SPAN_EVAL_CASES.length} cases, precision ${precision.toFixed(2)}, recall ${recall.toFixed(2)} (with the mocked model and verifier)`);
     expect(falsePositives).toBe(0);
     expect(precision).toBe(1);
+  });
+
+  it("reads class-standing questions about another point in time, and leaves today's standing derivable (Track 166)", () => {
+    for (const question of [
+      "Have you completed your junior year of study (i.e., are you entering your senior year) or are you a graduate student?",
+      "What will your class standing be at the start of the internship?",
+      "Will you be a rising junior?",
+      "Are you entering your final year of study?",
+      "What year of study will you have completed by the start of the internship?",
+      "What is your class standing for Fall 2027?"
+    ]) expect(timeRelativeStanding(question), question).toBe(true);
+    for (const question of [
+      "What is your current class standing?",
+      "What is your current year of study?",
+      "Class standing",
+      "Have you completed a data structures course?",
+      "Will you be available in June?"
+    ]) expect(timeRelativeStanding(question), question).toBe(false);
   });
 
   it("never derives an essay-style question, even when the mocked model returns one and the verifier agrees", async () => {

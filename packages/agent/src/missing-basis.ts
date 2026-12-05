@@ -27,7 +27,9 @@ import { buildSpanBasis } from "./span-basis";
  * (Track 161) Missing basis items: what saved information the questions held runs wait on would need, ranked for
  * `pnpm questions:span --report` and the dashboard's Missing info tab; and which held runs span answering should look at
  * again because their saved information changed. Read-only; no model call; never reads or returns an answer value.
- * Protected and sensitive questions (and protected catalog keys) are never listed, only counted.
+ * Protected and sensitive questions (and protected catalog keys) are never listed, only counted. (Track 166) So is a
+ * question whose stored model-written missing item, or slug key, names a protected topic: never listed or ranked by its
+ * content, counted with the self-identification questions.
  */
 
 export type MissingBasisMember = { runId: string; jobId: string; fieldId: string; number: number; label: string };
@@ -113,7 +115,7 @@ export function spanReviewRequest(database: DatabaseSync, run: BrowserRun): Paus
 // Refusals that depend only on the question, never on the basis: a changed basis cannot change them.
 const QUESTION_ONLY_CHECKS = new Set([
   "revoked", "protected", "cut off", "statement of fact", "open-ended", "mapped question", "never derived", "standard answer",
-  "negated wording", "compound question", "field kind"
+  "negated wording", "compound question", "time-relative standing", "field kind"
 ]);
 
 function basisDependent(span: SpanDecision): boolean {
@@ -127,11 +129,19 @@ function protectedKey(key: string | null | undefined): boolean {
   return parsed.success && factDefinitions[parsed.data].sensitivity === "protected";
 }
 
+/** (Track 166) A stored model-written missing item, or a slug key, that names a protected topic: never listed or ranked by its content. */
+function protectedMissingItem(span: SpanDecision | undefined): boolean {
+  if (!span) return false;
+  return (typeof span.missingItem === "string" && mentionsProtectedTopic(span.missingItem))
+    || (typeof span.missingItemKey === "string" && mentionsProtectedTopic(span.missingItemKey.replace(/_/g, " ")));
+}
+
 function isProtectedPause(pause: PauseRecord): boolean {
   return pause.sensitive
     || mentionsProtectedTopic(pause.label, pause.options ?? [])
     || (pause.fullLabel !== undefined && mentionsProtectedTopic(pause.fullLabel))
-    || protectedKey(pause.span?.missingItemKey);
+    || protectedKey(pause.span?.missingItemKey)
+    || protectedMissingItem(pause.span);
 }
 
 type Group = { id: string; key: string | null; text: string | null };

@@ -270,9 +270,6 @@ export async function runQuestionsSpanCommand(argv: string[], deps: Partial<Ques
           continue;
         }
         const summary = runLine(database, outcome.run, outcome.pauses);
-        derived += summary.derived;
-        matched += summary.matched;
-        left += summary.left;
         if (flags.apply) {
           if (!applyRunOutcome(database, outcome)) {
             changed += 1;
@@ -281,6 +278,10 @@ export async function runQuestionsSpanCommand(argv: string[], deps: Partial<Ques
           }
           written += 1;
         }
+        // (Track 166) A run left alone because it changed while it was checked is counted only as changed.
+        derived += summary.derived;
+        matched += summary.matched;
+        left += summary.left;
         io.log(summary.line);
       }
       const verb = flags.apply ? "" : "would be ";
@@ -348,7 +349,7 @@ export function printSpanReport(log: (line: string) => void, database: DatabaseS
  * --apply`, at most `limit` held runs whose open tier B questions span answering left to the candidate against a basis
  * that has since changed (staleSpanRuns). It takes no lock itself and returns one labels-free line of counts, or null
  * when it is off (manual checklist mode, the AI review or span answering turned off) or nothing changed; then no model
- * is called.
+ * is called. (Track 166) A run that changed while it was checked is counted only as changed, never as derived or left.
  */
 export async function passSpanRecheck(database: DatabaseSync, options: {
   env?: Record<string, string | undefined>;
@@ -381,9 +382,12 @@ export async function passSpanRecheck(database: DatabaseSync, options: {
       continue;
     }
     const summary = runLine(database, outcome.run, outcome.pauses);
+    if (!applyRunOutcome(database, outcome)) {
+      changed += 1;
+      continue;
+    }
     derived += summary.derived;
     left += summary.left;
-    if (!applyRunOutcome(database, outcome)) changed += 1;
   }
   return `Span answering: looked again at ${work.length} held application(s) whose saved information changed: ${derived} question(s) derived from your saved information, ${left} left to you`
     + (failed > 0 ? `, ${failed} could not be checked` : "")
