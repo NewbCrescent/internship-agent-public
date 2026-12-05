@@ -154,7 +154,7 @@ export function atsTenant(url: string): string | null {
 }
 
 /** The label before the public suffix (naive: foo.com → foo, foo.co.uk → foo). */
-function registrableLabel(domain: string): string {
+export function registrableLabel(domain: string): string {
   const labels = domain.split(".").filter(Boolean);
   if (labels.length < 2) return "";
   const last = labels[labels.length - 1] ?? "";

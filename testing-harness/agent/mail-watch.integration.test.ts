@@ -344,6 +344,48 @@ describe("submission receipt checks", () => {
     expect(await receiptResult([{ ...receipt, subject: "Acme Robotics", body: "Thank you for your interest in Acme Robotics!" }], [attempt])).toBe("absent");
     expect(await receiptResult([{ ...receipt, subject: "Acme Robotics", body: "Your application is in progress. Finish it any time." }], [attempt])).toBe("absent");
   });
+
+  /**
+   * Track 163: an employer that sends its Workday receipts from its own domain, named like its Workday tenant but not
+   * like its company name (fictional "FDC" at tenant "fixturedatacenters"; modelled on a receipt seen 2026-12-04).
+   */
+  const workdayAttempt: ApplicationReceiptAttempt = {
+    ...attempt, companyName: "FDC", title: "Data Center Operations Intern", atsKind: "workday",
+    sourceUrl: "https://fixturedatacenters.wd5.myworkdayjobs.com/en-US/FDC_Careers/job/Fixture-City/Data-Center-Operations-Intern",
+    applicationUrl: "https://fixturedatacenters.wd5.myworkdayjobs.com/en-US/FDC_Careers/job/Fixture-City/Data-Center-Operations-Intern/apply"
+  };
+  const tenantReceipt: Draft = {
+    fromAddress: "recruiting@jobalerts.talentacquisition.fixturedatacenters.com", fromName: "Recruiting",
+    receivedAt: new Date("2026-11-22T10:05:00Z"), subject: "We have received your application!",
+    body: "Hello, We have received your application! Our recruiting team will review it soon."
+  };
+
+  it("confirms a Workday receipt from the employer's own domain named like its Workday tenant, sent after the attempt", async () => {
+    expect(await receiptResult([tenantReceipt], [workdayAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...tenantReceipt, fromAddress: "recruiting@fixture-datacenters.com" }], [workdayAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...tenantReceipt, receivedAt: new Date("2026-11-22T09:00:00Z") }], [workdayAttempt])).toBe("absent");
+  });
+
+  it.each([
+    ["a brand that contains the tenant", "recruiting@fixturedatacentersx.com"],
+    ["a lookalike brand", "recruiting@evil-fixturedatacenters.com"],
+    ["a brand the tenant contains", "recruiting@fixturedata.com"],
+    ["the tenant as a subdomain of another brand", "recruiting@fixturedatacenters.evil.com"]
+  ])("does not trust %s as the Workday tenant's sender", async (_name, fromAddress) => {
+    expect(await receiptResult([{ ...tenantReceipt, fromAddress }], [workdayAttempt])).toBe("absent");
+  });
+
+  it("does not count a Workday tenant shorter than 4 characters, or a tenant on a non-Workday host", async () => {
+    const short: ApplicationReceiptAttempt = {
+      ...workdayAttempt, sourceUrl: "https://fdc.wd5.myworkdayjobs.com/en-US/FDC_Careers/job/Fixture-City/Data-Center-Operations-Intern",
+      applicationUrl: null
+    };
+    expect(await receiptResult([{ ...tenantReceipt, fromAddress: "recruiting@fdc.com" }], [{ ...short, companyName: "Fixture Holdings" }])).toBe("absent");
+    const greenhouse: ApplicationReceiptAttempt = {
+      ...workdayAttempt, atsKind: "greenhouse", sourceUrl: "https://boards.greenhouse.io/fixturedatacenters/jobs/123456", applicationUrl: null
+    };
+    expect(await receiptResult([tenantReceipt], [greenhouse])).toBe("absent");
+  });
 });
 
 describe("Gmail IDLE watcher", () => {

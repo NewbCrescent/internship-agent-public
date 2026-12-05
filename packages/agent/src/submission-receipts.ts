@@ -8,7 +8,9 @@ import type { WorkspaceProfile } from "@internship-agent/domain";
 
 import { refreshApplicationHolds } from "./application-holds";
 import type { MailSession, MailSessionFactory } from "./mail-watch";
-import { ATS_DOMAINS, atsTenant, companyKey, mailItemKey, senderDomain, verificationSubject, type MailHeader } from "./mail-outcomes";
+import {
+  ATS_DOMAINS, atsTenant, companyKey, mailItemKey, registrableLabel, senderDomain, verificationSubject, type MailHeader
+} from "./mail-outcomes";
 
 const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your application|your application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|your application is in(?=[,.!]))\b/i;
 const NON_RECEIPT = /\b(?:verify (?:your )?(?:account|e-?mail)|verification code|activate your account|confirm your email|reset your password|application (?:is |was |has been )?(?:not (?:yet )?(?:received|submitted)|incomplete|unsubmitted)|(?:not|never|no|haven[’']t|hasn[’']t) (?:yet )?(?:received your application|application received|submitted)|(?:once|if|after) we (?:have )?received your application|finish (?:your|the) application|complete your application)\b/i;
@@ -38,7 +40,24 @@ function host(url: string | null): string {
   return url ? (URL.parse(url)?.hostname ?? "").replace(/^(?:www|career|careers|jobs)\./, "") : "";
 }
 
+/**
+ * An employer that sends its Workday receipts from its own domain, named like its Workday tenant (Track 163): the
+ * sender's registrable label (hyphens dropped) equals the tenant (`atsTenant`, at least 4 characters) of the attempt's
+ * source or application URL on a `myworkdayjobs.com` host. A label that only contains the tenant, or the reverse, does not count.
+ */
+function workdayTenantSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
+  if (domain === "" || ATS_DOMAINS.some((known) => domainMatches(domain, known))) return false;
+  const brand = registrableLabel(domain).replace(/[^a-z0-9]/g, "");
+  return brand.length >= 4 && [attempt.sourceUrl, attempt.applicationUrl].some((url) => {
+    // atsTenant reads tenants on other ATS hosts too, and none on myworkdaysite.com (its tenant is in the path).
+    if (!url || !domainMatches(URL.parse(url)?.hostname.toLowerCase() ?? "", "myworkdayjobs.com")) return false;
+    const tenant = atsTenant(url);
+    return tenant !== null && tenant.length >= 4 && tenant === brand;
+  });
+}
+
 function employerSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
+  if (workdayTenantSender(domain, attempt)) return true;
   const careerHost = host(attempt.companyCareersUrl);
   const name = companyKey(attempt.companyName).replace(/ /g, "");
   return [careerHost, host(attempt.sourceUrl), host(attempt.applicationUrl)].some((employer) => {
