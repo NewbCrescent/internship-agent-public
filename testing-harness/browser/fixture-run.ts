@@ -28,7 +28,8 @@ import {
   planAutofill,
   recognizeCurrentForm,
   renderHtmlToPdf,
-  submitAndConfirm
+  submitAndConfirm,
+  WORKDAY_PROMPT_NOT_KEPT_REASON
 } from "@internship-agent/browser";
 import { WORKDAY_REQUIRED_QUESTION_PREFIX, type ApplicationHistory, type EducationRow, type ResumeDocument } from "@internship-agent/domain";
 import { renderResumeDocumentHtml } from "@internship-agent/resume";
@@ -416,6 +417,47 @@ async function main(): Promise<void> {
     highSchoolRows(realState.education).length) {
     failures.push(`workday real widgets: education rows not entered as recorded: ${JSON.stringify(realState.education)}`);
   }
+
+  // (Track 157) fixture: modelled. The 2026-12-01/02 runs on swib.wd12, eversource.wd1 and generalmotors.wd5 left
+  // "How Did You Hear About Us?" empty and paused "the page did not accept the value" although the rule picked an
+  // offered category. Assumed cause (no sub-list capture survived): each category's only child carries the category's
+  // own name, so the old code read the sub-list as empty (nothing new on screen) and threw. ?source=same-name models
+  // swib.wd12's five categories that way; the walk now takes the redrawn sub-list and keeps "Other". ?source=empty is a
+  // category that opens nothing: the pause names that step.
+  const pauseText = (walk: Awaited<ReturnType<typeof walkWorkdayApplication>>) => walk.pauses
+    .filter((pause) => pause.status === "open").map((pause) => `${pause.fieldId}: ${pause.question}`).join(" | ");
+  const sourceFieldId = "My Information::formField-source";
+  const sameNameTab = await launched.newPage();
+  sameNameTab.setDefaultTimeout(10_000);
+  await sameNameTab.goto(`${workdayUrl}?widgets=real&source=same-name`);
+  const sameNameWorkday = createWorkdayPage(sameNameTab);
+  await sameNameWorkday.enterApplication();
+  const sameNameWalk = await walkWorkdayApplication(sameNameWorkday, planWorkday, { mode: "fill", history: twoCollegeOptions, maxSteps: 1 })
+    .catch((error: unknown) => {
+      failures.push(`workday same-name sources: the walk threw: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      return null;
+    });
+  const sameNameValues = await sameNameTab.evaluate(() => (window as unknown as { fixture: { values: Record<string, string> } }).fixture.values);
+  if (sameNameValues["formField-source"] !== "Other") {
+    failures.push(`workday same-name sources: "How did you hear" is ${JSON.stringify(sameNameValues["formField-source"])}, not Other${sameNameWalk ? ` (${pauseText(sameNameWalk)})` : ""}`);
+  }
+  const sameNamePause = sameNameWalk?.pauses.find((pause) => pause.status === "open" && pause.fieldId === sourceFieldId);
+  if (sameNamePause) failures.push(`workday same-name sources: the source prompt paused: ${sameNamePause.question}`);
+  const emptyTab = await launched.newPage();
+  emptyTab.setDefaultTimeout(10_000);
+  await emptyTab.goto(`${workdayUrl}?widgets=real&source=empty`);
+  const emptyWorkday = createWorkdayPage(emptyTab);
+  await emptyWorkday.enterApplication();
+  const emptyWalk = await walkWorkdayApplication(emptyWorkday, planWorkday, { mode: "fill", history: twoCollegeOptions, maxSteps: 1 })
+    .catch((error: unknown) => {
+      failures.push(`workday empty source category: the walk threw: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      return null;
+    });
+  const emptyValues = await emptyTab.evaluate(() => (window as unknown as { fixture: { values: Record<string, string> } }).fixture.values);
+  if (emptyWalk && !emptyWalk.pauses.some((pause) => pause.status === "open" && pause.fieldId === sourceFieldId && pause.question.includes(WORKDAY_PROMPT_NOT_KEPT_REASON))) {
+    failures.push(`workday empty source category: expected the source pause to name the step that failed, got ${emptyWalk.outcome} (${pauseText(emptyWalk)})`);
+  }
+  if (emptyValues["formField-source"]) failures.push(`workday empty source category: "How did you hear" is ${JSON.stringify(emptyValues["formField-source"])}, not unset`);
 
   // Synthetic, modeled on the Activision / xboxgaming.wd1 evidence (2026-11-25): every row's Field of Study is
   // required, and nothing saved states the second school's field of study. The walk asks that row's question

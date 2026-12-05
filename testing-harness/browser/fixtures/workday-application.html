@@ -136,6 +136,10 @@
     // visually hidden section text, each row is a role="group" labelled "<Name>-<n>-panel", and a Websites section
     // with a plain "Add" follows the resume; state.websites counts its rows.
     const ariaSections = params.get("sections") === "aria";
+    // (Track 157) ?source=same-name: modelled on swib.wd12 (its five captured source categories) and the eversource.wd1 /
+    // generalmotors.wd5 pauses of 2026-12-01/02: each category opens a sub-list whose only option carries the category's
+    // own name (assumed: no capture of a sub-list survived). ?source=empty: a category that opens nothing and keeps no choice.
+    const sourceMode = params.get("source");
     const ACCOUNTS_KEY = "fixture-workday-accounts";
     const SESSION_KEY = "fixture-workday-session";
     const readAccounts = () => JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || "{}");
@@ -209,11 +213,15 @@
           <ul data-automation-id="selectedItemList"${realWidgets ? ` role="listbox"` : ""}>${selected ? chip(selected) : ""}</ul>
         </div>
       </div>`;
-    const sourceTree = {
-      "A Fixture Employee Referred me": ["Employee Referral"],
-      "LinkedIn, Monster, Indeed or other Job Board": ["Dice", "Indeed", "LinkedIn"],
-      "Social Networks": ["Facebook", "X"]
-    };
+    const sourceTree = sourceMode === "same-name"
+      ? { "Direct Source": ["Direct Source"], "Other": ["Other"], "Referral": ["Referral"], "Social Media": ["Social Media"], "Website": ["Website"] }
+      : sourceMode === "empty"
+        ? { "Other": [] }
+        : {
+          "A Fixture Employee Referred me": ["Employee Referral"],
+          "LinkedIn, Monster, Indeed or other Job Board": ["Dice", "Indeed", "LinkedIn"],
+          "Social Networks": ["Facebook", "X"]
+        };
     const text = (id, label, type = "text") => `
       <div data-automation-id="${id}"><label for="${id}-input">${label}</label><input id="${id}-input" type="${type}" value="${state.values[id] || ""}"></div>`;
 

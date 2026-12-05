@@ -10,7 +10,11 @@ Fix (Track 88): when the saved answer matches no suggestion, `chooseSuggestion` 
 The run's decision keeps the saved answer as its value while the site gets the rule's pick.
 These are page-failure stops, which the stop re-check skips, so they clear on a re-fill, not on `pnpm questions:recheck`.
 Regressions: `pnpm test:browser-worker:fast` (`recognition-planner.test.ts`, the Track 88 how-heard test) and `pnpm test:browser:greenhouse` (`fixtures/ashby-hear-about.html`, modelled).
-Open until a live run on an Ashby how-heard type-ahead confirms it.
+Live confirmation (Track 157, 2026-12-04):
+Gecko Robotics runs <run id> and <run id> (2026-11-28, after the Track 88 merge <run id>) chose the Gecko how-heard type-ahead and were submitted.
+The same Reliable Robotics type-ahead was chosen in every run of its other posting since 2026-11-28 (latest <run id>, 2026-11-30), and ibotta's in <run id> (2026-12-04).
+No Ashby run has paused on a how-heard question since the merge.
+Two holds from before the merge (Reliable Robotics <run id>, 2026-11-27; Shield AI <run id>, 2026-11-28 13:03Z) clear on a retry (`pnpm pipeline:retry --run …`), not a code change.
 
 ## Refuted causes
 

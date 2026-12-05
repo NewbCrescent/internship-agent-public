@@ -1070,25 +1070,54 @@ async function openPromptOptions(page: Page, fieldId: string): Promise<string[]>
 const SUB_LIST_WAIT_MS = 5_000;
 const SUB_LIST_POLL_MS = 150;
 
+/** (Track 157) Why a Workday search-and-pick prompt kept no choice (the pause names the step that failed; never an option). */
+export const WORKDAY_PROMPT_OPTION_GONE_REASON = "the list no longer offered the planned option";
+export const WORKDAY_PROMPT_NOT_KEPT_REASON = "the list kept no choice and showed no further list";
+export const WORKDAY_PROMPT_SUB_LIST_UNUSABLE_REASON = "the sub-list offered only options the how-heard rule never picks";
+export const WORKDAY_PROMPT_TOO_DEEP_REASON = "the list kept no choice after three levels";
+
+/**
+ * (Track 157) The sub-list a category's click left on screen when none of its options is new: a shorter list, every
+ * option of which was on screen before, that still names the clicked category (a Workday source category whose only
+ * child carries its own name, "Other" > "Other": the assumed cause of the swib.wd12, eversource.wd1 and
+ * generalmotors.wd5 pauses, 2026-12-01/02); [] otherwise.
+ */
+export function redrawnPromptSubList(before: readonly string[], now: readonly string[], clicked: string): string[] {
+  const shown = new Set(before);
+  if (now.length === 0 || now.length >= before.length || !now.includes(clicked) || now.some((text) => !shown.has(text))) return [];
+  return [...now];
+}
+
 /**
  * Picks an option in a search-and-pick prompt. Workday prompts can be
  * hierarchical (a category opens a sub-list, drawn a moment after the click);
  * a sub-list is answered with the same "How did you hear about us?" rule,
  * which is the only prompt opened, among the options not on screen before the
- * click, outside picked items.
+ * click, outside picked items. (Track 157) When a category's click reveals no
+ * new option for the whole wait, a shorter redrawn list that still names the
+ * category (redrawnPromptSubList) is its sub-list; a prompt that keeps no
+ * choice throws FieldUnfillable with the step that failed.
  */
 async function choosePromptOption(page: Page, field: BrowserField, option: string): Promise<void> {
   const selected = page.locator(`[data-automation-id="${field.id}"] [data-automation-id="selectedItem"]`);
+  const fail = async (reason: string): Promise<never> => {
+    await closeWorkdayLists(page, true);
+    throw new FieldUnfillable(reason);
+  };
   let choices = await openPromptOptions(page, field.id);
-  let target: string | null = option;
-  for (let level = 0; level < 3 && target; level += 1) {
-    if (!choices.includes(target)) break;
-    const before = new Set(await workdayPromptOptions(page));
-    if (!(await pickWorkdayPromptOption(page, target))) break;
-    // A category opens a sub-list: answer it with the same rule, among the
-    // options the click revealed only, once they stop changing.
+  let target = option;
+  for (let level = 0; level < 3; level += 1) {
+    if (!choices.includes(target)) return fail(WORKDAY_PROMPT_OPTION_GONE_REASON);
+    const shownBefore = await workdayPromptOptions(page);
+    const before = new Set(shownBefore);
+    if (!(await pickWorkdayPromptOption(page, target))) return fail(WORKDAY_PROMPT_OPTION_GONE_REASON);
+    // A category opens a sub-list: answer it with the same rule, among the options the click revealed only, once they
+    // stop changing. (Track 157) A sub-list whose options were all on screen before the click (a child named like its
+    // category) is taken only after the whole wait, as the redrawn list, once two reads agree.
     let next: string[] = [];
     let previous: string[] = [];
+    let redrawn: string[] = [];
+    let previousRedrawn: string[] = [];
     const deadline = Date.now() + SUB_LIST_WAIT_MS;
     while (Date.now() < deadline) {
       await page.waitForTimeout(SUB_LIST_POLL_MS);
@@ -1096,15 +1125,21 @@ async function choosePromptOption(page: Page, field: BrowserField, option: strin
         await closeWorkdayLists(page, true);
         return;
       }
-      next = (await workdayPromptOptions(page)).filter((text) => !before.has(text));
+      const now = await workdayPromptOptions(page);
+      next = now.filter((text) => !before.has(text));
       if (next.length > 0 && next.join("\n") === previous.join("\n")) break;
       previous = next;
+      previousRedrawn = redrawn;
+      redrawn = redrawnPromptSubList(shownBefore, now, target);
     }
+    if (next.length === 0 && redrawn.length > 0 && redrawn.join("\n") === previousRedrawn.join("\n")) next = redrawn;
+    if (next.length === 0) return fail(WORKDAY_PROMPT_NOT_KEPT_REASON);
+    const pick = pickHearAboutOption(next, `${field.id}|${option}|${level}`);
+    if (!pick) return fail(WORKDAY_PROMPT_SUB_LIST_UNUSABLE_REASON);
     choices = next;
-    target = pickHearAboutOption(choices, `${field.id}|${option}|${level}`);
+    target = pick;
   }
-  await closeWorkdayLists(page, true);
-  throw new Error(`"${field.label}" did not accept an option.`);
+  return fail(WORKDAY_PROMPT_TOO_DEEP_REASON);
 }
 
 /** "current step 2 of 5My Experience" → { index: 2, total: 5, name: "My Experience" }. */

@@ -9,7 +9,9 @@ import {
   isWorkdayUploadStatus,
   markWorkdayResumeUpload,
   newWorkdayVerifyNotice,
+  pickHearAboutOption,
   planAutofill,
+  redrawnPromptSubList,
   workdayErrorFieldIds,
   workdayErrorPauses,
   workdayUploadState,
@@ -270,6 +272,58 @@ describe("Workday career sites", () => {
     expect(isWorkdayLoadFailure(jobPage, [])).toBe(false);
     expect(isWorkdayLoadFailure("not a url", [{ url: panel, errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(false);
     expect(isWorkdayLoadFailure("file:///tmp/workday-entry.html", [{ url: "file:///tmp/x", errorText: "net::ERR_NETWORK_CHANGED" }])).toBe(false);
+  });
+});
+
+describe("(Track 157) Workday's How Did You Hear About Us prompt on swib.wd12, eversource.wd1 and generalmotors.wd5", () => {
+  // The top-level option lists the runs' pauses read (2026-12-01/02).
+  const SWIB = ["Direct Source", "Other", "Referral", "Social Media", "Website"];
+  const GM = [
+    "Career Fair / Professional Organization Event",
+    "Contacted by Company Recruiter",
+    "Email / Newsletter",
+    "GM.com Website",
+    "GM Careers Website",
+    "Internet Job Board / Job Search",
+    "Referred by GM Employee",
+    "University / College Recruiting / Campus Event",
+    "Veteran Partner",
+    "Workforce Development Partner"
+  ];
+  const EVERSOURCE = [
+    "Advertising",
+    "Campaigns",
+    "Campus Campaign",
+    "Consulting Services",
+    "Industry Association",
+    "Landing Pages",
+    "Recruiting Event",
+    "Recruitment Agency",
+    "Referral",
+    "Social Network",
+    "Talent Acquisition Team",
+    "Website"
+  ];
+
+  it("reads a shorter redrawn list that still names the clicked category as its sub-list (a child named like its category)", () => {
+    expect(redrawnPromptSubList(SWIB, ["Other"], "Other")).toEqual(["Other"]);
+  });
+
+  it("reads nothing else as a redrawn sub-list", () => {
+    expect(redrawnPromptSubList(SWIB, SWIB, "Other")).toEqual([]);
+    expect(redrawnPromptSubList(SWIB, [], "Other")).toEqual([]);
+    expect(redrawnPromptSubList(SWIB, ["Direct Source", "Referral"], "Other")).toEqual([]);
+    expect(redrawnPromptSubList(SWIB, ["Other", "LinkedIn"], "Other")).toEqual([]);
+  });
+
+  // Refutes "the rule found no option to pick" (passes on the old code too): the rule answers each captured list.
+  it("gives each captured top-level list an offered, non-referral answer", () => {
+    expect(pickHearAboutOption(GM, "seed")).toBe("Internet Job Board / Job Search");
+    expect(pickHearAboutOption(SWIB, "seed")).toBe("Other");
+    const eversource = pickHearAboutOption(EVERSOURCE, "seed");
+    expect(eversource).not.toBeNull();
+    expect(EVERSOURCE).toContain(eversource);
+    expect(eversource).not.toBe("Referral");
   });
 });
 
