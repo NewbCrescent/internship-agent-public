@@ -17,7 +17,7 @@ function keyOf(runId: string, fieldId: string): string {
 }
 
 /** What is sent for a typed answer: used-once questions (and every sensitive one) never ask to be saved. */
-function onceFor(question: AnswerInboxQuestion, entry: TypedAnswer): boolean {
+export function onceFor(question: AnswerInboxQuestion, entry: TypedAnswer): boolean {
   if (question.memory === "once") return true;
   if (question.memory === "confirm") return false;
   return entry.once;

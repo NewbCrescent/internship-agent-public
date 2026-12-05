@@ -421,6 +421,15 @@ section.project-evidence { display: grid; }
 .answer-outcome-used-once { color: var(--text-2); }
 .answer-outcome-already-answered { color: var(--muted); }
 .answer-outcome-refused { color: var(--danger); }
+.missing-info-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.missing-info-row { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.missing-info-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.missing-info-heading h2 { margin: 0; font-size: 1rem; }
+.missing-info-counts { color: var(--text-2); font-size: 13px; }
+.missing-info-meta { margin: 0; color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.missing-info-examples { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+.missing-info-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.missing-info-note { margin: 0; color: var(--muted); font-size: 12.5px; }
 
 @media (max-width: 900px) {
   .answer-layout { grid-template-columns: minmax(0, 1fr); }

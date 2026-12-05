@@ -422,6 +422,18 @@ export const suiteManifest = [
     description: "Track 160: span answering inside the AI review of a pause batch with a fake model provider (fetch stubbed to throw): a derived answer cites saved items, passes the value check and an independent verifier call, is filled with a derived basis and the \"not your own words\" reason, does not hold auto-submit, and is never saved as a fact, question memory, or alias; protected questions, protected values, IDs, and the candidate's identity never reach any model call; U.S. person comes from a saved U.S. citizen Yes through the hand-written rule only; fabricated citations, prose, invented values, and a verifier that disagrees, is unsure, or fails are refused; a derived answer is kept on continue and reopened when its cited item changes; run:answer lists and revokes it, and a revoked answer is not derived again; a candidate answer to a question left to them is logged as a possible false negative; span answering off sends no basis; automatic retry ignores derived answers; missing basis items get a stable key and never a candidate value; questions:span dry run, --apply under the pipeline lock, the changed-run guard, and --report."
   },
   {
+    id: "missing-info",
+    features: ["dashboard", "browser", "profile", "remember", "database"],
+    tier: "local",
+    script: "test:agent:missing-info:local",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 120_000,
+    reportPrefixes: [],
+    description: "Track 161 against disposable workspaces with fictional held runs and a fake model provider (fetch stubbed to throw): missing basis items ranked by applications fully unblocked then questions, full versus partial unblock counts, items without a key grouped by their cleaned missing-item text, protected and sensitive questions never listed (one self-identification count), unmeasured and unattributed counts, the questions:span --report section built from the same ranking, the Missing info rows' inbox question with no AI suggestion, held runs whose saved information changed found from their span records' basis version, the pass step's bounded re-check (off in manual mode, with span answering off, or with nothing changed; no model call then), and the pipeline pass calling it before its advance step."
+  },
+  {
     id: "questions-span-cli",
     features: ["profile"],
     tier: "benchmark",
@@ -1103,7 +1115,7 @@ export const suiteManifest = [
     mutation: "local-temporary",
     timeoutMs: 120_000,
     reportPrefixes: ["BROWSER_RUN_REPORT"],
-    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, skip and restore feedback, approvals on the application page, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh from Applications, the Review Queue's redirect to the answer inbox (Track 112), Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs that persist in the URL, and the two-click skip on the application page, and the answer inbox (sidebar order, answers kept across applications, one submit for all, and Track 111's check-all-that-apply checkboxes with None exclusive, submitted as one set)."
+    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, skip and restore feedback, approvals on the application page, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh from Applications, the Review Queue's redirect to the answer inbox (Track 112), Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs that persist in the URL, and the two-click skip on the application page, and the answer inbox (sidebar order, answers kept across applications, one submit for all, and Track 111's check-all-that-apply checkboxes with None exclusive, submitted as one set), and the Missing info tab (Track 161: ranked rows, the self-identification count, the unmeasured note, and saving one answer through the inbox's action)."
   },
   {
     id: "semantic-fit-model-smoke",

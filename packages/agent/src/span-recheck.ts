@@ -18,24 +18,19 @@ import {
 } from "@internship-agent/db";
 import {
   browserRunStatusSchema,
-  isWorkdayErrorPauseId,
   manualOnly,
   workspaceProfileSchema,
-  type BrowserField,
   type BrowserRun,
-  type FillDecision,
   type JobPostingStatus,
   type PauseRecord,
   type WorkspaceProfile
 } from "@internship-agent/domain";
 
-import { runQuestionContext } from "./browser-orchestrator";
+import { missingBasisReportLines, rankMissingBasisItems, spanReviewRequest, staleSpanRuns } from "./missing-basis";
 import { OpenAiCompatibleProvider } from "./model/openai-compatible-provider";
 import type { ModelProvider } from "./model/provider";
-import { createPauseReviewer, eligiblePauses, spanAnswersEnabled, type PauseReviewRequest, type PauseReviewSink } from "./pause-review";
-import { stopEligible } from "./pause-recheck";
+import { createPauseReviewer, spanAnswersEnabled, type PauseReviewRequest, type PauseReviewSink } from "./pause-review";
 import { acquirePipelineLock } from "./pipeline-lock";
-import { postingLocationNames } from "./saved-answers";
 import { citationNames } from "./span-basis";
 
 /**
@@ -108,35 +103,6 @@ function parseFlags(argv: string[]): Flags | null {
   return { profile: profile.data, apply: set.has("--apply"), report, limit, run, concurrency };
 }
 
-/** The held run's open questions as one-field form fields, as the stop re-check plans them; null when it has none to look at. */
-export function spanReviewRequest(database: DatabaseSync, run: BrowserRun): PauseReviewRequest | null {
-  const posting = getJobPosting(database, run.jobId);
-  const fields: BrowserField[] = [];
-  const decisions: FillDecision[] = [];
-  for (const pause of run.pauses) {
-    if (pause.status !== "open" || !pause.fieldKind || isWorkdayErrorPauseId(pause.fieldId) || !stopEligible(pause)) continue;
-    fields.push({
-      id: pause.fieldId, label: pause.label, kind: pause.fieldKind, required: true,
-      ...(pause.fullLabel ? { fullLabel: pause.fullLabel } : {}),
-      ...(pause.options?.length ? { options: pause.options } : {}),
-      ...(pause.multiple ? { multiple: true } : {})
-    });
-    decisions.push({
-      fieldId: pause.fieldId, action: "pause", value: null, basis: null, reason: pause.question,
-      pause: { question: pause.question, key: pause.suggestedKey, scope: pause.suggestedScope, safeguard: false }
-    });
-  }
-  if (fields.length === 0) return null;
-  const request: PauseReviewRequest = {
-    jobId: run.jobId, atsKind: run.atsKind,
-    posting: { companyName: posting?.companyName ?? "", title: posting?.title ?? "", locations: postingLocationNames(posting) },
-    context: runQuestionContext(database, run),
-    form: { url: run.applicationUrl, title: "", fields },
-    decisions, pauses: run.pauses, sourceRunId: run.id
-  };
-  return eligiblePauses(request).length > 0 ? request : null;
-}
-
 type Collected = { events: Array<{ jobId: string; fromStatus: JobPostingStatus | null; toStatus: JobPostingStatus; detail: string }>; aliases: RecordQuestionAliasInput[] };
 
 type RunOutcome = { run: BrowserRun; pauses: PauseRecord[]; collected: Collected; error?: string };
@@ -169,6 +135,53 @@ function resolveRunId(database: DatabaseSync, typed: string): string | null {
   if (FULL_ID.test(typed)) return getBrowserRun(database, typed.toLowerCase())?.id ?? null;
   const ids = findBrowserRunIds(database, typed);
   return ids.length === 1 ? ids[0]! : null;
+}
+
+/** Reviews each held run's open questions (one review call per run, plus at most one verifier call), `concurrency` at a time; writes only the cost rows. */
+async function reviewHeldRuns(
+  database: DatabaseSync,
+  provider: ModelProvider,
+  work: Array<{ run: BrowserRun; request: PauseReviewRequest }>,
+  concurrency: number
+): Promise<RunOutcome[]> {
+  const outcomes: RunOutcome[] = new Array(work.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < work.length) {
+      const index = next;
+      next += 1;
+      const { run, request } = work[index]!;
+      const collected: Collected = { events: [], aliases: [] };
+      const sink: PauseReviewSink = {
+        event: (input) => { collected.events.push(input); },
+        alias: (input) => { collected.aliases.push(input); },
+        invocation: (row) => { recordModelInvocation(database, row); }
+      };
+      try {
+        const reviewer = createPauseReviewer({ provider, database, sink, maxCalls: 1 });
+        const reviewed = await reviewer(request);
+        outcomes[index] = { run, pauses: reviewed.pauses, collected };
+      } catch (error) {
+        outcomes[index] = { run, pauses: run.pauses, collected, error: error instanceof Error ? error.name : "Error" };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, Math.max(1, work.length)) }, () => worker()));
+  return outcomes;
+}
+
+/**
+ * Writes one reviewed run (its questions, timeline lines, and recorded wordings) only when it did not change while it
+ * was checked; returns false, with nothing written, when it is gone, no longer held, or was updated meanwhile.
+ */
+function applyRunOutcome(database: DatabaseSync, outcome: RunOutcome): boolean {
+  // A continue, answer, or cancellation can change the run while it was checked: then nothing is written for it.
+  const now = getBrowserRun(database, outcome.run.id);
+  if (!now || now.status !== "paused-needs-input" || now.updatedAt !== outcome.run.updatedAt) return false;
+  updateBrowserRun(database, outcome.run.id, { pauses: outcome.pauses });
+  for (const event of outcome.collected.events) logApplicationEvent(database, event);
+  for (const alias of outcome.collected.aliases) recordQuestionAlias(database, alias);
+  return true;
 }
 
 export async function runQuestionsSpanCommand(argv: string[], deps: Partial<QuestionsSpanDeps> = {}): Promise<number> {
@@ -241,29 +254,7 @@ export async function runQuestionsSpanCommand(argv: string[], deps: Partial<Ques
         if (run && request) work.push({ run, request });
         if (flags.limit !== null && work.length >= flags.limit) break;
       }
-      const outcomes: RunOutcome[] = new Array(work.length);
-      let next = 0;
-      const worker = async () => {
-        while (next < work.length) {
-          const index = next;
-          next += 1;
-          const { run, request } = work[index]!;
-          const collected: Collected = { events: [], aliases: [] };
-          const sink: PauseReviewSink = {
-            event: (input) => { collected.events.push(input); },
-            alias: (input) => { collected.aliases.push(input); },
-            invocation: (row) => { recordModelInvocation(database, row); }
-          };
-          try {
-            const reviewer = createPauseReviewer({ provider, database, sink, maxCalls: 1 });
-            const reviewed = await reviewer(request);
-            outcomes[index] = { run, pauses: reviewed.pauses, collected };
-          } catch (error) {
-            outcomes[index] = { run, pauses: run.pauses, collected, error: error instanceof Error ? error.name : "Error" };
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(flags.concurrency, Math.max(1, work.length)) }, () => worker()));
+      const outcomes = await reviewHeldRuns(database, provider, work, flags.concurrency);
 
       let derived = 0;
       let matched = 0;
@@ -283,16 +274,11 @@ export async function runQuestionsSpanCommand(argv: string[], deps: Partial<Ques
         matched += summary.matched;
         left += summary.left;
         if (flags.apply) {
-          // A continue, answer, or cancellation can change the run while it was checked: then nothing is written for it.
-          const now = getBrowserRun(database, outcome.run.id);
-          if (!now || now.status !== "paused-needs-input" || now.updatedAt !== outcome.run.updatedAt) {
+          if (!applyRunOutcome(database, outcome)) {
             changed += 1;
             io.log(`Run ${ref(outcome.run.id)}: changed while checking; left as it is.`);
             continue;
           }
-          updateBrowserRun(database, outcome.run.id, { pauses: outcome.pauses });
-          for (const event of outcome.collected.events) logApplicationEvent(database, event);
-          for (const alias of outcome.collected.aliases) recordQuestionAlias(database, alias);
           written += 1;
         }
         io.log(summary.line);
@@ -317,7 +303,6 @@ export function printSpanReport(log: (line: string) => void, database: DatabaseS
   const byCheck = new Map<string, number>();
   const byVerifier = new Map<string, number>();
   const falseNegatives: string[] = [];
-  const missing = new Map<string, { questions: number; jobs: Set<string>; example: string | null }>();
   const jobs = new Set<string>();
   let records = 0;
   let runs = 0;
@@ -337,13 +322,6 @@ export function printSpanReport(log: (line: string) => void, database: DatabaseS
         if (span.check) bump(byCheck, span.check);
         bump(byVerifier, span.verifier === "not_run" ? "not run" : span.verifier);
         if (span.candidateAnswered) falseNegatives.push(`"${clip(pause.label, 150)}" (tier ${span.tier}, ${span.check ?? "no check"})`);
-        if (span.outcome === "asked" && span.missingItemKey && pause.status === "open" && run.status === "paused-needs-input") {
-          const entry = missing.get(span.missingItemKey) ?? { questions: 0, jobs: new Set<string>(), example: null };
-          entry.questions += 1;
-          entry.jobs.add(run.jobId);
-          entry.example ??= span.missingItem ?? null;
-          missing.set(span.missingItemKey, entry);
-        }
       }
       if (counted) runs += 1;
     }
@@ -362,9 +340,54 @@ export function printSpanReport(log: (line: string) => void, database: DatabaseS
   for (const line of falseNegatives) log(`  ${line}`);
   log(`Revoked derived answers: ${revocations}`);
   log("Missing basis items (key: held questions, applications, example):");
-  const ranked = [...missing.entries()].sort((a, b) => b[1].questions - a[1].questions || b[1].jobs.size - a[1].jobs.size || a[0].localeCompare(b[0]));
-  if (ranked.length === 0) log("  none");
-  for (const [key, entry] of ranked) {
-    log(`  ${key}: ${entry.questions} held question(s), ${entry.jobs.size} application(s)${entry.example ? `, e.g. "${clip(entry.example, 160)}"` : ""}`);
+  for (const line of missingBasisReportLines(rankMissingBasisItems(database))) log(line);
+}
+
+/**
+ * (Track 161) Each pipeline pass (which holds the pipeline lock) reviews, with the same review as `questions:span
+ * --apply`, at most `limit` held runs whose open tier B questions span answering left to the candidate against a basis
+ * that has since changed (staleSpanRuns). It takes no lock itself and returns one labels-free line of counts, or null
+ * when it is off (manual checklist mode, the AI review or span answering turned off) or nothing changed; then no model
+ * is called.
+ */
+export async function passSpanRecheck(database: DatabaseSync, options: {
+  env?: Record<string, string | undefined>;
+  provider?: () => ModelProvider | null;
+  limit?: number;
+  concurrency?: number;
+  candidateId?: string;
+} = {}): Promise<string | null> {
+  const env = options.env ?? process.env;
+  if (manualOnly(env) || env.INTERNSHIP_AGENT_PAUSE_REVIEW?.trim() === "0" || !spanAnswersEnabled(env)) return null;
+  const stale = staleSpanRuns(database, options.candidateId ? { candidateId: options.candidateId } : {});
+  if (stale.length === 0) return null;
+  const provider = (options.provider ?? (() => {
+    const configured = new OpenAiCompatibleProvider({ timeoutMs: 90_000 });
+    return configured.available ? configured : null;
+  }))();
+  if (!provider || !provider.available) {
+    return `Span answering: ${stale.length} held application(s) wait to be looked at again (your saved information changed), but no model is configured.`;
   }
+  const work = stale.slice(0, options.limit ?? 8);
+  const outcomes = await reviewHeldRuns(database, provider, work, options.concurrency ?? 4);
+  let derived = 0;
+  let left = 0;
+  let failed = 0;
+  let changed = 0;
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    if (outcome.error) {
+      failed += 1;
+      continue;
+    }
+    const summary = runLine(database, outcome.run, outcome.pauses);
+    derived += summary.derived;
+    left += summary.left;
+    if (!applyRunOutcome(database, outcome)) changed += 1;
+  }
+  return `Span answering: looked again at ${work.length} held application(s) whose saved information changed: ${derived} question(s) derived from your saved information, ${left} left to you`
+    + (failed > 0 ? `, ${failed} could not be checked` : "")
+    + (changed > 0 ? `, ${changed} changed while checking` : "")
+    + (stale.length > work.length ? `; ${stale.length - work.length} more wait for the next pass` : "")
+    + ".";
 }

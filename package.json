@@ -95,6 +95,7 @@
     "test:agent:pause-review:local": "pnpm --filter @internship-agent/agent test:pause-review:local",
     "test:agent:span": "pnpm --filter @internship-agent/agent test:span",
     "test:agent:span:local": "pnpm --filter @internship-agent/agent test:span:local",
+    "test:agent:missing-info:local": "pnpm --filter @internship-agent/agent test:missing-info:local",
     "test:agent:profile-coursework": "pnpm --filter @internship-agent/agent test:profile-coursework",
     "test:agent:profile-address": "pnpm --filter @internship-agent/agent test:profile-address",
     "test:agent:profile-resume": "pnpm --filter @internship-agent/agent test:profile-resume",

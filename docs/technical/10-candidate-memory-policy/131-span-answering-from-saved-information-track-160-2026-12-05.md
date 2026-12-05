@@ -95,10 +95,12 @@ Questions needing the same information get the same key, so differently worded q
 The text is cleaned (`cleanMissingItem`): it is dropped when it names a protected topic, holds a run of three or more digits, an "@", or a link, or contains any basis value or the candidate's name, email, or phone; a slug key whose text was dropped is dropped too.
 The missing item is stored on the pause only, never on the timeline.
 `pnpm questions:span --report` ranks the keys by held questions and applications; a later dashboard tab (Track 161) aggregates them for the candidate.
+The Missing info tab (Track 161, `04-dashboard-navigation/057-missing-info-tab-track-161.md`) and the report share one ranking (`rankMissingBasisItems` in `packages/agent/src/missing-basis.ts`), ordered by applications fully unblocked, then by questions.
 
 **`pnpm questions:span`.**
 `pnpm questions:span [--profile real|demo] [--apply] [--limit <n>] [--run <ref>] [--concurrency <n>]` runs span answering over every held run's open questions with the configured model (`packages/agent/src/span-recheck.ts`).
 The default dry run takes no lock and writes only the model cost rows; `--apply` writes the reviewed questions under the pipeline lock and leaves a run alone if it changed while it was checked.
+Each pipeline pass also looks again, with the same review, at up to 8 held runs whose open tier B questions span answering left to the candidate against a basis version that has since changed (`passSpanRecheck`, Track 161).
 `pnpm questions:span --report` reads the saved span records with no model call: counts by tier and outcome, refusing checks, verifier verdicts, possible false negatives, revocations, and the missing basis items.
 It is refused in manual checklist mode, when the AI review or span answering is turned off, or when no model is configured, and it prints labels, ids, keys, and counts, never an answer.
 

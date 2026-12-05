@@ -39,6 +39,7 @@
     "test:pause-review:local": "vitest --root ../.. run testing-harness/agent/pause-review.integration.test.ts",
     "test:span": "vitest --root ../.. run testing-harness/agent/span-eval.test.ts",
     "test:span:local": "vitest --root ../.. run testing-harness/agent/span-answering.integration.test.ts",
+    "test:missing-info:local": "vitest --root ../.. run testing-harness/agent/missing-basis.integration.test.ts",
     "test:profile-coursework": "vitest --root ../.. run testing-harness/agent/profile-coursework.integration.test.ts",
     "test:profile-address": "vitest --root ../.. run testing-harness/agent/profile-address.integration.test.ts",
     "test:profile-resume": "vitest --root ../.. run testing-harness/agent/profile-resume.integration.test.ts",

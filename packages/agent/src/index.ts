@@ -33,6 +33,7 @@ export * from "./span-basis";
 export * from "./span-judge";
 export * from "./span-verifier";
 export * from "./span-recheck";
+export * from "./missing-basis";
 export * from "./answer-inbox";
 export * from "./captcha-handoff";
 export * from "./captcha-holds";

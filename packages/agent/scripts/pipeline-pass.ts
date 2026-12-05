@@ -20,6 +20,7 @@ import { dailyDigestTick, type DigestTickOptions } from "../src/daily-digest";
 import { passBoardLine, refreshScoreboardSnapshot } from "../src/pipeline-scoreboard";
 import { checkPendingSubmissionReceipts, type PendingReceiptCheck } from "../src/submission-receipts";
 import { gmailMailSessionFactory } from "../src/gmail-mailbox";
+import { passSpanRecheck } from "../src/span-recheck";
 
 export type PassLog = (line: string) => void;
 
@@ -48,6 +49,8 @@ export async function runPipelinePass(options: {
   scoreboard?: typeof refreshScoreboardSnapshot;
   /** Tests replace the receipt check; production runs checkPendingSubmissionReceipts with the Gmail mailbox (none when unset). */
   receipts?: (input: { database: DatabaseSync; dataDir: string }) => Promise<PendingReceiptCheck>;
+  /** Tests replace the span re-check of held runs whose saved information changed (Track 161); production runs passSpanRecheck. */
+  spanRecheck?: (input: { database: DatabaseSync }) => Promise<string | null>;
 }): Promise<PipelineReport> {
   const { profile, log } = options;
   const dataDir = resolveProfileDataDirectory(profile);
@@ -113,6 +116,14 @@ export async function runPipelinePass(options: {
     }
     const deferredLine = discoveryTimeBudgetLine(budget);
     if (deferredLine) log(deferredLine);
+    // Track 161: held runs whose saved information changed since span answering left them questions are looked at again
+    // (bounded model calls) before the advance step, so a pipeline-started run whose every question is now answered can be continued by this pass's advance step.
+    try {
+      const spanLine = await (options.spanRecheck ?? ((input) => passSpanRecheck(input.database)))({ database });
+      if (spanLine) log(spanLine);
+    } catch (error) {
+      log(`Span answering: held runs not looked at again (${(error instanceof Error ? error.name : "unexpected error").slice(0, 40)}); the pass is unaffected.`);
+    }
     const report = await (options.advance ?? advancePipeline)({ database, dataDir, settings, retryStopped: options.retryStopped, analyzeLeftovers: false });
     const name = (jobId: string) => describe(database, jobId);
     // Track 85: every pass checks the open possible submissions for the employer's receipt (read-only); a failure is one line.
