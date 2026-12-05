@@ -54,6 +54,7 @@ import {
   createWorkdayPage,
   fieldIdentities,
   formChangedPause,
+  formRemap,
   hasApplicationFields,
   hasIcimsApplication,
   hasIcimsSteps,
@@ -97,7 +98,9 @@ import {
   finalSubmitHoldReason,
   unverifiedSubmission,
   CHALLENGE_FIELD_ID,
+  FORM_CHANGED_CLEARED_NOTE,
   FORM_CHANGED_FIELD,
+  FORM_CHANGED_KEPT_NOTE,
   SECURITY_CODE_FIELD_ID,
   SUBMIT_TARGET_FIELD,
   SubmissionChallenged,
@@ -2128,6 +2131,8 @@ export async function continueBrowserRun(
     // (Track 146) A site that renumbers its controls between loads (Rippling, Oracle) keeps the run's answers on the same questions.
     const current = form;
     const keyed = rekeyToForm(current, run.decisions, run.pauses);
+    // (Track 171) Whether this load matched the run's records one to one (by identity, or by Oracle's control names).
+    const rekeyed = formRemap(current, run.decisions, run.pauses) !== null;
     // (Track 168) A reopened page that shows none of the run's fields is not its form (a closed Greenhouse posting's job board):
     // read its closed-posting notice before anything is planned, since a stop that opens again below would keep the run held.
     // Decisions that name no page field (Handshake's attached resume, a challenge) do not count.
@@ -2264,6 +2269,22 @@ export async function continueBrowserRun(
     const wasPaused = new Set(keyed.decisions.filter((decision) => decision.action === "pause").map((decision) => decision.fieldId));
     const aliased = settleAliasHits(decisions, aliasHits, wasPaused);
     decisions.splice(0, decisions.length, ...aliased.decisions);
+    // (Track 171) The submit-time form-changed hold is checked again on this load: when the run's records matched this
+    // form one to one and every answer they carry is on it (no answered question left as a pause), the hold is cleared
+    // and the run returns to the submit step; otherwise it stays open and is logged as kept.
+    let formChangedRecheck: "cleared" | "kept" | null = null;
+    if (pauses.some((entry) => entry.fieldId === FORM_CHANGED_FIELD && entry.status === "open")) {
+      const kept = decisions.filter((entry) => entry.fieldId !== FORM_CHANGED_FIELD);
+      const answeredLeftAsPause = kept.some((entry) => entry.action === "pause"
+        && pauses.some((pause) => pause.fieldId === entry.fieldId && pause.status === "answered"));
+      if (rekeyed && !answeredLeftAsPause && absentDecisionFields(current, kept).length === 0) {
+        decisions.splice(0, decisions.length, ...kept);
+        pauses = pauses.filter((entry) => entry.fieldId !== FORM_CHANGED_FIELD);
+        formChangedRecheck = "cleared";
+      } else {
+        formChangedRecheck = "kept";
+      }
+    }
     const reviewer = options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer;
     if (reviewer) {
       // One AI look at the questions still open; a match marks its pause answered.
@@ -2293,10 +2314,19 @@ export async function continueBrowserRun(
       await stopOnUnreachedForm(database, dataDir, { id: runId, jobId: run.jobId }, page);
     }
     const updated = updateBrowserRun(database, runId, {
-      decisions: withFieldIdentities(form, filled.decisions),
+      // (Track 171) A load that did not re-key the run stamps no identity on a carried decision that had none: its old id
+      // may name another question here (Corvane run <run id>'s resume upload was stamped "Upload Cover Letter").
+      decisions: withFieldIdentities(form, filled.decisions, rekeyed ? undefined : new Set(run.decisions.filter((entry) => !entry.field).map((entry) => entry.fieldId))),
       pauses: filled.pauses,
       status: stillOpen > 0 ? "paused-needs-input" : "awaiting-approval"
     });
+    if (formChangedRecheck) {
+      const status = posting?.status ?? "APPLYING";
+      logApplicationEvent(database, {
+        jobId: run.jobId, fromStatus: status, toStatus: status,
+        detail: formChangedRecheck === "cleared" ? FORM_CHANGED_CLEARED_NOTE : FORM_CHANGED_KEPT_NOTE
+      });
+    }
     await saveStopEvidenceQuietly({
       database, dataDir, run: { id: runId, jobId: run.jobId }, page, stops: fillStops(form, unfilled, filled.pauses, !run.atsConfirmed || run.atsKind === "unknown")
     });

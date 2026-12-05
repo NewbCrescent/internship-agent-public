@@ -30,7 +30,7 @@ import {
   updateBrowserRun
 } from "@internship-agent/db";
 import { AUTO_SUBMIT_EVENT, companyCapReason, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
-import { FORM_CHANGED_FIELD, type BrowserPage, type RawControl } from "@internship-agent/browser";
+import { FORM_CHANGED_CLEARED_NOTE, FORM_CHANGED_FIELD, FORM_CHANGED_KEPT_NOTE, type BrowserPage, type RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
   advancePipeline,
@@ -43,6 +43,10 @@ import {
   continuedAutoSubmitBlocker,
   continuedAutoSubmitRuns,
   evaluateAndPersistMatch,
+  FORM_CHANGED_FAILURE_NOTE,
+  FORM_CHANGED_RECHECK_LIMIT,
+  formChangedApprovalsNeverSubmitted,
+  formChangedRecheckBlocker,
   PostingClosed,
   prepareApplication,
   readSubmitEvidence,
@@ -54,6 +58,7 @@ import {
   WORKDAY_BEFORE_REVIEW_ERROR,
   WORKDAY_BEFORE_REVIEW_NOTE,
   WORKDAY_REAPPROVAL_LIMIT,
+  type StoredSubmitEvidence,
   type PageFactory,
   type PipelineSettings
 } from "@internship-agent/agent";
@@ -865,6 +870,145 @@ describe("answered held runs (Track 78)", () => {
     expect(held.submissionApprovedAt).toBeNull();
     expect(held.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
     database.close();
+  });
+
+  /** (Track 171) A run the pass started, answered, continued, and whose automatic submit was held by the form-changed check. */
+  async function heldOnFormChange(database: DatabaseSync, dataDir: string, flag: { clicked: boolean }) {
+    const jobId = seededJob(database);
+    const pages = renumberedPages(flag);
+    const first = await pass(database, dataDir, pages.factory);
+    expect(first.started).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+    const run = listBrowserRuns(database, jobId)[0]!;
+    const open = run.pauses.filter((pause) => pause.status === "open");
+    await answerRunPause(run.id, open[0]!.fieldId, "Blue", false, { database });
+    pages.state.changeAfter = pages.state.loads + 1;
+    const second = await pass(database, dataDir, pages.factory);
+    expect(second.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(second.submitted).toEqual([]);
+    expect(flag.clicked).toBe(false);
+    const held = getBrowserRun(database, run.id)!;
+    expect(held.status).toBe("paused-needs-input");
+    expect(held.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId)).toEqual([FORM_CHANGED_FIELD]);
+    expect(listApplicationEvents(database, jobId).filter((event) => FORM_CHANGED_FAILURE_NOTE.test(event.detail ?? ""))).toHaveLength(1);
+    return { jobId, run: held, pages };
+  }
+  const notesOf = (database: DatabaseSync, jobId: string, note: string) =>
+    listApplicationEvents(database, jobId).filter((event) => event.detail === note);
+
+  it("re-checks a form-changed hold on the next pass, clears it, and approves and submits the run once more (Track 171)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run, pages } = await heldOnFormChange(database, dataDir, flag);
+    expect(answeredContinueBlocker(database, dataDir, run)).toBeNull();
+    // The site's form is back to the questions the approval covered (renumbered again).
+    pages.state.changeAfter = Number.POSITIVE_INFINITY;
+
+    const third = await pass(database, dataDir, pages.factory);
+    expect(third.errors).toEqual([]);
+    expect(third.continued).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(notesOf(database, jobId, FORM_CHANGED_CLEARED_NOTE)).toHaveLength(1);
+    expect(third.submitted).toEqual([{ jobId, confirmation: expect.stringContaining("application was received") }]);
+    expect(flag.clicked).toBe(true);
+    expect(getBrowserRun(database, run.id)?.status).toBe("submitted");
+    expect(autoSubmitEvents(database, jobId)).toHaveLength(2);
+    database.close();
+  });
+
+  it("keeps the hold once and does not continue it again while the answers stay off the form (Track 171)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run, pages } = await heldOnFormChange(database, dataDir, flag);
+    // The form keeps the added consent question.
+    const third = await pass(database, dataDir, pages.factory);
+    expect(third.continued).toEqual([{ jobId, runStatus: "paused-needs-input" }]);
+    expect(third.submitted).toEqual([]);
+    expect(notesOf(database, jobId, FORM_CHANGED_KEPT_NOTE)).toHaveLength(1);
+    expect(notesOf(database, jobId, FORM_CHANGED_CLEARED_NOTE)).toHaveLength(0);
+    expect(flag.clicked).toBe(false);
+    const kept = getBrowserRun(database, run.id)!;
+    expect(kept.status).toBe("paused-needs-input");
+    expect(kept.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
+    expect(answeredContinueBlocker(database, dataDir, kept)).toBe(
+      "a continue already found its approved answers off the form, so it is not checked again; start it again with pnpm pipeline:retry --reopen-unsubmitted."
+    );
+
+    const loads = pages.state.loads;
+    const fourth = await pass(database, dataDir, pages.factory);
+    expect(fourth.continued).toEqual([]);
+    expect(fourth.submitted).toEqual([]);
+    expect(pages.state.loads).toBe(loads);
+    expect(notesOf(database, jobId, FORM_CHANGED_KEPT_NOTE)).toHaveLength(1);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  describe("form-changed re-check rules (Track 171, pure)", () => {
+    const CREATED = "2026-12-03T05:00:00.000Z";
+    const ORACLE_URL = "https://example.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/ExampleCareers/job/1001/apply/section/1";
+    const WORKDAY_URL = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply";
+    const FAILURE = "Automatic submission failed: 6 answer(s) the approval covered are no longer on the application form, so nothing was clicked. Check the application in your browser, or cancel this run and start it again.";
+    const event = (detail: string, createdAt: string, toStatus = "APPLYING") => ({ detail, createdAt, toStatus });
+    const heldRun = (overrides: Partial<BrowserRun> = {}) => ({
+      applicationUrl: ORACLE_URL,
+      decisions: [{ fieldId: "lastName-24", action: "fill" as const, value: "Lovelace", basis: null, reason: "fixture", pause: null }],
+      pauses: [] as PauseRecord[],
+      createdAt: CREATED,
+      status: "awaiting-approval" as const,
+      submissionApprovedAt: null,
+      updatedAt: "2026-12-05T03:00:00.000Z",
+      ...overrides
+    });
+
+    it("re-checks a one-page hold once and refuses Workday, several-page, unheld, twice-held, and already-kept runs", () => {
+      const held = [event(FAILURE, "2026-12-05T02:13:52.000Z")];
+      expect(formChangedRecheckBlocker(heldRun(), held)).toBeNull();
+      expect(formChangedRecheckBlocker(heldRun({ applicationUrl: WORKDAY_URL }), held)).toMatch(/^a several-page or Workday run's/);
+      const stepped = heldRun({ decisions: [{ fieldId: "step-2::lastName-24", action: "fill", value: "Lovelace", basis: null, reason: "fixture", pause: null }] });
+      expect(formChangedRecheckBlocker(stepped, held)).toMatch(/^a several-page or Workday run's/);
+      expect(formChangedRecheckBlocker(heldRun(), [])).toBe("no automatic submit was held by the form-changed check, so it stays as it is.");
+      // A hold before the run began is another run's.
+      expect(formChangedRecheckBlocker(heldRun(), [event(FAILURE, "2026-12-01T00:00:00.000Z")])).toBe("no automatic submit was held by the form-changed check, so it stays as it is.");
+      expect(formChangedRecheckBlocker(heldRun(), [...held, event(FAILURE, "2026-12-05T04:00:00.000Z")])).toMatch(
+        new RegExp(`^its approved answers were off the form at ${FORM_CHANGED_RECHECK_LIMIT} automatic submit clicks`)
+      );
+      expect(formChangedRecheckBlocker(heldRun(), [...held, event(FORM_CHANGED_KEPT_NOTE, "2026-12-05T03:00:00.000Z")])).toMatch(/^a continue already found/);
+      // A kept note before the newest hold does not count.
+      expect(formChangedRecheckBlocker(heldRun(), [event(FORM_CHANGED_KEPT_NOTE, "2026-12-05T01:00:00.000Z"), ...held])).toBeNull();
+    });
+
+    const APPROVAL = event(`${AUTO_SUBMIT_EVENT} under the fixture policy.`, "2026-12-05T02:12:00.000Z");
+    const HOLD = event(FAILURE, "2026-12-05T02:13:52.000Z");
+    const CLEARED = event(FORM_CHANGED_CLEARED_NOTE, "2026-12-05T02:50:00.000Z");
+
+    it("lets the sweep approve again only after each policy approval ended only in a hold a later continue cleared", () => {
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [], [])).toBe(true);
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [APPROVAL, HOLD, CLEARED], [])).toBe(true);
+      // No cleared note.
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [APPROVAL, HOLD], [])).toBe(false);
+      // Another submit outcome in the window.
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [APPROVAL, HOLD, event(POSSIBLE_SUBMISSION_NOTE, "2026-12-05T02:14:00.000Z"), CLEARED], [])).toBe(false);
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [APPROVAL, HOLD, event("Post-submit evidence saved: fixture.", "2026-12-05T02:14:00.000Z"), CLEARED], [])).toBe(false);
+      // A capture in the window.
+      const capture = { outcome: "unknown" as const, url: ORACLE_URL, text: "", challenge: null, detail: null, capturedAt: "2026-12-05T02:13:00.000Z" } as Pick<StoredSubmitEvidence, "outcome" | "url" | "text" | "challenge" | "detail" | "capturedAt">;
+      expect(formChangedApprovalsNeverSubmitted(heldRun(), [APPROVAL, HOLD, CLEARED], [capture])).toBe(false);
+      // Three approvals.
+      const later = (minutes: number, detail: string) => event(detail, new Date(Date.parse("2026-12-05T03:00:00.000Z") + minutes * 60_000).toISOString());
+      expect(formChangedApprovalsNeverSubmitted(heldRun({ updatedAt: "2026-12-05T05:00:00.000Z" }), [
+        APPROVAL, HOLD, CLEARED,
+        later(0, APPROVAL.detail), later(1, FAILURE), later(2, FORM_CHANGED_CLEARED_NOTE),
+        later(10, APPROVAL.detail), later(11, FAILURE), later(12, FORM_CHANGED_CLEARED_NOTE)
+      ], [])).toBe(false);
+      // Not back at the submit step, a standing approval, or a Workday run.
+      expect(formChangedApprovalsNeverSubmitted(heldRun({ status: "paused-needs-input" }), [APPROVAL, HOLD, CLEARED], [])).toBe(false);
+      expect(formChangedApprovalsNeverSubmitted(heldRun({ submissionApprovedAt: "2026-12-05T02:55:00.000Z" }), [APPROVAL, HOLD, CLEARED], [])).toBe(false);
+      expect(formChangedApprovalsNeverSubmitted(heldRun({ applicationUrl: WORKDAY_URL }), [APPROVAL, HOLD, CLEARED], [])).toBe(false);
+      // Not updated after the hold.
+      expect(formChangedApprovalsNeverSubmitted(heldRun({ updatedAt: "2026-12-05T02:13:00.000Z" }), [APPROVAL, HOLD, CLEARED], [])).toBe(false);
+    });
   });
 
   it("logs a failed continue once as the run's stop and does not retry it until the run changes", async () => {

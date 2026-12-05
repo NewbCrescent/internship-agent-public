@@ -837,6 +837,62 @@ describe("browser run lifecycle", () => {
     database.close();
   });
 
+  /** (Track 171) Rewrites an approved club run as an Oracle run saved before Track 146: Oracle-shaped ids and no identities. */
+  function asOracleRunBefore146(database: DatabaseSync, jobId: string, runId: string): void {
+    const ids = new Map([["q1", "startDate-24"], ["club", "oracle-choice-300000000000018-18"]]);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.id).toBe(runId);
+    updateBrowserRun(database, runId, {
+      decisions: run.decisions.map((decision) => ({ ...decision, fieldId: ids.get(decision.fieldId) ?? decision.fieldId, field: undefined })),
+      pauses: run.pauses.map((pause) => ({ ...pause, fieldId: ids.get(pause.fieldId) ?? pause.fieldId }))
+    });
+  }
+  const ORACLE_APPLY_URL = "https://example.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/ExampleCareers/job/1001/apply/section/1";
+  /** CLUB_CONTROLS as a later Oracle load shows them: each control's render counter shifted by one. */
+  const ORACLE_LATER_CONTROLS: RawControl[] = CLUB_CONTROLS.map((control) => (control.id === "q1" ? { ...control, id: "startDate-23" }
+    : control.id === "club" ? { ...control, id: "oracle-choice-300000000000018-17" } : control));
+
+  it("submits an approved Oracle run saved before Track 146 whose control counters shifted between loads (Track 171)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedClubRun(database, dataDir);
+    asOracleRunBefore146(database, jobId, runId);
+    expect(getBrowserRuns(jobId, database)[0]!.decisions.every((decision) => decision.field === undefined)).toBe(true);
+    const flag = { clicked: false };
+    const chosen = ORACLE_LATER_CONTROLS.map((control) => (control.id === "oracle-choice-300000000000018-17" ? { ...control, value: "Chess" } : control));
+    const page = { ...fakePage({ controls: ORACLE_LATER_CONTROLS, submitted: flag, url: ORACLE_APPLY_URL }), readFields: async () => recognizeFields(chosen) };
+    await submitBrowserRun(runId, { database, dataDir, openPage: async () => page });
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("submitted");
+    expect(flag.clicked).toBe(true);
+    expect(page.filled.get("oracle-choice-300000000000018-17")).toBe("Chess");
+    expect(page.filled.has("startDate-23")).toBe(true);
+    expect(page.filled.has("startDate-24")).toBe(false);
+    expect(page.filled.has("oracle-choice-300000000000018-18")).toBe(false);
+    database.close();
+  });
+
+  it("still holds an approved Oracle run saved before Track 146 when the later load also shows a new question (Track 171)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedClubRun(database, dataDir);
+    asOracleRunBefore146(database, jobId, runId);
+    const flag = { clicked: false };
+    const added: RawControl = { tag: "input", type: "checkbox", id: "aiConsent-31", label: "I have read the AI Employment Candidate Notice and Consent Form", required: true };
+    // The start date kept its counter (so the form is recognized as the run's), the club question's shifted, and a new name appeared.
+    const controls = ORACLE_LATER_CONTROLS.map((control) => (control.id === "startDate-23" ? { ...control, id: "startDate-24" } : control));
+    const page = fakePage({ controls: [...controls.slice(0, 2), added, ...controls.slice(2)], submitted: flag, url: ORACLE_APPLY_URL });
+    const failure = await submitBrowserRun(runId, { database, dataDir, openPage: async () => page }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SubmissionHeld);
+    expect(String((failure as Error).message).startsWith("1 answer(s) the approval covered are no longer on the application form")).toBe(true);
+    expect(page.filled.size).toBe(0);
+    expect(flag.clicked).toBe(false);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: FORM_CHANGED_FIELD, safeguard: true, status: "open" })]));
+    database.close();
+  });
+
   it("fails an approved run whose submit control the site keeps disabled, clicking nothing and saving no evidence (Track 151)", async () => {
     const database = disposableDatabase();
     const dataDir = disposableDataDir();

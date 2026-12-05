@@ -333,6 +333,18 @@ export function formChangedPause(count: number): { decision: FillDecision; pause
   };
 }
 
+/**
+ * (Track 171) Logged by continueBrowserRun when a continue re-checks a run's form-changed hold and clears it: the run's
+ * records matched this load one to one and every approved answer is on the form again.
+ */
+export const FORM_CHANGED_CLEARED_NOTE = "Form-changed hold cleared: every answer the earlier submit approval covered is on the application form again under this load's field ids, so the run is back at the submit step.";
+
+/**
+ * (Track 171) Logged by continueBrowserRun when a continue re-checks a run's form-changed hold and keeps it; a later
+ * pass does not continue the run again (formChangedRecheckBlocker), and the Track 144 reopen applies.
+ */
+export const FORM_CHANGED_KEPT_NOTE = "Form-changed hold kept: the run's approved answers still do not match the application form on this load, so it stays held; start it again with pnpm pipeline:retry --reopen-unsubmitted.";
+
 /** Option text compared as the page shows it: invisible characters dropped, spaces collapsed, case ignored. */
 function choiceText(value: string | null | undefined): string {
   return readableText(value).replace(/\s+/g, " ").trim().toLocaleLowerCase("en-US");

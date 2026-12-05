@@ -10,8 +10,10 @@ import {
   choicesNotTaken,
   fieldIdentities,
   fieldIdRemap,
+  formRemap,
   formChangedPause,
   FORM_CHANGED_FIELD,
+  oracleNameRemap,
   rekeyToForm,
   sameFieldIdentity,
   withFieldIdentities,
@@ -2720,6 +2722,112 @@ describe("Read-back before the submit click (Track 25)", () => {
       expect(absentDecisionFields(shifted, [decision("field-19", "fill", "Ada")])).toEqual([]);
       // A decision that puts nothing on the page is never absent.
       expect(absentDecisionFields(shifted, [{ ...decision("field-19", "skip", null), field: RIPPLING_DECISIONS[0]!.field! }])).toEqual([]);
+    });
+  });
+
+  describe("Oracle control names (Track 171)", () => {
+    // Shapes from the decision records of Oracle runs saved before Track 146 (<run id>, <run id>); names are fictional.
+    const ORACLE_URL = "https://example.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/ExampleCareers/job/1001/apply/section/1";
+    const OFFICE = "Are you willing and able to come into the office as required for this position?";
+    const field = (id: string, label: string, kind: BrowserField["kind"], options?: string[]): BrowserField =>
+      ({ id, label, kind, required: true, ...(options ? { options } : {}) });
+    const oracleForm = (fields: BrowserField[], url = ORACLE_URL): RecognizedForm => ({ url, title: "Apply", fields });
+    const questions = (ids: string[], office = OFFICE, lastName = "Last Name"): BrowserField[] => [
+      field(ids[0]!, lastName, "text"),
+      field(ids[1]!, "First Name", "text"),
+      field(ids[2]!, "Email Address", "text"),
+      field(ids[3]!, "Phone Number", "tel"),
+      field(ids[4]!, office, "radio", ["Yes", "No"]),
+      field(ids[5]!, "Upload Resume", "file"),
+      field(ids[6]!, "Upload Other Document", "file"),
+      field(ids[7]!, "Upload Cover Letter", "file"),
+      field(ids[8]!, "Gender", "select", ["Female", "Male", "I do not wish to disclose"]),
+      field(ids[9]!, "Full Name", "text")
+    ];
+    const FILL_IDS = [
+      "lastName-24", "firstName-25", "email-30", "ia-control-1", "oracle-choice-300000000000018-18",
+      "attachment-upload-2", "attachment-upload-3", "attachment-upload-4", "US-STANDARD-ORA_GENDER-STANDARD-10", "fullName-5"
+    ];
+    // The counters shifted on a later load: old ids attachment-upload-3 and -4 now name other attachments.
+    const LATER_IDS = [
+      "lastName-23", "firstName-24", "email-29", "ia-control-1", "oracle-choice-300000000000018-17",
+      "attachment-upload-3", "attachment-upload-4", "attachment-upload-5", "US-STANDARD-ORA_GENDER-STANDARD-9", "fullName-4"
+    ];
+    const FILL = oracleForm(questions(FILL_IDS));
+    const LATER = oracleForm(questions(LATER_IDS));
+    const entries: Array<[string, FillDecision["action"], string | null]> = [
+      ["lastName-24", "fill", "Lovelace"], ["firstName-25", "fill", "Ada"], ["email-30", "fill", "ada@example.test"],
+      ["ia-control-1", "fill", "5550100"], ["oracle-choice-300000000000018-18", "choose", "Yes"],
+      ["attachment-upload-2", "upload", null], ["attachment-upload-3", "skip", null], ["attachment-upload-4", "skip", null],
+      ["US-STANDARD-ORA_GENDER-STANDARD-10", "skip", null], ["fullName-5", "fill", "Ada Lovelace"]
+    ];
+    // A run saved before Track 146: no identities, except two skips a later continue stamped by id on LATER (wrongly, as on Corvane's run).
+    const PRE_146: FillDecision[] = entries.map(([fieldId, action, value]) => {
+      const record = decision(fieldId, action, value);
+      return fieldId === "attachment-upload-3" || fieldId === "attachment-upload-4" ? withFieldIdentities(LATER, [record])[0]! : record;
+    });
+    const ANSWERED: PauseRecord = {
+      fieldId: "oracle-choice-300000000000018-18", label: OFFICE, question: OFFICE, suggestedKey: null, suggestedScope: null,
+      safeguard: false, sensitive: false, upload: false, status: "answered", answer: "Yes", draft: null
+    };
+
+    it("re-keys a run saved before Track 146 by Oracle's control names when the identities cannot decide", () => {
+      // Today's hold: the old ids are off the later load and the identities cannot re-key them.
+      expect(absentDecisionFields(LATER, PRE_146).length).toBeGreaterThan(0);
+      expect(fieldIdRemap(LATER, PRE_146, [ANSWERED])).toBeNull();
+      expect(formRemap(LATER, PRE_146, [ANSWERED])).not.toBeNull();
+      const keyed = rekeyToForm(LATER, PRE_146, [ANSWERED]);
+      expect(keyed.decisions.map((entry) => entry.fieldId)).toEqual(LATER_IDS);
+      expect(keyed.pauses.map((entry) => entry.fieldId)).toEqual(["oracle-choice-300000000000018-17"]);
+      expect(keyed.renamed).toBe(9);
+      // Every moved decision takes its new field's identity, so the resume upload names "Upload Resume".
+      const identities = fieldIdentities(LATER);
+      for (const entry of keyed.decisions) expect(entry.field).toEqual(identities.get(entry.fieldId));
+      expect(keyed.decisions[5]!.field?.label).toBe("upload resume");
+      expect(keyed.decisions[6]!.field?.label).toBe("upload other document");
+      expect(absentDecisionFields(LATER, keyed.decisions)).toEqual([]);
+    });
+
+    it("keeps checking identities stamped when the run was planned", () => {
+      const trusted = withFieldIdentities(FILL, entries.map(([fieldId, action, value]) => decision(fieldId, action, value)));
+      const expected = new Map(FILL_IDS.map((id, index) => [id, LATER_IDS[index]!]));
+      expect(fieldIdRemap(LATER, trusted, [ANSWERED])).toEqual(expected);
+      expect(formRemap(LATER, trusted, [ANSWERED])).toEqual(expected);
+      expect(rekeyToForm(LATER, trusted, [ANSWERED]).decisions.map((entry) => entry.fieldId)).toEqual(LATER_IDS);
+      // A relabelled question vetoes the name match too.
+      const relabelled = oracleForm(questions(LATER_IDS, OFFICE, "Family Name"));
+      expect(oracleNameRemap(relabelled, trusted, [ANSWERED])).toBeNull();
+      expect(formRemap(relabelled, trusted, [ANSWERED])).toBeNull();
+      expect(rekeyToForm(relabelled, trusted, [ANSWERED])).toEqual({ decisions: trusted, pauses: [ANSWERED], renamed: 0 });
+    });
+
+    it("re-keys nothing when the names, their counts, or a paused question differ, off Oracle, or on a repeated id", () => {
+      const later = questions(LATER_IDS);
+      const refused: RecognizedForm[] = [
+        // A question with a new name added.
+        oracleForm([...later, field("veteranStatus-12", "Veteran Status", "select", ["Yes", "No"])]),
+        // One more control of a name already there.
+        oracleForm([...later, field("attachment-upload-6", "Upload Portfolio", "file")]),
+        // A field removed.
+        oracleForm(later.slice(0, 9)),
+        // The paused question reworded.
+        oracleForm(questions(LATER_IDS, "Can you work from the office three days a week?")),
+        // The same ids on a site that is not Oracle Candidate Experience.
+        oracleForm(later, "https://example.test/apply"),
+        // A form that repeats an id.
+        oracleForm([...later, field("fullName-4", "Full Name", "text")])
+      ];
+      for (const form of refused) {
+        expect(oracleNameRemap(form, PRE_146, [ANSWERED])).toBeNull();
+        expect(rekeyToForm(form, PRE_146, [ANSWERED])).toEqual({ decisions: PRE_146, pauses: [ANSWERED], renamed: 0 });
+      }
+    });
+
+    it("stamps no identity on a decision it is told to skip", () => {
+      const form = oracleForm([field("a", "First answer", "text"), field("b", "Second answer", "text")]);
+      const stamped = withFieldIdentities(form, [decision("a", "fill", "x"), decision("b", "fill", "y")], new Set(["a"]));
+      expect(stamped[0]!.field).toBeUndefined();
+      expect(stamped[1]!.field).toEqual(fieldIdentities(form).get("b"));
     });
   });
 

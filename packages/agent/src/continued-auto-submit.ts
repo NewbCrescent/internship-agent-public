@@ -13,12 +13,18 @@ import {
   listJobSummaries,
   type ApplicationHold
 } from "@internship-agent/db";
-import { readConfirmationFromText } from "@internship-agent/browser";
+import {
+  FORM_CHANGED_CLEARED_NOTE,
+  FORM_CHANGED_FIELD,
+  FORM_CHANGED_KEPT_NOTE,
+  readConfirmationFromText
+} from "@internship-agent/browser";
 import {
   AUTO_SUBMIT_EVENT,
   AUTOMATIC_START_MARK,
   autoSubmitBlockers,
   isPossibleSubmissionNote,
+  isSteppedRun,
   manualOnly,
   parseWorkdayUrl,
   profileOfRun,
@@ -42,6 +48,9 @@ import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } 
  * question was answered without a continue, which each pass continues before
  * this sweep (Track 78). Workday runs among them are continued with the pass's
  * Workday account runtime, behind the same account gate as a start (Track 93).
+ * A one-page run held only by the submit-time form-changed check is continued
+ * once so its continue can re-check the hold, and the sweep may approve it again
+ * when that continue cleared it (Track 171).
  */
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
@@ -141,6 +150,102 @@ export function workdayApprovalsNeverSubmitted(
 }
 
 /**
+ * (Track 171) The pass's timeline note when an automatic submit was held by the form-changed check: submitAutomatically's
+ * "Automatic submission failed: " prefix (pipeline-orchestrator.ts) and the question of formChangedPause.
+ */
+export const FORM_CHANGED_FAILURE_NOTE = /^Automatic submission failed: \d+ answer\(s\) the approval covered are no longer on the application form/;
+
+/**
+ * (Track 171) At most this many automatic submits of one run may end in the form-changed hold: the run is re-checked by a
+ * continue after the first only. Also the most earlier policy approvals formChangedApprovalsNeverSubmitted accepts.
+ */
+export const FORM_CHANGED_RECHECK_LIMIT = 2;
+
+/** Whether the run's only open pause is the form-changed hold and no other pause is a safeguard. */
+function heldOnlyOnFormChange(run: Pick<BrowserRun, "pauses">): boolean {
+  const open = run.pauses.filter((pause) => pause.status === "open");
+  return open.length === 1 && open[0]?.fieldId === FORM_CHANGED_FIELD && open[0].safeguard
+    && run.pauses.every((pause) => pause.fieldId === FORM_CHANGED_FIELD || !pause.safeguard);
+}
+
+/**
+ * (Track 171) Why a pass would not continue a run held only by the form-changed check so its continue re-checks the
+ * hold (the first reason found), or null when it may: a one-page, non-Workday run whose automatic submit was held that
+ * way since the run began, fewer than FORM_CHANGED_RECHECK_LIMIT times, and not already kept by a continue since the
+ * newest such hold. Pure.
+ */
+export function formChangedRecheckBlocker(
+  run: Pick<BrowserRun, "applicationUrl" | "decisions" | "pauses" | "createdAt">,
+  timeline: ReadonlyArray<{ detail: string | null; createdAt: string }>
+): string | null {
+  if (isSteppedRun(run) || parseWorkdayUrl(run.applicationUrl) !== null) {
+    return "a several-page or Workday run's form-changed hold is not re-checked by a continue; start it again with pnpm pipeline:retry --reopen-unsubmitted.";
+  }
+  const time = (iso: string) => Date.parse(iso);
+  const created = time(run.createdAt);
+  const failures = timeline.filter((event) => {
+    const at = time(event.createdAt);
+    return !Number.isNaN(at) && !(at < created) && FORM_CHANGED_FAILURE_NOTE.test(event.detail ?? "");
+  });
+  if (failures.length === 0) return "no automatic submit was held by the form-changed check, so it stays as it is.";
+  if (failures.length >= FORM_CHANGED_RECHECK_LIMIT) {
+    return `its approved answers were off the form at ${FORM_CHANGED_RECHECK_LIMIT} automatic submit clicks, so a continue does not check it again; start it again with pnpm pipeline:retry --reopen-unsubmitted.`;
+  }
+  const newest = Math.max(...failures.map((event) => time(event.createdAt)));
+  if (timeline.some((event) => (event.detail ?? "").startsWith(FORM_CHANGED_KEPT_NOTE) && time(event.createdAt) >= newest)) {
+    return "a continue already found its approved answers off the form, so it is not checked again; start it again with pnpm pipeline:retry --reopen-unsubmitted.";
+  }
+  return null;
+}
+
+/**
+ * (Track 171) Whether every auto-submit policy approval logged since the run began ended only in the form-changed hold
+ * (thrown before anything is typed or clicked) and a later continue cleared it, so the sweep may approve the run again;
+ * true when none was logged. Only a one-page, non-Workday run back at the submit step with no standing approval
+ * qualifies, with at most FORM_CHANGED_RECHECK_LIMIT earlier approvals, each of which, up to the next approval: logged
+ * only form-changed failures as submit outcomes (no other failure, possible-submission note, post-submit evidence, or
+ * SUBMITTED event), was followed by FORM_CHANGED_CLEARED_NOTE at or after the newest failure and by an update of the run
+ * after it, and kept no capture. Every other sweep check still applies. Pure.
+ */
+export function formChangedApprovalsNeverSubmitted(
+  run: Pick<BrowserRun, "applicationUrl" | "decisions" | "pauses" | "status" | "submissionApprovedAt" | "createdAt" | "updatedAt">,
+  timeline: ReadonlyArray<TimelineEvent>,
+  captures: ReadonlyArray<RunCapture>
+): boolean {
+  const time = (iso: string) => Date.parse(iso);
+  const created = time(run.createdAt);
+  const updated = time(run.updatedAt);
+  if (Number.isNaN(created) || Number.isNaN(updated)) return false;
+  // An approval whose time cannot be read is kept, and refused below.
+  const approvals = timeline
+    .filter((event) => (event.detail ?? "").startsWith(AUTO_SUBMIT_EVENT) && !(time(event.createdAt) < created))
+    .sort((a, b) => time(a.createdAt) - time(b.createdAt));
+  if (approvals.length === 0) return true;
+  if (approvals.length > FORM_CHANGED_RECHECK_LIMIT || approvals.some((event) => Number.isNaN(time(event.createdAt)))) return false;
+  if (isSteppedRun(run) || parseWorkdayUrl(run.applicationUrl) !== null) return false;
+  if (run.status !== "awaiting-approval" || run.submissionApprovedAt !== null) return false;
+  return approvals.every((approval, index) => {
+    const from = time(approval.createdAt);
+    const next = approvals[index + 1];
+    const until = next ? time(next.createdAt) : Number.POSITIVE_INFINITY;
+    const within = (iso: string) => {
+      const at = time(iso);
+      return !Number.isNaN(at) && at >= from && at < until;
+    };
+    const outcomes = timeline.filter((event) => within(event.createdAt) && (event.toStatus === "SUBMITTED"
+      || isPossibleSubmissionNote(event.detail)
+      || (event.detail ?? "").startsWith(SUBMIT_FAILURE_PREFIX)
+      || (event.detail ?? "").startsWith(SUBMIT_EVIDENCE_EVENT)));
+    if (outcomes.length === 0 || outcomes.some((event) => !FORM_CHANGED_FAILURE_NOTE.test(event.detail ?? ""))) return false;
+    const failedAt = Math.max(...outcomes.map((event) => time(event.createdAt)));
+    if (!timeline.some((event) => within(event.createdAt) && time(event.createdAt) >= failedAt
+      && (event.detail ?? "").startsWith(FORM_CHANGED_CLEARED_NOTE))) return false;
+    if (!(updated > failedAt)) return false;
+    return !captures.some((capture) => within(capture.capturedAt));
+  });
+}
+
+/**
  * Whether the pipeline started this run. Unlike `runStartedByPipeline` alone
  * (which counts a run with no start event as automatic for the company cap), a
  * run with no "started automatically" event at or before its creation is not
@@ -169,9 +274,13 @@ export function continuedAutoSubmitBlocker(
   }
   const blockers = autoSubmitBlockers(run);
   if (blockers.length > 0) return blockers.join(" ");
-  // Track 147: an earlier policy approval keeps the run out unless its Workday walk is proven to have stopped before Review.
+  // Track 147: an earlier policy approval keeps the run out unless its Workday walk is proven to have stopped before Review;
+  // Track 171: or unless the run is one page and each earlier policy approval ended only in the form-changed hold, which
+  // a later continue cleared.
   const evidence = readSubmitEvidence(dataDir, run);
-  if (run.submissionApprovedAt !== null || !workdayApprovalsNeverSubmitted(run, listApplicationEvents(database, run.jobId), evidence)) {
+  const timeline = listApplicationEvents(database, run.jobId);
+  if (run.submissionApprovedAt !== null
+    || !(workdayApprovalsNeverSubmitted(run, timeline, evidence) || formChangedApprovalsNeverSubmitted(run, timeline, evidence))) {
     return "its submission was already approved or attempted, so it is never submitted again automatically.";
   }
   // Any post-submit evidence of this run counts, field errors included: stricter than application-holds'
@@ -212,8 +321,14 @@ export function answeredContinueBlocker(
 ): string | null {
   if (manualOnly()) return "manual checklist mode is on.";
   if (run.status !== "paused-needs-input") return `the run is ${run.status}, not paused.`;
-  if (run.pauses.length === 0 || run.pauses.some((pause) => pause.status === "open")) return "it still has open questions.";
-  if (run.pauses.some((pause) => pause.safeguard)) return "the site showed a safeguard challenge.";
+  if (heldOnlyOnFormChange(run)) {
+    // (Track 171) A run held only by the submit-time form-changed check is continued once, so its continue re-checks the hold.
+    const recheck = formChangedRecheckBlocker(run, listApplicationEvents(database, run.jobId));
+    if (recheck) return recheck;
+  } else {
+    if (run.pauses.length === 0 || run.pauses.some((pause) => pause.status === "open")) return "it still has open questions.";
+    if (run.pauses.some((pause) => pause.safeguard)) return "the site showed a safeguard challenge.";
+  }
   if (!startedByPipelineStrictly(database, run)) return "you started this run yourself; continue it with pnpm run:answer --continue.";
   if (run.submissionApprovedAt !== null) return "its submission was approved.";
   if (mayHaveSubmitted(run, readSubmitEvidence(dataDir, run)) || applicationReceiptConfirmed(database, run.id)
