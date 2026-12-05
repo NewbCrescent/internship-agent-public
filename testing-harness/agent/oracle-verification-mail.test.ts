@@ -11,7 +11,10 @@
  * bounded polling with mailbox failures as fixed phrases; and the code never
  * logged. Oracle's mail was never seen (its sender and template are tenant
  * settings), so the wording here is derived; every code, company, and host is
- * fictional.
+ * fictional. Mail from 5 s before the click on decides before earlier mail,
+ * and earlier mail counts only after 60 s and only when tied to the posting,
+ * never by Oracle's sender alone (Track 175, shaped from the 2026-12-05
+ * Lazard/Corvane pass timing).
  */
 import { afterAll, beforeAll, describe, expect, it, vi, type MockInstance } from "vitest";
 
@@ -24,6 +27,7 @@ import {
   oracleMailSender,
   pollOracleVerificationCode,
   relevantOracleCodeHeader,
+  specificOracleCodeHeader,
   type MailMessage,
   type VerificationMailbox,
   type VerificationMailboxFactory
@@ -249,5 +253,78 @@ describe("pollOracleVerificationCode", () => {
   it("passes a MailboxUnavailable through unchanged", async () => {
     const refused: VerificationMailboxFactory = async () => { throw new MailboxUnavailable("the mailbox refused the sign-in"); };
     await expect(pollOracleVerificationCode(refused, target, { sleep: noSleep })).rejects.toThrow("the mailbox refused the sign-in");
+  });
+});
+
+describe("another Oracle run's code mailed before the click (Track 175)", () => {
+  const target = { ...TARGET, since: SINCE };
+  const EARLIER_RUN = message({
+    from: "Contoso Careers <zq7k.fa.sender@workflow.mail.us2.cloud.oracle.com>",
+    subject: "Confirm your identity",
+    receivedAt: new Date(SINCE.getTime() - 21_000),
+    text: `Your verification code is ${OTHER_CODE}.`
+  });
+  const OWN = message({ receivedAt: new Date(SINCE.getTime() + 2_000) });
+
+  it("takes this run's code over an earlier run's code from Oracle's sender", () => {
+    expect(findOracleVerificationCode([EARLIER_RUN, OWN], target)).toEqual({ kind: "found", code: CODE });
+  });
+
+  it("never takes Oracle-sender mail from before the click", () => {
+    expect(findOracleVerificationCode([EARLIER_RUN], target)).toEqual({ kind: "none" });
+    expect(findOracleVerificationCode([EARLIER_RUN], target, { acceptEarly: true })).toEqual({ kind: "none" });
+  });
+
+  it("counts company or tenant mail from the skew window only when early mail is accepted", () => {
+    const early = message({ receivedAt: new Date(SINCE.getTime() - 20_000) });
+    expect(findOracleVerificationCode([early], target, { acceptEarly: false })).toEqual({ kind: "none" });
+    expect(findOracleVerificationCode([early], target)).toEqual({ kind: "found", code: CODE });
+  });
+
+  it("counts mail up to 5 s before the click as after it", () => {
+    const at = (offset: number) => findOracleVerificationCode([message({ receivedAt: new Date(SINCE.getTime() - offset) })], target, { acceptEarly: false });
+    expect(at(900)).toEqual({ kind: "found", code: CODE });
+    expect(at(5_000)).toEqual({ kind: "found", code: CODE });
+    expect(at(5_001)).toEqual({ kind: "none" });
+  });
+
+  it("tells mail tied to the posting from Oracle's sender alone", () => {
+    const specific = specificOracleCodeHeader(TARGET);
+    expect(specific({ from: message().from, subject: message().subject })).toBe(true);
+    expect(specific({ from: "no-reply@oracle.com", subject: "Anything" })).toBe(false);
+    expect(specific({ from: EARLIER_RUN.from, subject: EARLIER_RUN.subject })).toBe(false);
+    expect(specific({ from: "Fixture Robotics <no-reply@greenhouse.io>", subject: "Confirm your identity" })).toBe(false);
+    expect(specificOracleCodeHeader({ host: "elhx.fa.us8.oraclecloud.com", company: "Nobody Else" })({ from: "elhx careers <careers@mailer.example>", subject: "Your code" })).toBe(true);
+    const relevant = relevantOracleCodeHeader(TARGET);
+    expect(relevant({ from: "no-reply@oracle.com", subject: "Anything" })).toBe(true);
+    expect(relevant({ from: EARLIER_RUN.from, subject: EARLIER_RUN.subject })).toBe(true);
+  });
+
+  it("polls past an earlier run's code until this run's code arrives", async () => {
+    const { factory, calls } = fakeMailbox([[EARLIER_RUN], [EARLIER_RUN, OWN]]);
+    let clock = 0;
+    const sleep = async (ms: number) => { clock += ms; };
+    vi.spyOn(Date, "now").mockImplementation(() => SINCE.getTime() + 3_000 + clock);
+    try {
+      const result = await pollOracleVerificationCode(factory, target, { pollMs: 10_000, timeoutMs: 180_000, sleep });
+      expect(result).toEqual({ kind: "found", code: CODE });
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(calls).toEqual({ opened: 1, reads: 2, closed: 1 });
+  });
+
+  it("takes company mail from the skew window after 60 s without later mail", async () => {
+    const { factory, calls } = fakeMailbox([[message({ receivedAt: new Date(SINCE.getTime() - 20_000) })]]);
+    let clock = 0;
+    const sleep = async (ms: number) => { clock += ms; };
+    vi.spyOn(Date, "now").mockImplementation(() => SINCE.getTime() + 3_000 + clock);
+    try {
+      const result = await pollOracleVerificationCode(factory, target, { pollMs: 10_000, timeoutMs: 180_000, sleep });
+      expect(result).toEqual({ kind: "found", code: CODE });
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(calls.reads).toBe(7);
   });
 });

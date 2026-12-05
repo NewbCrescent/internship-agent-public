@@ -19,6 +19,14 @@
  * mail came as "STAFFING" at its own domain with the subject "Confirm your
  * identity", naming neither the company nor the tenant (headers read
  * read-only on 2026-11-27; bodies never read).
+ *
+ * Mail after the click decides (Track 175): a Lazard run (2026-12-05) typed
+ * the code another tenant's run had been mailed 21 s before its Next click,
+ * from Oracle's shared sender inside the clock-skew window, and stopped at
+ * Verify. Mail received from 5 s before the click on decides first; earlier
+ * mail never makes a later code ambiguous, and counts only after 60 s of
+ * polling without later mail and only when it is tied to this posting by its
+ * company, its domain, or its tenant, never by Oracle's sender alone.
  */
 import { mentionsCompany, normalizeCompanyName } from "@internship-agent/domain";
 
@@ -27,6 +35,10 @@ import { MailboxUnavailable, type MailMessage, type VerificationMailbox, type Ve
 
 /** Messages received this long before the Next click still count (clock skew). */
 export const ORACLE_CODE_CLOCK_SKEW_MS = 30_000;
+/** Mail received up to this long before the Next click still counts as after it (IMAP's INTERNALDATE keeps whole seconds; Track 175). */
+export const ORACLE_CODE_SAME_MOMENT_MS = 5_000;
+/** Mail from the skew window before the click counts only after this long without later mail (Track 175). */
+export const ORACLE_CODE_EARLY_GRACE_MS = 60_000;
 export const ORACLE_CODE_POLL_MS = 10_000;
 export const ORACLE_CODE_TIMEOUT_MS = 180_000;
 
@@ -115,26 +127,42 @@ function tenantLabel(host: string): string {
   return host.trim().toLowerCase().split(".")[0] ?? "";
 }
 
+const fromOtherSite = (from: string) => senderDomains(from).some((domain) => OTHER_SITES.some((root) => within(domain, root)));
+
 /**
- * Not from another site's machinery, and from Oracle's mail, from the
- * company's own domain (companyMailLabels, or within a companyDomains root),
- * naming the company (From or Subject, mentionsCompany), or naming the
- * tenant (the host's first label, at least 4 characters) in From.
+ * Mail tied to this posting by its company, its domain, or its tenant, not by
+ * Oracle's sender alone (Track 175): not from another site's machinery, and
+ * from the company's own domain (companyMailLabels, or within a
+ * companyDomains root), naming the company (From or Subject,
+ * mentionsCompany), or naming the tenant (the host's first label, at least 4
+ * characters) in From.
  */
-export function relevantOracleCodeHeader(target: OracleCodeTarget): (header: { from: string; subject: string }) => boolean {
+export function specificOracleCodeHeader(target: OracleCodeTarget): (header: { from: string; subject: string }) => boolean {
   const label = tenantLabel(target.host);
   const companyLabels = new Set(companyMailLabels(target.company));
   const companyDomains = target.companyDomains ?? [];
   return (header) => {
-    const domains = senderDomains(header.from);
-    if (domains.some((domain) => OTHER_SITES.some((root) => within(domain, root)))) return false;
-    if (oracleMailSender(header.from)) return true;
-    if (domains.some((domain) => {
+    if (fromOtherSite(header.from)) return false;
+    if (senderDomains(header.from).some((domain) => {
       const name = registrableParts(domain)?.[0];
       return (name !== undefined && companyLabels.has(name)) || companyDomains.some((root) => within(domain, root));
     })) return true;
     if (target.company.trim() && mentionsCompany(`${header.from} ${header.subject}`, target.company)) return true;
     return label.length >= 4 && header.from.toLowerCase().includes(label);
+  };
+}
+
+/**
+ * Not from another site's machinery, and from Oracle's mail or tied to this
+ * posting (specificOracleCodeHeader: the company's own domain, the company
+ * named in From or Subject, or the tenant named in From).
+ */
+export function relevantOracleCodeHeader(target: OracleCodeTarget): (header: { from: string; subject: string }) => boolean {
+  const specific = specificOracleCodeHeader(target);
+  return (header) => {
+    if (fromOtherSite(header.from)) return false;
+    if (oracleMailSender(header.from)) return true;
+    return specific(header);
   };
 }
 
@@ -156,25 +184,49 @@ export function oracleCodesIn(message: MailMessage): string[] {
 
 export type OracleCodeResult = { kind: "found"; code: string } | { kind: "none" } | { kind: "ambiguous"; count: number };
 
-/** Messages received from 30 s before `since` on, with a relevant header; exactly one distinct code is found, several are ambiguous. */
-export function findOracleVerificationCode(messages: MailMessage[], target: OracleCodeTarget & { since: Date }): OracleCodeResult {
+/**
+ * Messages with a relevant header. Mail received from 5 s before `since` (the
+ * Next click) on decides: exactly one distinct code is found, several are
+ * ambiguous. Only when it holds no code does mail from 5-30 s before the
+ * click count, and only when `acceptEarly` (default true for this pure
+ * function; the poll turns it on after 60 s) and only mail tied to this
+ * posting (specificOracleCodeHeader), never by Oracle's sender alone
+ * (Track 175).
+ */
+export function findOracleVerificationCode(
+  messages: MailMessage[],
+  target: OracleCodeTarget & { since: Date },
+  options: { acceptEarly?: boolean } = {}
+): OracleCodeResult {
   const relevant = relevantOracleCodeHeader(target);
-  const earliest = target.since.getTime() - ORACLE_CODE_CLOCK_SKEW_MS;
-  const found = new Set<string>();
+  const specific = specificOracleCodeHeader(target);
+  const click = target.since.getTime();
+  const earliest = click - ORACLE_CODE_CLOCK_SKEW_MS;
+  const after = new Set<string>();
+  const early = new Set<string>();
   for (const message of messages) {
-    if (message.receivedAt.getTime() < earliest) continue;
-    if (!relevant({ from: message.from, subject: message.subject })) continue;
-    for (const code of oracleCodesIn(message)) found.add(code);
+    const received = message.receivedAt.getTime();
+    if (received < earliest) continue;
+    const header = { from: message.from, subject: message.subject };
+    if (!relevant(header)) continue;
+    if (received >= click - ORACLE_CODE_SAME_MOMENT_MS) {
+      for (const code of oracleCodesIn(message)) after.add(code);
+    } else if (specific(header)) {
+      for (const code of oracleCodesIn(message)) early.add(code);
+    }
   }
-  if (found.size === 0) return { kind: "none" };
-  if (found.size > 1) return { kind: "ambiguous", count: found.size };
-  return { kind: "found", code: [...found][0]! };
+  const chosen = after.size > 0 ? after : (options.acceptEarly ?? true) ? early : new Set<string>();
+  if (chosen.size === 0) return { kind: "none" };
+  if (chosen.size > 1) return { kind: "ambiguous", count: chosen.size };
+  return { kind: "found", code: [...chosen][0]! };
 }
 
 /**
  * Polls the mailbox like pollGreenhouseSecurityCode: opens it once, returns
  * at once on a found or ambiguous code, sleeps `pollMs` until `timeoutMs`,
- * and closes the mailbox on every path. Mailbox failures become
+ * and closes the mailbox on every path. Mail from before the click counts
+ * only once 60 s (or `timeoutMs`, if shorter) have passed since the click
+ * without later mail (Track 175). Mailbox failures become
  * MailboxUnavailable with fixed phrases, never server text.
  */
 export async function pollOracleVerificationCode(
@@ -202,7 +254,8 @@ export async function pollOracleVerificationCode(
         if (error instanceof MailboxUnavailable) throw error;
         throw new MailboxUnavailable("the mailbox could not be read");
       }
-      const result = findOracleVerificationCode(messages, target);
+      const acceptEarly = Date.now() - target.since.getTime() >= Math.min(ORACLE_CODE_EARLY_GRACE_MS, timeoutMs);
+      const result = findOracleVerificationCode(messages, target, { acceptEarly });
       if (result.kind !== "none") return result;
       if (Date.now() + pollMs > deadline) return { kind: "none" };
       await sleep(pollMs);

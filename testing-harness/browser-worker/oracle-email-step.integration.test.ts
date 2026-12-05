@@ -660,3 +660,48 @@ describe("Track 142", () => {
     database.close();
   });
 });
+
+describe("Track 175", () => {
+  it("enters this run's code, not another Oracle run's code mailed seconds before Next (Lazard-shaped)", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, calls } = oraclePage({ email: "pin" });
+    const OTHER_TENANT_CODE = "731406";
+    const company = (database.prepare("SELECT company_name FROM jobs WHERE id = ?").get(jobId) as { company_name: string }).company_name;
+    expect(company).not.toContain("Contoso");
+    const mailboxCalls = { opened: 0, reads: 0, closed: 0 };
+    const factory: VerificationMailboxFactory = async () => {
+      mailboxCalls.opened += 1;
+      return {
+        messagesSince: async (_since, relevant) => {
+          mailboxCalls.reads += 1;
+          const batch: MailMessage[] = [{
+            from: "Contoso Careers <zq7k.fa.sender@workflow.mail.us2.cloud.oracle.com>", subject: "Confirm your identity",
+            receivedAt: new Date(Date.now() - 20_000), text: `Your verification code is ${OTHER_TENANT_CODE}.`, html: ""
+          }];
+          if (mailboxCalls.reads >= 2) {
+            batch.push({
+              from: "Fixture Robotics Careers <fixture.fa.sender@workflow.mail.us2.cloud.oracle.com>", subject: "Confirm your identity",
+              receivedAt: new Date(), text: `Your verification code is ${CODE}.`, html: ""
+            });
+          }
+          return batch.filter((message) => relevant({ from: message.from, subject: message.subject }));
+        },
+        close: async () => { mailboxCalls.closed += 1; }
+      };
+    };
+    const before = dumpTables(database);
+    const report = await start(database, jobId, page, true, {
+      mailbox: factory, mailboxAddress: EMAIL, codeWait: { pollMs: 1, timeoutMs: 120_000, sleep: async () => {} }
+    });
+    expect(calls.enterCode).toEqual([CODE]);
+    expect(mailboxCalls).toEqual({ opened: 1, reads: 2, closed: 1 });
+    expect(report.run.status).toBe("awaiting-approval");
+    const after = dumpTables(database);
+    expect(occurrences(after, CODE)).toBe(occurrences(before, CODE));
+    expect(occurrences(after, OTHER_TENANT_CODE)).toBe(occurrences(before, OTHER_TENANT_CODE));
+    expect(JSON.stringify(report)).not.toContain(CODE);
+    expect(JSON.stringify(report)).not.toContain(OTHER_TENANT_CODE);
+    database.close();
+  });
+});
