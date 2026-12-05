@@ -43,15 +43,20 @@ export const SNAPSHOT_RETENTION_COUNT = 200;
 const DAY_MS = 86_400_000;
 const LABEL_MAX = 140;
 
-/** "awaiting-receipt" (Track 85): a policy submit held as a possible submission, which each pass checks for its receipt email. */
-export type BlockerCategory = "needs-candidate" | "needs-fix" | "site-safeguard" | "awaiting-receipt";
+/**
+ * "awaiting-receipt" (Track 85): a policy submit held as a possible submission, which each pass checks for its receipt email.
+ * "awaiting-fit" (Track 173): every pass re-assesses a missing or out-of-date AI fit (applications nearest to submission
+ * first), so it needs neither the candidate nor a fix.
+ */
+export type BlockerCategory = "needs-candidate" | "needs-fix" | "site-safeguard" | "awaiting-fit" | "awaiting-receipt";
 export const BLOCKER_CATEGORY_WORDS: Record<BlockerCategory, string> = {
   "needs-candidate": "needs the candidate",
   "needs-fix": "needs a fix",
   "site-safeguard": "site safeguard",
+  "awaiting-fit": "waiting for the AI fit",
   "awaiting-receipt": "waiting for a receipt"
 };
-const CATEGORY_ORDER: BlockerCategory[] = ["needs-fix", "needs-candidate", "site-safeguard", "awaiting-receipt"];
+const CATEGORY_ORDER: BlockerCategory[] = ["needs-fix", "needs-candidate", "site-safeguard", "awaiting-fit", "awaiting-receipt"];
 
 export type BlockerKind = "question" | "missing-fact" | "saved-fact-unused" | "clipped-question" | "saved-answer-unused" | "document" |
   "field-correction" | "challenge" | "fault" | "stop" | "submit-hold" | "unconfirmed-submit";
@@ -190,6 +195,8 @@ const RATE_LIMITED = /rate-limited the agent's browser/i;
 export function submitHoldCategory(label: string): BlockerCategory {
   if (/not recognized|no adapter/i.test(label)) return "needs-fix";
   if (/safeguard/i.test(label)) return "site-safeguard";
+  // Track 173: the pass re-assesses a missing or out-of-date AI fit by itself; other Fit: reasons keep their category.
+  if (/^Fit: no current AI judgment\b/i.test(label)) return "awaiting-fit";
   return "needs-candidate";
 }
 

@@ -30,6 +30,7 @@ import { ANSWERED_CONTINUE_FAILURE } from "../../packages/agent/src/continued-au
 import { yearHoldMessage } from "../../packages/agent/src/company-policy";
 import {
   AWAITING_RECEIPT_LABEL,
+  BLOCKER_CATEGORY_WORDS,
   blockerId,
   buildScoreboard,
   normalizeStopReason,
@@ -39,6 +40,7 @@ import {
   SNAPSHOT_RETENTION_COUNT,
   snapshotFileName,
   stopReasonCategory,
+  submitHoldCategory,
   YEAR_HOLD_RULED_OUT,
   type Scoreboard
 } from "../../packages/agent/src/pipeline-scoreboard";
@@ -307,7 +309,7 @@ describe("blocker board", () => {
       ['saved answer not used: "do you have a driver s license"', "needs-fix", 1, 0]
     ]);
     expect(result.blockers.map((blocker) => blocker.kind)).toEqual(["question", "fault", "saved-fact-unused", "missing-fact", "challenge", "saved-answer-unused"]);
-    expect(result.byCategory).toEqual({ "needs-fix": 3, "needs-candidate": 3, "site-safeguard": 1, "awaiting-receipt": 0 });
+    expect(result.byCategory).toEqual({ "needs-fix": 3, "needs-candidate": 3, "site-safeguard": 1, "awaiting-fit": 0, "awaiting-receipt": 0 });
     expect(result.blockers.find((blocker) => blocker.kind === "fault")!.owner).toEqual(["manager"]);
     expect(stopReasonCategory(normalizeStopReason("Automatic browser run stopped: iCIMS careers-acme.icims.com: the site showed a CAPTCHA before the form.").label)).toBe("site-safeguard");
     expect(stopReasonCategory(normalizeStopReason("Automatic browser run failed: locator.click: Timeout 30000ms exceeded.").label)).toBe("needs-fix");
@@ -425,6 +427,30 @@ describe("blocker board", () => {
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`[waiting for a receipt] ${AWAITING_RECEIPT_LABEL}`);
     expect(text).toContain("waiting for a receipt 1");
+  });
+
+  it("lists an application held only for a missing or out-of-date AI fit as waiting for the AI fit, not as the candidate's (Track 173)", async () => {
+    expect(submitHoldCategory("Fit: no current AI judgment")).toBe("awaiting-fit");
+    expect(submitHoldCategory("Fit: no current AI judgment.")).toBe("awaiting-fit");
+    expect(submitHoldCategory("Fit: the AI had too little to judge")).toBe("needs-candidate");
+    expect(BLOCKER_CATEGORY_WORDS["awaiting-fit"]).toBe("waiting for the AI fit");
+    let held = "";
+    seed((database) => {
+      held = posting(database, "Fit Co", "APPLYING");
+      run(database, held, "awaiting-approval");
+    });
+    writeFileSync(join(dataDir(), "pipeline-status.json"), JSON.stringify({
+      finishedAt: "2026-11-26T11:00:00.000Z", submitted: [], held: [{ jobId: held, reasons: ["Fit: no current AI judgment."] }]
+    }));
+    const result = await board();
+    expect(result.blockers.map(({ label, category, kind, applications, companies }) => ({ label, category, kind, applications, companies }))).toEqual([
+      { label: "Fit: no current AI judgment", category: "awaiting-fit", kind: "submit-hold", applications: 1, companies: ["Fit Co"] }
+    ]);
+    expect(result.byCategory["awaiting-fit"]).toBe(1);
+    expect(result.byCategory["needs-candidate"]).toBe(0);
+    const text = (await command(["--no-save"])).text;
+    expect(text).toContain("[waiting for the AI fit] Fit: no current AI judgment");
+    expect(text).toContain("waiting for the AI fit 1");
   });
 
   it("shows a failed submit a CAPTCHA blocked as a site safeguard and a never-clicked one as a fix, not as unconfirmed (Track 100)", async () => {

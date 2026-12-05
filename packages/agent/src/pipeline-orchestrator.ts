@@ -11,7 +11,6 @@ import {
   getDiscoverySkip,
   getJobMatch,
   getSemanticFit,
-  getSemanticFitFailure,
   getJobPosting,
   getRequirementLabelHold,
   listApplicationEvents,
@@ -30,6 +29,7 @@ import {
   recordDuplicateClose, type ApplicationClaim, type ApplicationClaims
 } from "./application-identity";
 import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
+import { FIT_ATTEMPTS_PER_PASS, fitAttemptNeed, fitAttemptOrder } from "./fit-refresh";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
 import { applicationUrlFor, approveRunSubmissionAutomatically, AutomaticRunStopped, cancelBrowserRun, continueBrowserRun, IcimsAccountHeld, PostingClosed, SiteUnavailable, startBrowserRun, submitBrowserRun,
@@ -569,18 +569,11 @@ export async function advancePipeline(options: {
   }
 
   let fitAttempts = 0;
-  for (const job of listJobSummaries(database)) {
-    if (fitAttempts >= 25) break;
-    if (!getJobMatch(database, job.id) || getDiscoverySkip(database, job.id) || getRequirementLabelHold(database, job.id) ||
-      ["NOT_QUALIFIED", "SUBMITTED", "INTERVIEW", "OFFER", "REJECTED", "WITHDRAWN"].includes(job.status)) continue;
-    const cached = getSemanticFit(database, job.id);
-    if (cached && !cached.stale) continue;
-    const failure = getSemanticFitFailure(database, job.id);
-    if (failure && Date.now() - Date.parse(failure) < 86_400_000) continue;
-    const posting = getJobPosting(database, job.id);
-    if (!posting) continue;
-    // Model calls go only to postings the target would pursue.
-    if (pursued(job.id)?.outcome === "skip") continue;
+  // Track 173: postings nearest to an application first (a run at the submit step, another application in progress,
+  // a ready package, a qualified or under-review posting), newest first within each; same rules and per-pass limit as before.
+  for (const { job } of fitAttemptOrder(database, listJobSummaries(database))) {
+    if (fitAttempts >= FIT_ATTEMPTS_PER_PASS) break;
+    if (!fitAttemptNeed(database, job, target)) continue;
     fitAttempts += 1;
     await automaticallyAnalyzeFit(job.id, database, options.fitProvider);
   }
