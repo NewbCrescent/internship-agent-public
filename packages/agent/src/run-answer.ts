@@ -42,13 +42,14 @@ import { ZodError } from "zod";
 import { openPauseRoute } from "./answer-inbox";
 import { classifyOpenPauses, FORM_CHANGED_FIELD_ID } from "./application-holds";
 import { targetTerm } from "./application-target";
-import { answerRunPause, continueBrowserRun, recheckPausedRuns, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
+import { answerRunPause, continueBrowserRun, recheckPausedRuns, revokeDerivedAnswer, type RecheckRunResult, type RunReport } from "./browser-orchestrator";
 import { answeredContinueBlocker, continuedRunNote } from "./continued-auto-submit";
 import { readDigestState } from "./daily-digest";
 import { redactNoticeText } from "./pass-notice";
 import { acquirePipelineLock } from "./pipeline-lock";
 import { pipelineSettings } from "./pipeline-orchestrator";
 import { SAVED_MATCH_KINDS, type SavedMatchKind } from "./pause-recheck";
+import { citationNames } from "./span-basis";
 import { WorkdaySignInRequired } from "./run-errors";
 
 /**
@@ -61,6 +62,9 @@ import { WorkdaySignInRequired } from "./run-errors";
  * may be used as the answer with `--use-draft`.
  * `--digest <n>` names a run by the last daily digest's item number instead
  * of `--run` (mapped through the digest state file); `Q<n>` stays the same.
+ * (Track 160) `run:questions` also lists the answers span answering derived
+ * (never their values), and `run:answer --q <n> --revoke-derived` revokes one
+ * on a held run (paused or awaiting approval, not yet approved for submission).
  */
 
 export type RunCommandDeps = {
@@ -75,7 +79,7 @@ export type RunCommandDeps = {
 export type ProfileAnswersDeps = Pick<RunCommandDeps, "open" | "close" | "log">;
 
 const QUESTIONS_USAGE = "Usage: pnpm run:questions (--run <id or 8-character prefix> | --digest <n>) [--profile real|demo]";
-const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--once] [--continue] [--profile real|demo] (several options of a check-all-that-apply question: --answer \"Option A; Option B\")";
+const ANSWER_USAGE = "Usage: pnpm run:answer (--run <id or 8-character prefix> | --digest <n>) --q <n> (--answer \"<text or option>\" | --use-draft) [--once] [--continue] [--profile real|demo] (several options of a check-all-that-apply question: --answer \"Option A; Option B\"); revoke a derived answer: pnpm run:answer --run <ref> --q <n> --revoke-derived";
 const PROFILE_ANSWERS_USAGE = "Usage: pnpm profile:answers [--profile real|demo] [--revoke <id or 8-character prefix> | --revoke-alias <id or 8-character prefix> | --promote <id or 8-character prefix> --key <fact key> [--dry-run]]";
 const QUESTIONS_RECHECK_USAGE = "Usage: pnpm questions:recheck [--profile real|demo] [--apply]";
 const FULL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -247,6 +251,11 @@ export async function runQuestionsCommand(argv: string[], deps: Partial<RunComma
     } else {
       io.log("No open questions.");
     }
+    // (Track 160) Answers span answering derived from the saved information: labels and sources only, never a value.
+    for (const [index, pause] of run.pauses.entries()) {
+      if (pause.status !== "answered" || pause.span?.outcome !== "derived") continue;
+      io.log(`Q${index + 1} derived from your saved information (not your words): "${labelOf(pause)}" — cites ${citationNames(pause.span.citations)}. Revoke: pnpm run:answer --run ${ref(run.id)} --q ${index + 1} --revoke-derived`);
+    }
     return 0;
   } finally {
     io.close(profile);
@@ -255,7 +264,7 @@ export async function runQuestionsCommand(argv: string[], deps: Partial<RunComma
 
 export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandDeps> = {}): Promise<number> {
   const io = runDeps(deps);
-  const flags = parseFlags(argv, ["--run", "--digest", "--q", "--answer", "--profile"], ["--once", "--continue", "--use-draft"]);
+  const flags = parseFlags(argv, ["--run", "--digest", "--q", "--answer", "--profile"], ["--once", "--continue", "--use-draft", "--revoke-derived"]);
   const profile = parseProfile(flags?.values.get("--profile"));
   const target = flags ? runTarget(flags.values) : null;
   const qText = flags?.values.get("--q");
@@ -264,11 +273,14 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
   const once = flags?.set.has("--once") ?? false;
   const proceed = flags?.set.has("--continue") ?? false;
   const useDraft = flags?.set.has("--use-draft") ?? false;
-  const answering = qText !== undefined || answer !== undefined || useDraft;
+  const revoke = flags?.set.has("--revoke-derived") ?? false;
+  const answering = !revoke && (qText !== undefined || answer !== undefined || useDraft);
   const valid = flags && profile && target
-    && (answering
-      ? q !== null && q >= 1 && (useDraft ? answer === undefined : answer !== undefined && answer.trim() !== "")
-      : proceed && !once);
+    && (revoke
+      ? q !== null && q >= 1 && answer === undefined && !useDraft && !once && !proceed
+      : answering
+        ? q !== null && q >= 1 && (useDraft ? answer === undefined : answer !== undefined && answer.trim() !== "")
+        : proceed && !once);
   if (!valid) {
     io.log(ANSWER_USAGE);
     return 2;
@@ -294,6 +306,23 @@ export async function runAnswerCommand(argv: string[], deps: Partial<RunCommandD
       // Only the reference the caller typed; a long hex prefix is not candidate data.
       io.log(error instanceof Error ? error.message : String(error));
       return 1;
+    }
+    if (revoke && q !== null) {
+      // (Track 160) The candidate revokes a derived answer; nothing is continued.
+      const pause = run.pauses[q - 1];
+      if (!pause) {
+        io.log(`Q${q} does not exist; run ${ref(run.id)} has ${run.pauses.length} question(s).`);
+        return 1;
+      }
+      try {
+        run = revokeDerivedAnswer(run.id, pause.fieldId, { database });
+      } catch (error) {
+        io.log(`Not revoked: ${errorText(error)}`);
+        return 1;
+      }
+      io.log(`Q${q} derived answer revoked: "${labelOf(pause)}"`);
+      io.log(stillOpenLine(run));
+      return 0;
     }
     if (run.status !== "paused-needs-input") {
       io.log(`Run ${ref(run.id)} is ${run.status}; only paused runs take answers.`);

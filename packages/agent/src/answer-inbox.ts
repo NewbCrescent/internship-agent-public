@@ -377,7 +377,10 @@ export async function submitInboxAnswers(
       if (pause.status === "answered") {
         result.answers.push({
           fieldId: entry.fieldId, number, label, outcome: "already-answered",
-          detail: "Already answered by one of your saved answers; the answer typed here was not used."
+          // (Track 160) A derived answer is named as such, with how to revoke it; never its value.
+          detail: pause.span?.outcome === "derived"
+            ? `Already answered from your saved information (derived, not your own words); to answer it yourself, revoke it with pnpm run:answer --run ${run.id.slice(0, 8)} --q ${number} --revoke-derived.`
+            : "Already answered by one of your saved answers; the answer typed here was not used."
         });
         continue;
       }

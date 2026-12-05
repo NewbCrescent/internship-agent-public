@@ -13,7 +13,9 @@ import {
   formatFactValue,
   isWorkdayErrorPauseId,
   isWorkdayRequiredFieldPause,
+  mentionsProtectedTopic,
   questionReuseBlocked,
+  questionTextOf,
   STANDARD_ANSWER_KEYS,
   textMessageTopic,
   type BrowserField,
@@ -172,10 +174,14 @@ export function fillTimeoutStop(pause: PauseRecord): boolean {
 
 /**
  * Whether the AI review of a pause batch may look at this pause: one the
- * re-check may look at, on a field that is not a demographic one, a contact or
+ * re-check may look at, on a question that names no protected self-identification topic (Track 160), on a field that
+ * is not a demographic one, a contact or
  * upload field, a consent or attestation statement, or a text-message consent.
  */
 export function pauseReviewEligible(pause: PauseRecord, field: BrowserField): boolean {
+  // (Track 160) A question naming a protected self-identification topic (gender, race or ethnicity, veteran or military
+  // status, disability, sexual orientation, transgender identity), even outside an EEO section, never reaches any model call.
+  if (mentionsProtectedTopic(questionTextOf(field), field.options ?? [])) return false;
   // (Track 122) The AI review never sees a Workday error pause.
   if (isWorkdayErrorPauseId(pause.fieldId)) return false;
   if (!stopEligible(pause)) return false;

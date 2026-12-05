@@ -6,6 +6,7 @@ import {
   applicationChoiceFactKey,
   COURSEWORK_FACT_KEY,
   checkboxAnswer,
+  derivedAnswerReason,
   formatMultiSelectAnswer,
   genericSaveBlocker,
   isExclusiveOption,
@@ -216,6 +217,25 @@ export function answeredPauseDecision(
   if (field.kind === "number" && !/^-?\d+(?:\.\d+)?$/.test(trimmed)) return null;
   if (field.kind === "file") return null;
   return { fieldId: field.id, action: "fill", value: answer, basis, reason, pause: null };
+}
+
+/**
+ * (Track 160) The fill decision for an answered pause on a continue: a derived answer keeps its derived basis and
+ * reason (never shown as the candidate's words); any other answer is the candidate's (or a saved fact's, when the pause
+ * names one), as before. Null when the answer does not fit the field.
+ */
+export function answeredDecisionForPause(field: BrowserField, pause: PauseRecord): FillDecision | null {
+  if (!pause.answer) return null;
+  if (pause.span?.outcome === "derived" && pause.span.basisVersion && pause.span.citations.length > 0) {
+    const decision = answeredPauseDecision(field, pause.answer, { kind: "derived", citations: pause.span.citations, basisVersion: pause.span.basisVersion }, { allowSet: true });
+    if (!decision) return null;
+    return decision.action === "skip" ? decision : { ...decision, reason: derivedAnswerReason(field.label) };
+  }
+  return answeredPauseDecision(
+    field,
+    pause.answer,
+    pause.suggestedKey && pause.suggestedScope ? { kind: "fact", key: pause.suggestedKey, scope: pause.suggestedScope } : null
+  );
 }
 
 /** The application timeline's line for an answered pause; never includes the answer. */

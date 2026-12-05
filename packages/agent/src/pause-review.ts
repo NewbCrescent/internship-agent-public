@@ -3,18 +3,31 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import {
+  getCandidate,
   getCurrentFact,
   getCurrentFacts,
   getJobPosting,
+  listApplicationEvents,
   LOCAL_CANDIDATE_ID,
   logApplicationEvent,
   questionAliasStoreAvailable,
   recordQuestionAlias,
-  recordModelInvocation
+  recordModelInvocation,
+  type ModelInvocationRecord,
+  type RecordQuestionAliasInput
 } from "@internship-agent/db";
 import {
   aiReviewMatchReason,
   candidateFactKeySchema,
+  cleanMissingItem,
+  derivedAnswerReason,
+  isQuestionCutOff,
+  missingItemKeyFor,
+  missingItemKeySource,
+  OPEN_QUESTION,
+  questionTextOf,
+  spanRevocationEventDetail,
+  spanTier,
   COURSEWORK_FACT_KEY,
   factDefinitions,
   factGroupsOf,
@@ -32,9 +45,13 @@ import {
   type CandidateFactKey,
   type FactScope,
   type FillDecision,
+  type AvailabilityWindow,
+  type JobPostingStatus,
   type PauseRecord,
   type QuestionContext,
-  type RecognizedForm
+  type RecognizedForm,
+  type SpanDecision,
+  type SpanTier
 } from "@internship-agent/domain";
 
 import { OpenAiCompatibleProvider } from "./model/openai-compatible-provider";
@@ -42,6 +59,10 @@ import type { ModelProvider, ModelTask } from "./model/provider";
 import { pauseReviewEligible } from "./pause-recheck";
 import { DeterministicQuestionMapper, type SemanticQuestionMapper } from "./question-mapper";
 import { answeredPauseDecision } from "./question-answers";
+import { reusableAvailabilityWindow } from "./candidate-service";
+import { buildSpanBasis, citationNames, type SpanBasis, type SpanBasisItem } from "./span-basis";
+import { judgeSpanDerivation, type SpanCheck } from "./span-judge";
+import { createSpanVerifier, type SpanVerdict, type SpanVerifier, type SpanVerifyItem } from "./span-verifier";
 
 /**
  * The AI review of a pause batch (Track 45): when a run pauses on questions
@@ -56,13 +77,31 @@ import { answeredPauseDecision } from "./question-answers";
  * question also gets a timeline line with its verdict, the fact key, and the
  * refusing check (and the mapper's result for a mapped question), never a value.
  *
+ * (Track 160) Span answering: a fourth verdict, `derived`, answers a question
+ * from the candidate's saved information (the basis) when no saved answer
+ * fits; the model only chooses (offered options, basis items, a basis value
+ * copied verbatim) and the deterministic checks of span-judge.ts plus an
+ * independent verifier call (span-verifier.ts) decide. A derived answer is
+ * marked as not the candidate's words, never saved as a fact, question memory,
+ * or recorded wording, and does not hold auto-submit. Each looked-at question
+ * gets a decision record on its pause (`span`). See doc 131.
+ *
  * What is sent: the posting's company, title, and places; each question's
- * label, kind, and options; and the saved candidate facts the review may
- * match, where only standard-sensitivity values are sent and sensitive ones
- * appear as "saved". Nothing about the protected self-identification
- * categories is sent in any form (no key, description, value, or marker).
- * Never the candidate's name, contact details, student ID, question-memory
- * answers, secrets, or browser state.
+ * label, kind, options, and its whole text when the run kept one that is not
+ * cut off; and the saved candidate facts the review may match, where only
+ * standard-sensitivity values are sent and sensitive ones appear as "saved".
+ * With span answering on (the default; INTERNSHIP_AGENT_SPAN_ANSWERS=0 turns
+ * it off) it also sends the basis: the profile's school, degree, field of
+ * study, GPA, graduation and education start months, city, region, and
+ * country, and profile links; standard-sensitivity reusable facts in a
+ * compatible scope; saved question answers that name no protected topic, ID,
+ * or secret; approved resume entries and bullets; and coursework. Questions
+ * naming a protected self-identification topic are never sent at all, and
+ * nothing about the protected categories is sent in any form (no key,
+ * description, value, or marker). Never the candidate's name, contact details,
+ * address lines, postal code, high school, student ID or other IDs, sensitive
+ * or protected values, secrets, or browser state. The verifier sees only each
+ * question, its options, the proposed answer, and the items it cites.
  */
 
 export const PAUSE_REVIEW_TASK: ModelTask = "application.pause_review";
@@ -95,14 +134,31 @@ export const PAUSE_REVIEW_INSTRUCTIONS = [
   "Never invent facts about the candidate, never choose an option that is not offered, and never answer for the candidate a question savedAnswers does not settle."
 ].join("\n");
 
+/** (Track 160) The span-answering lines added to the instructions when the basis is sent. */
+export const SPAN_ANSWER_INSTRUCTIONS = [
+  "basis lists the candidate's saved information as items (id, kind, text); today is the current date.",
+  "Return JSON reviews may also be {\"id\", \"verdict\": \"derived\", \"key\": null, \"option\", \"answer\", \"citations\", \"reason\", \"draft\": null, \"missingItem\", \"missingItemKey\"}.",
+  "derived: only when no savedAnswers key fits but the answer follows directly from basis items. You never write text: answer must be an offered option exactly (for check-all, offered options joined by \"; \"), Yes or No for a single checkbox, or, for a text, number, or link box, a value copied exactly from a cited item (a name, role, school, place, link, date, number, or a list of such values), or that value as a date in another format, a class year, a duration in months or years between an entry's start and end months, or a GPA rounded to fewer decimals. Set option (null for text), citations (ids of every basis item it follows from, at least one), and reason (one sentence; never shown as the answer).",
+  "Never derive: essays or open-ended prompts; anything about gender, race or ethnicity, veteran or military status, disability, sexual orientation, transgender identity; citizenship, export control, government or defense roles, clearance, debarment, conflicts of interest, criminal history, non-compete, or prior employment; opinions, interests, preferences, motivations, or plans; a No from something missing in the basis; availability for dates the saved availability does not cover in full. Use needs_candidate instead.",
+  "A question joining parts with 'and' is derived only when every part follows; with 'or', only a Yes when one part follows.",
+  "For needs_candidate (and whenever you cannot derive), set missingItem to one short question about the candidate that, once saved, would settle this question (\"Does the candidate hold a citizenship other than U.S.?\", \"Is the saved work history complete?\"), written without any of the candidate's values, and missingItemKey to a short snake_case key for that information; use a savedAnswers key or catalog fact key when one fits. Questions needing the same information get the same key."
+].join("\n");
+
 export const pauseReviewOutputSchema = z.object({
   reviews: z.array(z.object({
     id: z.string().max(10),
-    verdict: z.enum(["saved_answer", "needs_candidate", "draft"]),
+    verdict: z.enum(["saved_answer", "needs_candidate", "draft", "derived"]),
     key: z.string().max(80).nullable(),
     option: z.string().max(200).nullable(),
     reason: z.string().max(300),
-    draft: z.string().max(2000).nullable()
+    draft: z.string().max(2000).nullable(),
+    /** (Track 160) A derived answer: an offered option, Yes/No, or a basis value copied verbatim (or a whitelisted transform of one). */
+    answer: z.string().max(300).nullable().default(null),
+    /** (Track 160) The basis item ids (b<n>) a derived answer follows from. */
+    citations: z.array(z.string().max(10)).max(12).nullable().default(null),
+    /** (Track 160, for Track 161) The saved information that would settle a question that is not derived; never a candidate value. */
+    missingItem: z.string().max(200).nullable().default(null),
+    missingItemKey: z.string().max(80).nullable().default(null)
   })).max(60)
 });
 export type PauseReviewOutput = z.infer<typeof pauseReviewOutputSchema>;
@@ -125,7 +181,12 @@ export type PauseReviewDiagnostic = {
   check: PauseReviewCheck | null;
   /** For a "mapped question" refusal: the mapper's status with its key (MAPPED) or policy (BLOCKED). */
   mapper: string | null;
-  outcome: "matched" | "refused" | "waits" | "draft kept" | "no review";
+  outcome: "matched" | "refused" | "waits" | "draft kept" | "no review" | "derived";
+  /** (Track 160) A derived verdict: its tier, the check that refused it, the verifier's verdict, and the cited refs. */
+  tier?: SpanTier;
+  spanCheck?: SpanCheck | null;
+  verifier?: SpanVerdict | "not_run";
+  citations?: string[];
 };
 
 export type SavedAnswerForReview = { key: CandidateFactKey; description: string; scope?: string; value: string };
@@ -185,27 +246,81 @@ export function eligiblePauses(request: Pick<PauseReviewRequest, "form" | "decis
 export function buildPauseReviewInput(
   request: Pick<PauseReviewRequest, "posting">,
   eligible: readonly Eligible[],
-  savedAnswers: readonly SavedAnswerForReview[]
+  savedAnswers: readonly SavedAnswerForReview[],
+  span?: { today: string; basis: ReadonlyArray<{ id: string; kind: string; text: string }> }
 ): string {
   return JSON.stringify({
     posting: { company: request.posting.companyName, title: request.posting.title, locations: request.posting.locations },
     questions: eligible.map(({ id, field }) => ({
       id,
       label: field.label,
+      // (Track 160) The whole question text when the run kept one that is not cut off.
+      ...(field.fullLabel && !isQuestionCutOff(field) ? { text: clip(field.fullLabel, 1500) } : {}),
       kind: field.widget === "autocomplete" ? "autocomplete" : field.kind,
       options: (field.options ?? []).slice(0, 50).map((option) => clip(option, 120))
     })),
-    savedAnswers
+    savedAnswers,
+    ...(span ? { today: span.today, basis: span.basis } : {})
   });
 }
+
+/** (Track 160) The basis items as sent in one batch, numbered b1, b2, ... per call. */
+export function numberSpanBasis(basis: SpanBasis): { sent: Map<string, SpanBasisItem>; payload: Array<{ id: string; kind: string; text: string }> } {
+  const sent = new Map<string, SpanBasisItem>();
+  const payload = basis.items.map((item, index) => {
+    const id = `b${index + 1}`;
+    sent.set(id, item);
+    return { id, kind: item.kind, text: item.text };
+  });
+  return { sent, payload };
+}
+
+/**
+ * (Track 160) Where the review's writes go: timeline lines, recorded wordings, and cost rows. The default writes
+ * immediately; `pnpm questions:span` collects them and writes them only after checking the run did not change.
+ */
+export type PauseReviewSink = {
+  event(input: { jobId: string; fromStatus: JobPostingStatus | null; toStatus: JobPostingStatus; detail: string }): void;
+  alias(input: RecordQuestionAliasInput): void;
+  invocation(row: ModelInvocationRecord): void;
+};
+
+export function immediatePauseReviewSink(database: DatabaseSync): PauseReviewSink {
+  return {
+    event: (input) => { logApplicationEvent(database, input); },
+    alias: (input) => { recordQuestionAlias(database, input); },
+    invocation: (row) => { recordModelInvocation(database, row); }
+  };
+}
+
+/** (Track 160) What span answering needs for one batch: the basis as sent, the verifier, and the revoked labels. */
+export type SpanReviewContext = {
+  enabled: boolean;
+  basis: SpanBasis | null;
+  sent: ReadonlyMap<string, SpanBasisItem>;
+  verifier: SpanVerifier | null;
+  today: string;
+  /** Labels (spanRevocationEventDetail) whose derived answer the candidate revoked on this application. */
+  revokedDetails: ReadonlySet<string>;
+  /** Values the missing-item text may not contain (basis values, the candidate's name, email, and phone); never sent. */
+  forbidden: readonly string[];
+  /** The saved availability window the date-boundary check reads. */
+  availability: AvailabilityWindow;
+};
 
 export type PauseReviewDeps = {
   database: DatabaseSync;
   candidateId: string;
   mapper: SemanticQuestionMapper;
+  sink?: PauseReviewSink;
+  span?: SpanReviewContext;
 };
 
-type Applied = { decisions: FillDecision[]; pauses: PauseRecord[]; matched: number; drafts: number; diagnostics: PauseReviewDiagnostic[] };
+type Applied = {
+  decisions: FillDecision[]; pauses: PauseRecord[]; matched: number; drafts: number; diagnostics: PauseReviewDiagnostic[];
+  /** (Track 160) Derived verdicts: how many there were, how many were applied, and what the verifier said. */
+  span: { reviewed: number; derived: number; agreed: number; doubted: number };
+};
 
 /** The model's key when it is one of the keys sent; otherwise null (the model's own text is never logged). */
 function sentKey(key: string | null, sent: readonly SavedAnswerForReview[]): CandidateFactKey | null {
@@ -215,6 +330,14 @@ function sentKey(key: string | null, sent: readonly SavedAnswerForReview[]): Can
 
 /** One timeline line for one reviewed question; labels, keys, and check names only. */
 export function pauseReviewDiagnosticDetail(diagnostic: PauseReviewDiagnostic): string {
+  if (diagnostic.verdict === "derived") {
+    const tier = diagnostic.tier ?? "B";
+    const verifier = diagnostic.verifier === "agree" ? "agreed" : diagnostic.verifier === undefined || diagnostic.verifier === "not_run" ? "not run" : diagnostic.verifier;
+    const outcome = diagnostic.outcome === "derived"
+      ? `derived from your saved information (${citationNames(diagnostic.citations ?? [])}), verifier agreed`
+      : `refused by the "${diagnostic.spanCheck ?? "unknown"}" check, verifier ${verifier}`;
+    return `AI review of "${clip(diagnostic.label, 150)}" (${diagnostic.id}): verdict derived, tier ${tier}; ${outcome}.`.slice(0, 1000);
+  }
   const verdict = diagnostic.verdict === "none"
     ? "no review returned"
     : `verdict ${diagnostic.verdict}${diagnostic.verdict === "saved_answer" ? `, ${diagnostic.key ? `key ${diagnostic.key}` : "no usable key"}` : ""}`;
@@ -240,9 +363,8 @@ function applicableFact(database: DatabaseSync, candidateId: string, key: Candid
 }
 
 const OPTION_KINDS = new Set(["select", "radio"]);
-// (Track 95) A text box label that asks an open question (what, which, where, when, who, how) or asks to list, name, describe,
+// (Track 95) OPEN_QUESTION (span-answers.ts): a text box label that asks an open question or asks to list, name, describe,
 // explain, specify, share, or provide something.
-const OPEN_QUESTION = /^(?:what|which|where|when|who|whom|whose|how|list|name|describe|explain|please (?:list|name|describe|explain|specify|share|provide))\b/i;
 
 /** The answer text this fact gives this field, or the name of the check it fails. */
 function fieldAnswer(field: BrowserField, value: boolean | string, valueType: string, modelOption: string | null): { text: string } | { failed: PauseReviewCheck } {
@@ -270,7 +392,9 @@ function fieldAnswer(field: BrowserField, value: boolean | string, valueType: st
  * The deterministic guardrails over the model's reviews; every check must
  * pass before a saved-answer match is applied. Pure apart from reading the
  * saved facts, the timeline lines, and the recorded wordings it writes for
- * applied matches.
+ * applied matches. (Track 160) A derived verdict passes span-judge.ts's checks
+ * and then the independent verifier (one call for the batch) before it is
+ * applied; every looked-at question gets a span decision record on its pause.
  */
 export async function applyPauseReview(
   reviews: readonly PauseReview[],
@@ -283,6 +407,10 @@ export async function applyPauseReview(
   let pauses = request.pauses;
   let matched = 0;
   let drafts = 0;
+  const spanCounts = { reviewed: 0, derived: 0, agreed: 0, doubted: 0 };
+  const sink = deps.sink ?? immediatePauseReviewSink(deps.database);
+  const span = deps.span;
+  const at = new Date().toISOString();
   const byId = new Map(eligible.map((entry) => [entry.id, entry]));
   const done = new Set<string>();
   const diagnostics = new Map<string, PauseReviewDiagnostic>(eligible.map((entry) => [
@@ -294,15 +422,37 @@ export async function applyPauseReview(
     if (current) diagnostics.set(id, { ...current, ...patch });
   };
   const status = getJobPosting(deps.database, request.jobId)?.status ?? "APPLYING";
-  const log = (detail: string) => logApplicationEvent(deps.database, { jobId: request.jobId, fromStatus: status, toStatus: status, detail: detail.slice(0, 1000) });
+  const log = (detail: string) => sink.event({ jobId: request.jobId, fromStatus: status, toStatus: status, detail: detail.slice(0, 1000) });
+  const currentPause = (fieldId: string, fallback: PauseRecord) => pauses.find((pause) => pause.fieldId === fieldId) ?? fallback;
   const replacePause = (fieldId: string, next: PauseRecord) => {
     pauses = pauses.map((pause) => (pause.fieldId === fieldId ? next : pause));
   };
   const note = (entry: Eligible, reason: string) => {
-    const current = pauses.find((pause) => pause.fieldId === entry.pause.fieldId) ?? entry.pause;
+    const current = currentPause(entry.pause.fieldId, entry.pause);
     const base = current.question.split(" AI review: ")[0]!;
     replacePause(entry.pause.fieldId, { ...current, question: `${base} AI review: ${clip(reason, 200)}`.slice(0, 500) });
   };
+  // (Track 160) The decision record of a question span answering left to the candidate, with the missing basis item.
+  const asked = (entry: Eligible, review: PauseReview | null, check: SpanCheck, verifier: SpanDecision["verifier"], refs: readonly string[]) => {
+    if (!span?.enabled) return;
+    const keyInput = { suggestedKey: entry.pause.suggestedKey, modelKey: review?.missingItemKey ?? null };
+    const item = cleanMissingItem(review?.missingItem ?? null, span.forbidden);
+    const source = missingItemKeySource(keyInput)?.source;
+    const key = missingItemKeyFor(keyInput);
+    const record: SpanDecision = {
+      tier: spanTier(entry.field), outcome: "asked", check, verifier, citations: [...refs].slice(0, 12),
+      basisVersion: span.basis?.version ?? null, at, missingItem: item,
+      missingItemKey: key !== null && !(item === null && source === "slug") ? key : null
+    };
+    replacePause(entry.pause.fieldId, { ...currentPause(entry.pause.fieldId, entry.pause), span: record });
+  };
+  const refuseDerived = (entry: Eligible, review: PauseReview, tier: SpanTier, check: SpanCheck, verifier: SpanDecision["verifier"], refs: readonly string[]) => {
+    mark(entry.id, { outcome: "refused", tier, spanCheck: check, verifier, citations: [...refs] });
+    note(entry, `span answering could not derive it (${check}); answer it yourself.`);
+    asked(entry, review, check, verifier, refs);
+  };
+  type Passed = { entry: Eligible; review: PauseReview; text: string; refs: string[]; cited: Array<{ id: string; text: string }> };
+  const passed: Passed[] = [];
   for (const review of reviews) {
     const entry = byId.get(review.id);
     if (!entry || done.has(review.id)) continue;
@@ -329,9 +479,32 @@ export async function applyPauseReview(
       replacePause(field.id, { ...pause, status: "answered", answer: text, suggestedKey: key, suggestedScope: scopeKey(scope) });
       matched += 1;
       log(`AI review matched '${clip(field.label, 150)}' to saved answer ${key} (${scopeKey(scope)}).`);
-      recordQuestionAlias(deps.database, {
+      sink.alias({
         candidateId: deps.candidateId, wording: pause.label, target: { kind: "fact", factKey: key, scopeKey: scopeKey(scope) },
         atsKind: request.atsKind, fieldKind: pause.fieldKind ?? field.kind, options: field.options ?? [], source: "ai_review", sourceRunId: request.sourceRunId
+      });
+      continue;
+    }
+    if (review.verdict === "derived") {
+      spanCounts.reviewed += 1;
+      const judgement = await judgeSpanDerivation({
+        field,
+        review: { answer: review.answer, option: review.option, citations: review.citations },
+        sent: span?.sent ?? new Map(),
+        context: request.context,
+        availability: span?.availability ?? { start: null, end: null },
+        today: span?.today ?? at.slice(0, 10),
+        mapper: deps.mapper,
+        revoked: span?.revokedDetails.has(spanRevocationEventDetail(field.label)) ?? false,
+        spanEnabled: span?.enabled === true && span.basis !== null
+      });
+      if (!judgement.ok) {
+        refuseDerived(entry, review, judgement.tier, judgement.check, "not_run", judgement.refs);
+        continue;
+      }
+      passed.push({
+        entry, review, text: judgement.text, refs: judgement.refs,
+        cited: (review.citations ?? []).map((id) => ({ id, text: span?.sent.get(id)?.text ?? "" }))
       });
       continue;
     }
@@ -341,13 +514,48 @@ export async function applyPauseReview(
         replacePause(field.id, { ...pause, draft: { text: text.slice(0, 4000), gate: null, reason: DRAFT_REASON, source: "pause_review" } });
         drafts += 1;
         mark(review.id, { outcome: "draft kept" });
+        asked(entry, review, "model: new information", "not_run", []);
         continue;
       }
     }
     mark(review.id, { outcome: "waits" });
     if (review.reason.trim()) note(entry, review.reason);
+    asked(entry, review, "model: new information", "not_run", []);
   }
-  return { decisions, pauses, matched, drafts, diagnostics: eligible.flatMap((entry) => diagnostics.get(entry.id) ?? []) };
+  if (passed.length > 0) {
+    // One independent verifier call for every derivation that passed the deterministic checks; only "agree" is applied.
+    const items: SpanVerifyItem[] = passed.map(({ entry, text, cited }) => ({
+      id: entry.id, question: questionTextOf(entry.field), kind: entry.field.widget === "autocomplete" ? "autocomplete" : entry.field.kind,
+      options: entry.field.options ?? [], answer: text, cited
+    }));
+    const verdicts = span?.verifier ? await span.verifier(request.jobId, items) : null;
+    for (const { entry, review, text, refs } of passed) {
+      const verdict: SpanDecision["verifier"] = verdicts ? verdicts.get(entry.id) ?? "unsure" : "not_run";
+      if (verdict !== "agree") {
+        spanCounts.doubted += 1;
+        refuseDerived(entry, review, "B", verdict === "disagree" ? "verifier disagree" : "verifier unsure", verdict, refs);
+        continue;
+      }
+      spanCounts.agreed += 1;
+      const basisVersion = span!.basis!.version;
+      const decision = answeredPauseDecision(entry.field, text, { kind: "derived", citations: refs, basisVersion }, { allowSet: true });
+      if (!decision) {
+        refuseDerived(entry, review, "B", "field fit", verdict, refs);
+        continue;
+      }
+      const applied = decision.action === "skip" ? decision : { ...decision, reason: derivedAnswerReason(entry.field.label) };
+      decisions = decisions.map((current) => (current.fieldId === entry.field.id ? applied : current));
+      replacePause(entry.field.id, {
+        ...currentPause(entry.field.id, entry.pause), status: "answered", answer: text,
+        span: { tier: "B", outcome: "derived", check: null, verifier: "agree", citations: refs, basisVersion, at }
+      });
+      spanCounts.derived += 1;
+      mark(entry.id, { outcome: "derived", tier: "B", spanCheck: null, verifier: "agree", citations: refs });
+    }
+  }
+  return {
+    decisions, pauses, matched, drafts, diagnostics: eligible.flatMap((entry) => diagnostics.get(entry.id) ?? []), span: spanCounts
+  };
 }
 
 async function savedAnswerCheck(
@@ -390,6 +598,9 @@ async function savedAnswerCheck(
 /**
  * A reviewer for one run invocation (start, continue, or one Workday walk):
  * at most one model call per distinct batch, and at most `maxCalls` calls.
+ * (Track 160) With span answering on (`span`, default true), the batch also
+ * gets the basis, and at most one verifier call checks the derivations that
+ * passed the deterministic checks.
  */
 export function createPauseReviewer(deps: {
   provider: ModelProvider;
@@ -397,14 +608,28 @@ export function createPauseReviewer(deps: {
   candidateId?: string;
   mapper?: SemanticQuestionMapper;
   maxCalls?: number;
+  /** (Track 160) Span answering; default on. */
+  span?: boolean;
+  /** (Track 160) The independent verifier; default a second call to the same provider. Null verifies nothing, so nothing is derived. */
+  verifier?: SpanVerifier | null;
+  /** (Track 160) Where the writes go; default immediately. */
+  sink?: PauseReviewSink;
+  /** (Track 160) Today's date (YYYY-MM-DD) for the transforms; default the current date. */
+  today?: string;
 }): PauseReviewer {
   const reviewed = new Set<string>();
   const maxCalls = deps.maxCalls ?? 3;
   let calls = 0;
+  const sink = deps.sink ?? immediatePauseReviewSink(deps.database);
+  const spanOn = deps.span !== false;
+  const verifier = deps.verifier === undefined
+    ? createSpanVerifier({ provider: deps.provider, database: deps.database, record: (row) => sink.invocation(row) })
+    : deps.verifier;
   const guard: PauseReviewDeps = {
     database: deps.database,
     candidateId: deps.candidateId ?? LOCAL_CANDIDATE_ID,
-    mapper: deps.mapper ?? new DeterministicQuestionMapper()
+    mapper: deps.mapper ?? new DeterministicQuestionMapper(),
+    sink
   };
   return async (request) => {
     const unchanged = { decisions: request.decisions, pauses: request.pauses };
@@ -415,40 +640,58 @@ export function createPauseReviewer(deps: {
     reviewed.add(signature);
     calls += 1;
     const sent = pauseReviewSavedAnswers(deps.database, guard.candidateId);
-    const input = buildPauseReviewInput(request, eligible, sent);
+    const today = deps.today ?? new Date().toISOString().slice(0, 10);
+    let span: SpanReviewContext = {
+      enabled: false, basis: null, sent: new Map(), verifier: null, today, revokedDetails: new Set(), forbidden: [], availability: { start: null, end: null }
+    };
+    let basisPayload: Array<{ id: string; kind: string; text: string }> | null = null;
+    if (spanOn) {
+      const basis = buildSpanBasis(deps.database, guard.candidateId, request.context);
+      const numbered = numberSpanBasis(basis);
+      basisPayload = numbered.payload;
+      const candidate = getCandidate(deps.database, guard.candidateId);
+      span = {
+        enabled: true, basis, sent: numbered.sent, verifier, today,
+        revokedDetails: new Set(listApplicationEvents(deps.database, request.jobId).map((event) => event.detail ?? "")),
+        forbidden: [
+          ...basis.items.flatMap((item) => item.values),
+          ...[candidate?.fullName, candidate?.preferredName, candidate?.email, candidate?.phone, candidate?.legalFirstName, candidate?.legalLastName]
+            .filter((value): value is string => Boolean(value))
+        ],
+        availability: reusableAvailabilityWindow(deps.database)
+      };
+    }
+    const input = buildPauseReviewInput(request, eligible, sent, basisPayload ? { today, basis: basisPayload } : undefined);
+    const instructions = spanOn ? `${PAUSE_REVIEW_INSTRUCTIONS}\n${SPAN_ANSWER_INSTRUCTIONS}` : PAUSE_REVIEW_INSTRUCTIONS;
     const status = getJobPosting(deps.database, request.jobId)?.status ?? "APPLYING";
+    const event = (detail: string) => sink.event({ jobId: request.jobId, fromStatus: status, toStatus: status, detail });
     let output: PauseReviewOutput;
     let usage: { durationMs: number; inputTokens: number; outputTokens: number };
     try {
       const result = await deps.provider.complete({
-        task: PAUSE_REVIEW_TASK, tier: "cheap", jobId: request.jobId, instructions: PAUSE_REVIEW_INSTRUCTIONS, input,
-        schema: pauseReviewOutputSchema, maxOutputTokens: 6000, reasoningEffort: "low"
+        task: PAUSE_REVIEW_TASK, tier: "cheap", jobId: request.jobId, instructions, input,
+        schema: pauseReviewOutputSchema, maxOutputTokens: 8000, reasoningEffort: "low"
       });
-      recordModelInvocation(deps.database, {
+      sink.invocation({
         task: PAUSE_REVIEW_TASK, tier: "cheap", model: result.model, jobId: request.jobId, inputTokens: result.inputTokens,
         outputTokens: result.outputTokens, durationMs: result.durationMs, outcome: "succeeded"
       });
       output = result.value;
       usage = { durationMs: result.durationMs, inputTokens: result.inputTokens, outputTokens: result.outputTokens };
     } catch (error) {
-      recordModelInvocation(deps.database, {
+      sink.invocation({
         task: PAUSE_REVIEW_TASK, tier: "cheap", model: "unavailable", jobId: request.jobId, inputTokens: 0, outputTokens: 0, durationMs: 0, outcome: "failed"
       });
       const name = error instanceof Error ? error.name : "Error";
-      logApplicationEvent(deps.database, {
-        jobId: request.jobId, fromStatus: status, toStatus: status,
-        detail: `AI review could not run (${clip(name, 60)}); the questions wait for you as before.`
-      });
+      event(`AI review could not run (${clip(name, 60)}); the questions wait for you as before.`);
       return unchanged;
     }
-    const applied = await applyPauseReview(output.reviews, request, eligible, sent, guard);
-    logApplicationEvent(deps.database, {
-      jobId: request.jobId, fromStatus: status, toStatus: status,
-      detail: `AI review looked at ${eligible.length} open question(s): ${applied.matched} matched saved answers, ${eligible.length - applied.matched} wait for you, ${applied.drafts} suggested drafts (${Math.round(usage.durationMs)} ms, ${Math.round(usage.inputTokens)} input and ${Math.round(usage.outputTokens)} output tokens).`
-    });
-    for (const diagnostic of applied.diagnostics) {
-      logApplicationEvent(deps.database, { jobId: request.jobId, fromStatus: status, toStatus: status, detail: pauseReviewDiagnosticDetail(diagnostic) });
+    const applied = await applyPauseReview(output.reviews, request, eligible, sent, { ...guard, span });
+    event(`AI review looked at ${eligible.length} open question(s): ${applied.matched} matched saved answers, ${eligible.length - applied.matched - applied.span.derived} wait for you, ${applied.drafts} suggested drafts (${Math.round(usage.durationMs)} ms, ${Math.round(usage.inputTokens)} input and ${Math.round(usage.outputTokens)} output tokens).`);
+    if (applied.span.reviewed > 0) {
+      event(`Span answering: ${applied.span.derived} derived from your saved information, ${applied.span.reviewed - applied.span.derived} left to you (verifier: ${applied.span.agreed} agreed, ${applied.span.doubted} disagreed or unsure).`);
     }
+    for (const diagnostic of applied.diagnostics) event(pauseReviewDiagnosticDetail(diagnostic));
     return { decisions: applied.decisions, pauses: applied.pauses };
   };
 }
@@ -456,6 +699,7 @@ export function createPauseReviewer(deps: {
 /**
  * The default reviewer: the configured model (tier cheap), or none when no
  * model is configured or INTERNSHIP_AGENT_PAUSE_REVIEW=0 turns it off.
+ * (Track 160) INTERNSHIP_AGENT_SPAN_ANSWERS=0 turns span answering off and keeps the rest of the review.
  */
 export function createDefaultPauseReviewer(options: {
   database: DatabaseSync;
@@ -466,5 +710,10 @@ export function createDefaultPauseReviewer(options: {
   if (env.INTERNSHIP_AGENT_PAUSE_REVIEW?.trim() === "0") return null;
   const provider = new OpenAiCompatibleProvider({ timeoutMs: 90_000 });
   if (!provider.available) return null;
-  return createPauseReviewer({ provider, database: options.database, candidateId: options.candidateId });
+  return createPauseReviewer({ provider, database: options.database, candidateId: options.candidateId, span: spanAnswersEnabled(env) });
+}
+
+/** (Track 160) Span answering is on unless INTERNSHIP_AGENT_SPAN_ANSWERS=0 (the candidate's decision, 2026-12-05). */
+export function spanAnswersEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.INTERNSHIP_AGENT_SPAN_ANSWERS?.trim() !== "0";
 }

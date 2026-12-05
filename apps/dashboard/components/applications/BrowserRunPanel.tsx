@@ -59,6 +59,7 @@ export function BrowserRunPanel({
                 <li key={decision.fieldId}>
                   <strong>{decision.fieldId}</strong> · {decision.action}
                   {decision.basis?.kind === "voice_draft" ? " (drafted in your voice)" : ""}
+                  {decision.basis?.kind === "derived" ? " (derived from your saved information, not your own words)" : ""}
                   {decision.value && decision.basis?.kind !== "voice_draft" ? `: ${decision.value.slice(0, 120)}` : ""} — {decision.reason}
                   {decision.basis?.kind === "voice_draft" && decision.value ? <blockquote className="draft-text">{decision.value}</blockquote> : null}
                 </li>

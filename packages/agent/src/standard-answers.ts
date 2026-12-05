@@ -12,6 +12,7 @@ import {
   restrictiveCovenantActive,
   SAN_FRANCISCO,
   scopeKey,
+  tierAEntailment,
   type CandidateFact,
   type CandidateFactKey,
   type CandidateFactValue,
@@ -150,8 +151,13 @@ function resolveRule(
   if (key === "us_person") {
     const status = get("us_person_export_controls");
     const category = exportCategoryOf(status);
-    if (!status || !category) return needs(lookup, noExport);
-    return make(category !== "none", status, "Built from your saved export-control status.");
+    if (status && category) return make(category !== "none", status, "Built from your saved export-control status.");
+    // (Track 160) Tier A of span answering: only a hand-written entailment answers a statement of fact.
+    const entailed = tierAEntailment("us_person", (from) => get(from));
+    if (entailed) {
+      return make(entailed.rule.answer, entailed.from, "Built from your saved U.S. citizenship answer: a U.S. citizen is a U.S. person under the export control rules.");
+    }
+    return needs(lookup, noExport);
   }
 
   if (key === "us_citizen_or_national") {

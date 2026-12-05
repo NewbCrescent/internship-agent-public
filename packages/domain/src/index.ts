@@ -43,3 +43,4 @@ export * from "./export-control";
 export * from "./standard-answers";
 export * from "./fact-options";
 export * from "./saved-fact-holds";
+export * from "./span-answers";

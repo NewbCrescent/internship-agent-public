@@ -36,7 +36,7 @@ import type { GreenhouseEmbedLookup } from "./greenhouse-embed-board";
 import type { MailSessionFactory } from "./mail-watch";
 import type { PauseReviewer } from "./pause-review";
 import { acquirePipelineLock } from "./pipeline-lock";
-import { automaticSubmissionsSince, pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
+import { answerSourceSentence, automaticSubmissionsSince, pipelineSettings, type PipelineSettings } from "./pipeline-orchestrator";
 import { resolveIcimsAccounts } from "./icims-account-service";
 import { readJobEvidence } from "./submit-evidence";
 import { challengeNotSent } from "./unsubmitted-evidence";
@@ -242,9 +242,7 @@ function approvalBasis(database: DatabaseSync, run: BrowserRun, settings: Pipeli
     `${target.season} ${target.year} term, software or adjacent role, US location${ai};`,
     ...standingClause,
     ...(unverified.length ? [`pursued on the AI fit with requirements your evidence and resume do not verify (your approval of 2026-11-24): ${unverified.join("; ").slice(0, 300)};`] : []),
-    run.pauses.some((pause) => pause.status === "answered")
-      ? "every answer came from your saved facts and materials or from your own answers to this run's questions."
-      : "every answer came from your saved facts and materials."
+    answerSourceSentence(run)
   ];
 }
 

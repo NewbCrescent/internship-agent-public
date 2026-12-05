@@ -398,6 +398,42 @@ export const suiteManifest = [
     description: "The AI review of a pause batch with a fake model provider (fetch stubbed to throw; no network): a saved-answer match is applied only when every deterministic check passes (mapper unmapped, no statement of fact, standard-sensitivity fact, exact option, scope) and is marked as an AI review match (auto-submit allowed, the approval event names the question by label, recorded wording with source ai_review); a wrong option or a sensitive or statement-of-fact match is rejected with the check named and the stop left open; sensitive values are sent only as \"saved\" and nothing about protected self-identification categories is sent; invalid model output falls back to today's pause with one failed cost row and one timeline line; a suggested draft is shown, never filled or stored, and blocks auto-submit until the candidate answers it; one model call per batch; no reviewer, no call; every reviewed question gets one timeline line with its verdict, the fact key, and the refusing check (with the mapper's result for a mapped question), never a value, and a mapped-but-unresolved question stays refused; the instructions state that past job and education dates are not availability. Track 152: a match is refused as a mapped question when the whole question text past the label maps to the catalog."
   },
   {
+    id: "span-eval",
+    features: ["browser", "profile", "remember"],
+    tier: "fast",
+    script: "test:agent:span",
+    requires: ["node", "pnpm"],
+    network: "none",
+    mutation: "none",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Track 160: the labelled span-answering evaluation set (fictional data) through the deterministic checks and a mocked verifier, with precision and recall printed: the tutor entry derives \"tutored or TA'd\" but not a university TA (verifier disagree); a fabricated or missing citation, an invented employer or GPA, prose, a scoped-location question past the saved availability, a statement of fact, a protected topic, an essay or \"Describe your role\", negated and compound wordings, absence of a skill, an option that disagrees, a mapped question, and a cut-off label are all refused; values copied verbatim and whitelisted transforms (class year, GPA rounding, dates inside the window) are derived."
+  },
+  {
+    id: "span-answering",
+    features: ["browser", "profile", "remember"],
+    tier: "local",
+    script: "test:agent:span:local",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "none",
+    mutation: "local-temporary",
+    timeoutMs: 120_000,
+    reportPrefixes: [],
+    description: "Track 160: span answering inside the AI review of a pause batch with a fake model provider (fetch stubbed to throw): a derived answer cites saved items, passes the value check and an independent verifier call, is filled with a derived basis and the \"not your own words\" reason, does not hold auto-submit, and is never saved as a fact, question memory, or alias; protected questions, protected values, IDs, and the candidate's identity never reach any model call; U.S. person comes from a saved U.S. citizen Yes through the hand-written rule only; fabricated citations, prose, invented values, and a verifier that disagrees, is unsure, or fails are refused; a derived answer is kept on continue and reopened when its cited item changes; run:answer lists and revokes it, and a revoked answer is not derived again; a candidate answer to a question left to them is logged as a possible false negative; span answering off sends no basis; automatic retry ignores derived answers; missing basis items get a stable key and never a candidate value; questions:span dry run, --apply under the pipeline lock, the changed-run guard, and --report."
+  },
+  {
+    id: "questions-span-cli",
+    features: ["profile"],
+    tier: "benchmark",
+    script: "questions:span",
+    requires: ["node", "pnpm", "node-sqlite"],
+    network: "external",
+    mutation: "local-profile-database",
+    timeoutMs: 1_800_000,
+    reportPrefixes: [],
+    description: "Explicit operational command, never selected by a gate (Track 160): runs span answering over every held run's open questions in the chosen workspace (default real) with the configured model, printing labels, ids, keys, and counts, never answers; the default dry run takes no lock and writes only cost rows; --apply writes the reviewed questions under the pipeline lock, leaving a run alone if it changed while checked; --report reads the saved span decision records (by tier and outcome, refusing checks, possible false negatives, missing basis items) with no model call; refused in manual checklist mode, with the AI review or span answering turned off, or with no model configured."
+  },
+  {
     id: "questions-recheck-cli",
     features: ["profile"],
     tier: "benchmark",

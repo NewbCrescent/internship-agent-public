@@ -70,7 +70,7 @@ import type { RunReport } from "./browser-orchestrator";
 import { yearHoldMessage } from "./company-policy";
 import { logAliasHits, settleAliasHits, type AliasHit } from "./pause-recheck";
 import type { PauseReviewer } from "./pause-review";
-import { answeredPauseDecision } from "./question-answers";
+import { answeredDecisionForPause } from "./question-answers";
 import { AutomaticRunStopped } from "./run-errors";
 import { postingLocationNames, postingQuestionContext } from "./saved-answers";
 import { logStandingAcceptances } from "./standing-consent";
@@ -209,11 +209,8 @@ async function planSteppedStep(ctx: SteppedContext, step: number, form: Recogniz
     const prefixed = steppedFieldId(step, decision.fieldId);
     const answered = ctx.answers.get(prefixed);
     if (answered && answered.answer !== null) {
-      const filled = answeredPauseDecision(
-        field,
-        answered.answer,
-        answered.suggestedKey && answered.suggestedScope ? { kind: "fact", key: answered.suggestedKey, scope: answered.suggestedScope } : null
-      );
+      // (Track 160) A derived answer keeps its derived basis and reason; any other answer is the candidate's.
+      const filled = answeredDecisionForPause(field, answered);
       // An answer that fits none of the field's options keeps the planner's decision, so its pause opens again.
       if (!filled) return decision;
       settled.add(decision.fieldId);

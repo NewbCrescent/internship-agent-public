@@ -949,6 +949,11 @@ export function statedLengthDays(question: string): number | null {
 // "may" counts only before a day or year, so the verb "you may" is not a date word.
 const DATE_WORDS = /\b(?:january|february|march|april|june|july|august|september|sept|october|november|december)\b|\bmay\s+\d|\b20\d\d\b/;
 
+/** (Track 160) Whether a question names a month, a day of May, or a 20xx year (the date words availabilityWindowHold reads). */
+export function mentionsDates(question: string): boolean {
+  return DATE_WORDS.test(optionKey(question));
+}
+
 const OUTSIDE_WINDOW = "It states dates outside your saved availability, or your availability dates are not saved.";
 const LENGTH_NOT_COVERED = "It states a length your saved availability does not cover.";
 const DATES_UNREAD = "It states dates the agent cannot compare with your saved availability.";

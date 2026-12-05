@@ -130,6 +130,8 @@ import {
   autoSubmitBlockers,
   boundDecisionText,
   boundPauseQuestion,
+  clipDecisionText,
+  derivedAnswerLabel,
   factDefinitions,
   highSchoolPlaceOf,
   isMultiSelectField,
@@ -145,6 +147,9 @@ import {
   SKILL_SET_FACT_KEYS,
   skillSetKeysFor,
   formatMultiSelectAnswer,
+  spanFalseNegativeEventDetail,
+  spanRevocationEventDetail,
+  spanStaleEventDetail,
   standingConsentSettings,
   uncapturedSiteRun,
   workdayErrorLabelAnswerKey,
@@ -207,6 +212,7 @@ import { getIcimsAccount } from "./icims-account-store";
 import { acceptJobviteConsentStep, logStandingAcceptances, logStandingDialogAcceptance, logStandingDialogLeft, standingPlannerInputs } from "./standing-consent";
 import {
   answerForPause,
+  answeredDecisionForPause,
   answeredPauseDecision,
   pauseAnswerEventDetail,
   planPauseMemory,
@@ -233,6 +239,7 @@ import {
   type SavedMatchKind,
   type SensitiveSettlement
 } from "./pause-recheck";
+import { buildSpanBasis, verifyCitationRefs } from "./span-basis";
 import { continueSteppedRun, startSteppedRun, submitSteppedRun, type SteppedRunDeps } from "./stepped-form-run";
 import { blockedPause, walkWorkday, WorkdaySignInRequired, type WorkdayRunContext } from "./workday-run";
 import { workdayAccountWait, type WorkdayAccountRuntime } from "./workday-account-service";
@@ -1197,7 +1204,8 @@ export async function startBrowserRun(
         form, decisions, pauses: plan.pauses, sourceRunId: null
       });
       decisions.splice(0, decisions.length, ...reviewed.decisions);
-      plan.pauses = reviewed.pauses.filter((pause) => pause.status !== "answered");
+      // (Track 160) A derived answer keeps its answered pause, which carries its decision record (span) and can be revoked.
+      plan.pauses = reviewed.pauses.filter((pause) => pause.status !== "answered" || pause.span?.outcome === "derived");
     }
     if (challenge) {
       // A safeguard pause: never answered through, and safeguard runs are never submitted.
@@ -1256,7 +1264,7 @@ export async function startBrowserRun(
       updatedAt: now
     });
     const settled = updateBrowserRun(database, run.id, {
-      status: filled.pauses.length > 0 ? "paused-needs-input" : "awaiting-approval"
+      status: filled.pauses.some((pause) => pause.status === "open") ? "paused-needs-input" : "awaiting-approval"
     });
     logAliasHits(database, jobId, settleAliasHits(filled.decisions, aliasHits).used);
     // Track 42: the first stop of each kind saves a capture while the page is open.
@@ -1516,11 +1524,21 @@ export async function answerRunPause(
   } else {
     outcome = usedOnce(plan.reason);
   }
+  // (Track 160) A question span answering left to the candidate and the candidate now answers: a possible false negative.
+  const spanAsked = pause.span?.outcome === "asked" ? pause.span : null;
   const pauses = run.pauses.map((entry) =>
-    entry.fieldId === fieldId ? { ...entry, status: "answered" as const, answer: chosen.value } : entry
+    entry.fieldId === fieldId
+      ? { ...entry, status: "answered" as const, answer: chosen.value, ...(spanAsked ? { span: { ...spanAsked, candidateAnswered: true as const } } : {}) }
+      : entry
   );
   const updated = updateBrowserRun(database, runId, { pauses });
   const status = posting?.status ?? "APPLYING";
+  if (spanAsked) {
+    logApplicationEvent(database, {
+      jobId: run.jobId, fromStatus: status, toStatus: status,
+      detail: spanFalseNegativeEventDetail(pause.label, spanAsked.tier, spanAsked.check ?? "model said new information")
+    });
+  }
   logApplicationEvent(database, {
     jobId: run.jobId,
     fromStatus: status,
@@ -1857,6 +1875,75 @@ export async function recheckPausedRuns(database: DatabaseSync, options: { apply
   return results;
 }
 
+/** (Track 160) The question context a run's questions are read in: its profile channel and its posting's company and country. */
+export function runQuestionContext(database: DatabaseSync, run: BrowserRun): QuestionContext {
+  const posting = getJobPosting(database, run.jobId);
+  const channel = runChannel(posting?.source.applicationType, usesTranscript(run.decisions) || run.applicationProfile === "transcript");
+  return { ...questionContextFor(channel), ...postingQuestionContext(posting) };
+}
+
+/** (Track 160) A pause decision for a question that waits for the candidate again (a revoked or stale derived answer). */
+function reopenedDecision(pause: PauseRecord, earlier: FillDecision | undefined): FillDecision {
+  return {
+    fieldId: pause.fieldId, action: "pause", value: null, basis: null, reason: clipDecisionText(pause.question),
+    pause: { question: clipDecisionText(pause.question), key: pause.suggestedKey, scope: pause.suggestedScope, safeguard: false },
+    ...(earlier?.field ? { field: earlier.field } : {})
+  };
+}
+
+/**
+ * (Track 160) Derived answers are not cached: each continue checks every derived answer's citations against the basis
+ * built now. One whose cited item changed or vanished reopens (its decision becomes a pause again, its span record
+ * says "basis changed"), with a timeline line naming the question; the caller saves the result.
+ */
+export function reopenStaleDerivations(
+  database: DatabaseSync,
+  candidateId: string,
+  run: BrowserRun,
+  context: QuestionContext
+): { decisions: FillDecision[]; pauses: PauseRecord[]; reopened: string[] } {
+  const derived = run.pauses.filter((pause) => pause.status === "answered" && pause.span?.outcome === "derived");
+  if (derived.length === 0) return { decisions: run.decisions, pauses: run.pauses, reopened: [] };
+  const basis = buildSpanBasis(database, candidateId, context);
+  const stale = new Set(derived.filter((pause) => !verifyCitationRefs(basis, pause.span?.citations ?? [])).map((pause) => pause.fieldId));
+  if (stale.size === 0) return { decisions: run.decisions, pauses: run.pauses, reopened: [] };
+  const pauses = run.pauses.map((pause) => stale.has(pause.fieldId) && pause.span
+    ? { ...pause, status: "open" as const, answer: null, span: { ...pause.span, outcome: "asked" as const, check: "basis changed" } }
+    : pause);
+  const decisions = run.decisions.map((decision) => {
+    const pause = pauses.find((entry) => entry.fieldId === decision.fieldId);
+    return pause && stale.has(decision.fieldId) && decision.action !== "pause" ? reopenedDecision(pause, decision) : decision;
+  });
+  const status = getJobPosting(database, run.jobId)?.status ?? "APPLYING";
+  for (const pause of run.pauses.filter((entry) => stale.has(entry.fieldId))) {
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: status, toStatus: status, detail: spanStaleEventDetail(pause.label) });
+  }
+  return { decisions, pauses, reopened: [...stale] };
+}
+
+/**
+ * (Track 160) The candidate revokes a derived answer on a held run (not yet approved for submission): the question
+ * waits for the candidate again, the run is paused for input, and a job-level timeline marker
+ * (spanRevocationEventDetail) keeps span answering from deriving it again for this application.
+ */
+export function revokeDerivedAnswer(runId: string, fieldId: string, options: { database?: DatabaseSync } = {}): BrowserRun {
+  const database = options.database ?? getDatabase();
+  const run = getBrowserRun(database, runId);
+  if (!run) throw new Error("The browser run is unknown.");
+  if ((run.status !== "paused-needs-input" && run.status !== "awaiting-approval") || run.submissionApprovedAt !== null) {
+    throw new Error("Only a held run whose submission is not approved can have a derived answer revoked.");
+  }
+  const pause = run.pauses.find((entry) => entry.fieldId === fieldId);
+  if (!pause || pause.status !== "answered" || pause.span?.outcome !== "derived") throw new Error("That question has no derived answer to revoke.");
+  const reopened: PauseRecord = { ...pause, status: "open", answer: null, span: { ...pause.span, outcome: "asked", check: "revoked" } };
+  const pauses = run.pauses.map((entry) => (entry.fieldId === fieldId ? reopened : entry));
+  const decisions = run.decisions.map((decision) => (decision.fieldId === fieldId ? reopenedDecision(reopened, decision) : decision));
+  const updated = updateBrowserRun(database, runId, { decisions, pauses, status: "paused-needs-input" });
+  const status = getJobPosting(database, run.jobId)?.status ?? "APPLYING";
+  logApplicationEvent(database, { jobId: run.jobId, fromStatus: status, toStatus: status, detail: spanRevocationEventDetail(pause.label) });
+  return updated;
+}
+
 export function pauseContext(suggestedScope: string | null): QuestionContext | undefined {
   if (!suggestedScope || suggestedScope === "global") return undefined;
   if (suggestedScope === "channel:handshake_internal") {
@@ -1926,9 +2013,12 @@ export async function continueBrowserRun(
   } = {}
 ): Promise<RunReport> {
   const database = options.database ?? getDatabase();
-  const run = getBrowserRun(database, runId);
-  if (!run) throw new Error("The browser run is unknown.");
-  if (run.status !== "paused-needs-input") throw new Error("Only paused runs continue.");
+  const loaded = getBrowserRun(database, runId);
+  if (!loaded) throw new Error("The browser run is unknown.");
+  if (loaded.status !== "paused-needs-input") throw new Error("Only paused runs continue.");
+  // (Track 160) A derived answer whose cited saved information changed or vanished waits for the candidate again.
+  const stale = reopenStaleDerivations(database, LOCAL_CANDIDATE_ID, loaded, runQuestionContext(database, loaded));
+  const run = stale.reopened.length > 0 ? updateBrowserRun(database, runId, { decisions: stale.decisions, pauses: stale.pauses }) : loaded;
   const dataDir = resolveDataDir(options.dataDir);
   const standing = options.standingConsent ?? standingConsentSettings(process.env);
   if (parseWorkdayUrl(run.applicationUrl)) {
@@ -2050,13 +2140,8 @@ export async function continueBrowserRun(
           decisions.push(planned);
           continue;
         }
-        const answered = answeredPauseDecision(
-          field,
-          pause.answer,
-          pause.suggestedKey && pause.suggestedScope
-            ? { kind: "fact", key: pause.suggestedKey, scope: pause.suggestedScope }
-            : null
-        );
+        // (Track 160) A derived answer keeps its derived basis and reason; any other answer is the candidate's.
+        const answered = answeredDecisionForPause(field, pause);
         if (!answered) {
           reopened.add(pause.fieldId);
           decisions.push(decision);
@@ -2082,7 +2167,8 @@ export async function continueBrowserRun(
         if (next.action === "pause") {
           // Same position, today's question, sensitivity and options; still open.
           const today = freshPauses.get(field.id);
-          settled.set(pause.fieldId, today ? { ...today, draft: today.draft ?? pause.draft } : pause);
+          // (Track 160) The span decision record stays with the question.
+          settled.set(pause.fieldId, today ? { ...today, draft: today.draft ?? pause.draft, ...(pause.span ? { span: pause.span } : {}) } : pause);
         } else {
           // A protected option is never copied into the pause record.
           const answer = sensitive ? null : next.action === "check" ? "yes" : next.action === "skip" ? null : next.value;
@@ -2206,9 +2292,12 @@ export function approveRunSubmissionAutomatically(
   // The questions an AI review matched to saved answers, by label only (no key, value, or option).
   const matched = [...new Set(run.decisions.map((decision) => aiReviewMatchLabel(decision.reason)).filter((label): label is string => label !== null))];
   const aiMatches = matched.length ? ` AI review matched your saved answers for: ${matched.map((label) => `"${label}"`).join(", ")}.` : "";
+  // (Track 160) Answers span answering derived, by label only; never the candidate's own words.
+  const derived = [...new Set(run.decisions.map((decision) => derivedAnswerLabel(decision.reason)).filter((label): label is string => label !== null))];
+  const derivedAnswers = derived.length ? ` Answers derived from your saved information (not your own words) for: ${derived.map((label) => `"${label}"`).join(", ")}.` : "";
   logApplicationEvent(database, {
     jobId: run.jobId, fromStatus: status, toStatus: status,
-    detail: (AUTO_SUBMIT_EVENT + (parts.length ? ": " + parts.join(" ") : ".") + aiMatches).slice(0, 1_000)
+    detail: (AUTO_SUBMIT_EVENT + (parts.length ? ": " + parts.join(" ") : ".") + aiMatches + derivedAnswers).slice(0, 1_000)
   });
   return approved;
 }
@@ -2619,7 +2708,8 @@ function workdayContext(
   standing: StandingConsentSettings,
   transcript = false,
   lock: ApplicationProfile | null = null,
-  reviewer: PauseReviewer | null = null
+  reviewer: PauseReviewer | null = null,
+  derivedAnswers: Map<string, { citations: string[]; basisVersion: string }> = new Map()
 ): WorkdayRunContext {
   const candidate = getCandidate(database, input.candidateId);
   const graduation = (scope: Parameters<typeof getCurrentFact>[3]) => {
@@ -2637,7 +2727,7 @@ function workdayContext(
   };
   return {
     database, candidateId: input.candidateId, posting: input.posting, candidate, jobId: input.jobId, account,
-    packageAnswers: input.packageAnswers, variantId: input.variantId, drafter, reviewer, answers, transcript,
+    packageAnswers: input.packageAnswers, variantId: input.variantId, drafter, reviewer, answers, derivedAnswers, transcript,
     history: {
       standard: planApplicationHistory({ entries, candidate, graduationDate: standardGraduation }),
       // A company that already received the default profile never switches.
@@ -2770,12 +2860,17 @@ async function continueWorkdayRun(
     const label = workdayRequiredFieldLabel(pause);
     if (label) answers.set(workdayErrorLabelAnswerKey(pause.fieldId.slice(0, at), label), pause.answer);
   }
+  // (Track 160) Answers span answering derived keep their derived basis on the walk.
+  const derivedAnswers = new Map(run.pauses.flatMap((pause) => pause.status === "answered" && pause.answer !== null && pause.span?.outcome === "derived"
+    && pause.span.basisVersion && pause.span.citations.length > 0
+    ? [[pause.fieldId, { citations: pause.span.citations, basisVersion: pause.span.basisVersion }] as const]
+    : []));
   const page = asWorkdayPage(await openPage(run.applicationUrl));
   const context = workdayContext(database, {
     jobId: run.jobId, candidateId: LOCAL_CANDIDATE_ID, posting, variantId: run.variantId,
     packageAnswers: current.package.answers.map((answer) => ({ prompt: answer.prompt, text: answer.text }))
   }, options.dataDir, options.renderPdf, drafter, answers, options.account, options.standing,
-  run.applicationProfile === "transcript" || usesTranscript(run.decisions), options.lock, reviewer);
+  run.applicationProfile === "transcript" || usesTranscript(run.decisions), options.lock, reviewer, derivedAnswers);
   try {
     const target = { id: run.id, jobId: run.jobId };
     const walk = await walkWorkdayWithEvidence(database, page, run.applicationUrl, context, options.mode, {

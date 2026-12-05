@@ -114,6 +114,16 @@ export const decisionBasisSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("candidate_document"), documentId: z.string().uuid() }),
   z.object({ kind: z.literal("question_answer"), answerId: z.string().uuid() }),
   /**
+   * (Track 160) An answer span answering derived from the candidate's saved information (span-answers.ts): the
+   * citations name the basis items it follows from (`<stable id>#<hash of the item text>`), and `basisVersion` is the
+   * basis it was derived against. Never the candidate's own words, and never saved as a candidate fact.
+   */
+  z.object({
+    kind: z.literal("derived"),
+    citations: z.array(z.string().min(1).max(160)).min(1).max(12),
+    basisVersion: z.string().regex(/^[0-9a-f]{16}$/)
+  }),
+  /**
    * Accepted or signed under the candidate's standing settings
    * (standing-consent.ts): `group` is a StandingGroup, "e-signature", or
    * "signature-date"; `statement` is the field label as read.
@@ -183,6 +193,27 @@ export const fillDecisionSchema = z.object({
 
 export const pauseStatusSchema = z.enum(["open", "answered"]);
 
+/**
+ * (Track 160) Span answering's decision record for one reviewed question: its tier ("A" statements of fact, "B"
+ * closed factual questions, "open-ended" prompts that are never derived), whether the answer was derived or asked of
+ * the candidate, the check that refused it, the independent verifier's verdict, the cited basis items, and the basis
+ * version. `candidateAnswered` marks a question span answering left to the candidate that the candidate then answered
+ * (a possible false negative). `missingItem` and `missingItemKey` (asked only) name, without any candidate value, the
+ * saved information that would settle it (Track 161 ranks them).
+ */
+export const spanDecisionSchema = z.object({
+  tier: z.enum(["A", "B", "open-ended"]),
+  outcome: z.enum(["derived", "asked"]),
+  check: z.string().max(60).nullable(),
+  verifier: z.enum(["agree", "disagree", "unsure", "not_run"]),
+  citations: z.array(z.string().min(1).max(160)).max(12),
+  basisVersion: z.string().regex(/^[0-9a-f]{16}$/).nullable(),
+  at: z.iso.datetime(),
+  candidateAnswered: z.literal(true).optional(),
+  missingItem: z.string().min(1).max(160).nullable().optional(),
+  missingItemKey: z.string().regex(/^[a-z0-9_]{1,60}$/).nullable().optional()
+});
+
 export const pauseRecordSchema = z.object({
   fieldId: z.string().min(1).max(200),
   label: z.string().min(1).max(300),
@@ -206,7 +237,9 @@ export const pauseRecordSchema = z.object({
   /** (Track 111) A question that takes several options (a checkbox group, a multi-select list); absent on older records. */
   multiple: z.boolean().optional(),
   /** (Track 124) A saved fact exists or may exist for suggestedKey, but the deterministic rules decided it does not settle this question as asked (the resolver held it, or the saved value deliberately picks none of the offered options); the board files it as the candidate's question, never as a saved fact left unused. */
-  heldByRule: z.literal(true).optional()
+  heldByRule: z.literal(true).optional(),
+  /** (Track 160) Span answering's decision record for this question; absent when span answering never looked at it. */
+  span: spanDecisionSchema.optional()
 });
 
 export const browserRunStatusSchema = z.enum([
@@ -257,6 +290,7 @@ export type FieldIdentity = z.infer<typeof fieldIdentitySchema>;
 export type FillDecision = z.infer<typeof fillDecisionSchema>;
 export type PauseStatus = z.infer<typeof pauseStatusSchema>;
 export type PauseRecord = z.infer<typeof pauseRecordSchema>;
+export type SpanDecision = z.infer<typeof spanDecisionSchema>;
 /** A decision with its reason and pause question bounded by clipDecisionText; the run-save safety net (Track 72). */
 export function boundDecisionText(decision: FillDecision): FillDecision {
   return {

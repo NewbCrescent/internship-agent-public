@@ -81,6 +81,20 @@ export const REOPENED_UNSUBMITTED_PREFIX = AUTOMATIC_RETRY_PREFIX + "reopened as
 export const CANDIDATE_VERDICT_REOPEN_PREFIX = "Reopened on the candidate's verdict that it was not submitted: ";
 
 /**
+ * The last sentence of an automatic approval's basis: where the run's answers came from. (Track 160) A run with an
+ * answer span answering derived says so, and that each derived answer and its sources are on the timeline; a derived
+ * answer is never counted as the candidate's own answer. Shared by the pipeline and the CAPTCHA session.
+ */
+export function answerSourceSentence(run: Pick<BrowserRun, "decisions" | "pauses">): string {
+  if (run.decisions.some((decision) => decision.basis?.kind === "derived")) {
+    return "every answer came from your saved facts and materials, from your own answers to this run's questions, or was derived from your saved information (each derived answer and its sources are on the timeline).";
+  }
+  return run.pauses.some((pause) => pause.status === "answered" && pause.span?.outcome !== "derived")
+    ? "every answer came from your saved facts and materials or from your own answers to this run's questions."
+    : "every answer came from your saved facts and materials.";
+}
+
+/**
  * Automatic approvals logged at or after `sinceIso` that use the daily
  * auto-submit cap. Each approval belongs to the job's latest run created at
  * or before it. It is released only when that run is known not to have
@@ -789,9 +803,7 @@ export async function advancePipeline(options: {
       `${target!.season} ${target!.year} term, software or adjacent role, US location${ai};`,
       ...standingClause,
       ...(unverified.length ? [`pursued on the AI fit with requirements your evidence and resume do not verify (your approval of 2026-11-24): ${unverified.join("; ").slice(0, 300)};`] : []),
-      run.pauses.some((pause) => pause.status === "answered")
-        ? "every answer came from your saved facts and materials or from your own answers to this run's questions."
-        : "every answer came from your saved facts and materials."
+      answerSourceSentence(run)
     ], { database });
     try {
       const submitted = await submitBrowserRun(run.id, {

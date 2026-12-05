@@ -71,7 +71,7 @@ type RunForAutoSubmit = {
   /** The kind the classifier suggested when the run was not confirmed automatically. */
   suggestedAtsKind?: string | null;
   pauses: ReadonlyArray<{ safeguard: boolean; status?: string; draft?: { source?: string } | null }>;
-  decisions: ReadonlyArray<{ fieldId?: string; action: string; basis: { kind: string; field?: string } | null; reason?: string }>;
+  decisions: ReadonlyArray<{ fieldId?: string; action: string; basis: { kind: string; field?: string; citations?: readonly unknown[] } | null; reason?: string }>;
 };
 
 /** Track 80: the reason a run whose form shows no application content is never submitted automatically. */
@@ -99,7 +99,9 @@ export function hasApplicationContent(decisions: ReadonlyArray<{ action: string;
  * for a question still unanswered, or an attachment the site already held
  * keeps the run for the candidate. An answer the AI review matched to a saved
  * answer after every deterministic guardrail passed does not hold the run (the
- * candidate's decision, 2026-11-26). A value a form field already showed
+ * candidate's decision, 2026-11-26). An answer span answering derived from the candidate's saved information after
+ * every deterministic guardrail and the independent verifier passed does not hold the run (Track 160, the candidate's
+ * decision of 2026-12-05); a derived answer that cites none of the saved information does. A value a form field already showed
  * with nothing saved against it does not hold the run; a shown value on a
  * question only the candidate's saved answers may answer does.
  * The site type holds a run only on SmartRecruiters (Track 80, the candidate's decision of 2026-11-28); a recognized
@@ -124,6 +126,10 @@ export function autoSubmitBlockers(run: RunForAutoSubmit): string[] {
   const guarded = !run.atsConfirmed || (run.atsKind !== undefined && !atsConfirmationCaptured(run.atsKind)) || isSteppedRun({ decisions: run.decisions });
   if (guarded && !hasApplicationContent(run.decisions)) blockers.push(NO_APPLICATION_CONTENT_BLOCKER);
   if (run.decisions.some((decision) => decision.basis?.kind === "voice_draft")) blockers.push("An answer was drafted in your voice; you review those.");
+  // (Track 160) A derived answer must cite the saved information it follows from.
+  if (run.decisions.some((decision) => decision.basis?.kind === "derived" && !(Array.isArray(decision.basis.citations) && decision.basis.citations.length > 0))) {
+    blockers.push("A derived answer cites none of your saved information; you review those.");
+  }
   // The AI review of a pause batch (pause-review.ts): a suggested draft holds the run while its question is unanswered;
   // once the candidate answers it (with the draft or their own text) it is the candidate's answer, as with voice drafts.
   if (run.pauses.some((pause) => pause.draft?.source === "pause_review" && pause.status === "open")) blockers.push("AI review suggested a draft; you review those.");

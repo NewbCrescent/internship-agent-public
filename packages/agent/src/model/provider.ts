@@ -13,7 +13,8 @@ export type ModelTask =
   | "job.constraint_reading"
   | "application.answer_draft"
   | "application.voice_revision"
-  | "application.pause_review";
+  | "application.pause_review"
+  | "application.span_verify";
 
 export type StructuredRequest<T> = {
   task: ModelTask;

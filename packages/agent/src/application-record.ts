@@ -160,6 +160,7 @@ function sourceOf(decision: FillDecision): string {
     case "base_resume": return "Uploaded base resume";
     case "candidate_document": return "Transcript";
     case "question_answer": return "Saved answer (question memory)";
+    case "derived": return "Derived from your saved information (not your own words)";
     case "standing_consent":
       return basis.setting === "accept_data_consent" ? "Standing data-consent setting"
         : basis.setting === "sign_attestations" ? "Standing attestation setting"

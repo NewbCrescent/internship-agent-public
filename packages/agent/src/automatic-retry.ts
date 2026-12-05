@@ -138,7 +138,8 @@ export function answeredFromSavedAnswers(database: DatabaseSync, run: BrowserRun
   const started = Date.parse(run.createdAt);
   const details = listApplicationEvents(database, run.jobId)
     .filter((event) => event.detail && Date.parse(event.createdAt) >= started).map((event) => event.detail!);
-  return run.pauses.filter((pause) => pause.status === "answered")
+  // (Track 160) A derived answer is not the candidate's; a retried run derives it again.
+  return run.pauses.filter((pause) => pause.status === "answered" && pause.span?.outcome !== "derived")
     .every((pause) => savedAnswerEventPrefixes(pause.label).some((prefix) => details.some((detail) => detail.startsWith(prefix))));
 }
 
@@ -152,7 +153,8 @@ export function automaticRetryBlocker(
 ): string | null {
   if (!RETRYABLE.has(run.status)) return `it is ${run.status}; only held (paused or awaiting approval) or failed runs are retried.`;
   if (run.submissionApprovedAt) return "its submission was approved, so it may have reached the site.";
-  if (run.pauses.some((pause) => pause.status === "answered") && !(options.savedAnswerPauses && answeredFromSavedAnswers(database, run))) {
+  // (Track 160) A derived answer is not the candidate's answer, so it does not count here.
+  if (run.pauses.some((pause) => pause.status === "answered" && pause.span?.outcome !== "derived") && !(options.savedAnswerPauses && answeredFromSavedAnswers(database, run))) {
     return "you already answered one of its questions; continue it with pnpm run:answer instead.";
   }
   const posting = getJobPosting(database, run.jobId);

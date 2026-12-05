@@ -11,8 +11,10 @@ import { isDraftableQuestion } from "./voice";
  * Question memory: the candidate's own answers to application questions the
  * fact catalog does not map ("Do you have experience with Python?"). It holds
  * only candidate-supplied answers, keyed by the normalized question text and
- * matched exactly, never fuzzily or by similarity. It is never sent to a model
- * and never feeds the AI fit or voice drafting. Company-specific, why/interest,
+ * matched exactly, never fuzzily or by similarity. It never feeds the AI fit or
+ * voice drafting; the only model that sees it is the AI review's span answering
+ * (Track 160), which sends saved answers naming no protected topic, ID, or
+ * secret as cited basis items and never saves what it derives. Company-specific, why/interest,
  * protected, attestation, sensitive, essay, and upload questions are never
  * saved; those answers are used for one run only.
  */

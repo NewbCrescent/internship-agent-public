@@ -294,8 +294,10 @@ describe("AI review of a pause batch", () => {
     const { run, page } = await start(ws, [select("whole", whole), submitButton], createPauseReviewer({ provider: model.provider, database: ws.database }));
 
     expect(model.requests).toHaveLength(1);
-    // The model sees the 300-character label only.
-    expect(model.requests[0]!.input).not.toContain("Are you willing to relocate?");
+    // (Track 160) The model also sees the whole question text (not cut off) beside the 300-character label; the guardrails still refuse the match.
+    const sentQuestion = (JSON.parse(model.requests[0]!.input) as { questions: Array<{ label: string; text?: string }> }).questions[0]!;
+    expect(sentQuestion.label).not.toContain("Are you willing to relocate?");
+    expect(sentQuestion.text).toBe(whole);
     const lines = eventDetails(ws).filter((detail) => detail.startsWith("AI review of "));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('refused by the "mapped question" check (mapper: MAPPED willing_to_relocate)');

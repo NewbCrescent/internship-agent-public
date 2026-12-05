@@ -15,6 +15,7 @@ import {
   type WorkdayWalkResult
 } from "@internship-agent/browser";
 import {
+  derivedAnswerReason,
   highSchoolPlaceOf,
   parseWorkdayUrl,
   workdayErrorLabelAnswerKey,
@@ -74,6 +75,8 @@ export type WorkdayRunContext = {
   reviewer?: PauseReviewer | null;
   /** Answers the candidate gave to earlier pauses, by step-prefixed field id. */
   answers: Map<string, string>;
+  /** (Track 160) Of those, the answers span answering derived (their citations and basis version), by step-prefixed field id. */
+  derivedAnswers?: Map<string, { citations: string[]; basisVersion: string }>;
   /** Work and education rows for My Experience, for the default and the transcript profile. */
   history: WorkdayHistoryOptions | null;
   /** The run already switched to the alternate profile on an earlier walk. */
@@ -234,7 +237,7 @@ async function planWorkdayStep(
       highSchoolPlace: highSchoolPlaceOf(candidate)
     }
   });
-  let { decisions, pauses } = applyAnswers(step, form, plan.decisions, plan.pauses, context.answers);
+  let { decisions, pauses } = applyAnswers(step, form, plan.decisions, plan.pauses, context.answers, context.derivedAnswers);
   const aliased = settleAliasHits(decisions, aliasHits);
   decisions = aliased.decisions;
   logAliasHits(context.database, context.jobId, aliased.used);
@@ -270,7 +273,8 @@ function applyAnswers(
   form: RecognizedForm,
   decisions: FillDecision[],
   pauses: PauseRecord[],
-  answers: Map<string, string>
+  answers: Map<string, string>,
+  derivedAnswers: Map<string, { citations: string[]; basisVersion: string }> = new Map()
 ): { decisions: FillDecision[]; pauses: PauseRecord[] } {
   const fields = new Map(form.fields.map((field) => [field.id, field]));
   const answered = new Map<string, string>();
@@ -283,6 +287,13 @@ function applyAnswers(
       ?? (removal ? undefined : answers.get(`${step.name}::workday-error::${decision.fieldId}`))
       ?? (removal ? undefined : answers.get(workdayErrorLabelAnswerKey(step.name, field.label)));
     if (value === undefined) return decision;
+    // (Track 160) A derived answer on the field itself keeps its derived basis and reason, never the candidate's words.
+    const derived = own !== undefined ? derivedAnswers.get(`${step.name}::${decision.fieldId}`) : undefined;
+    if (derived) {
+      const made = answeredPauseDecision(field, value, { kind: "derived", citations: derived.citations, basisVersion: derived.basisVersion }, { allowSet: true });
+      if (made) answered.set(decision.fieldId, value);
+      return made ? (made.action === "skip" ? made : { ...made, reason: derivedAnswerReason(field.label) }) : decision;
+    }
     const filled = answeredPauseDecision(field, value, null);
     if (filled) answered.set(decision.fieldId, value);
     return filled ?? decision;
