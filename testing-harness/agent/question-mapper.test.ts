@@ -960,7 +960,6 @@ describe("(Track 162) candidate history and AI consent wordings (held runs' word
   it.each([
     ["Including your current position, have you ever been employed by the U.S. Federal Government, a contractor (including subsidiaries, parents, and affiliates) that performed work for the U.S. Federal Government, served in the Military, and/or were a Political Appointee?", "AMBIGUOUS"],
     ["Are you a current government official or were you a government official in the last five years (e.g., employee of a government agency or a government owned/controlled company, holder of public office or a civil service position)?", null],
-    ["Have you ever worked for a government entity or otherwise been employed by the government?Example: Public office, elected official, government entity/department, government owned entity", null],
     ["Are you a current or past employee of a International, Federal, State or Local Government entity or agency?", null],
     ["Do you currently hold or are you seeking election or appointment at a federal, state, county or local government position?", null],
     ["Have you ever served as a “Special Government Employee”? A Special Government Employee is an officer or employee who is retained to perform temporary duties.", null],
@@ -1004,6 +1003,64 @@ describe("(Track 162) candidate history and AI consent wordings (held runs' word
     ]) {
       const result = await mapper.map(question, context);
       expect(result.status === "MAPPED" ? result.key : null, question).not.toBe("referred_to_job");
+    }
+  });
+});
+
+describe("(Track 165) government-owned companies and current employment", () => {
+  const context = { postingCountryCode: "US", companyName: "Fixture Brands", fieldKind: "select" as const };
+  const CONSTELLATION = "Have you ever worked for a government entity or otherwise been employed by the government?Example: Public office, elected official, government entity/department, government owned entity";
+
+  it.each([
+    [CONSTELLATION, "government_service_or_owned_entity_ever", true],
+    ["Have you ever been employed by a government-owned company?", "government_owned_company_employment_ever", true],
+    ["Have you ever worked for a state-owned enterprise?", "government_owned_company_employment_ever", true],
+    ["Have you ever worked for a government or state-owned company?", "government_service_or_owned_entity_ever", true],
+    ["Are you currently employed?", "currently_employed", false],
+    ["Are you currently employed? If yes, may we speak to your present employer?", "currently_employed", true]
+  ])("maps %s", async (question, key, narrower) => {
+    const result = await mapper.map(question, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ status: "MAPPED", key, scope: { kind: "global" }, method: "deterministic" });
+    if (result.status === "MAPPED") expect(result.narrower === true, question).toBe(narrower);
+  });
+
+  it.each([
+    "Have you ever worked for a government contractor or a government-owned entity?",
+    "Have you ever been employed by a foreign government or a government-owned entity?",
+    "Have you ever worked for a government-controlled company?",
+    "Are you a current government official or were you a government official in the last five years (e.g., employee of a government agency or a government owned/controlled company, holder of public office or a civil service position)?",
+    "Are you or have you been entrusted with a position or function in any government, international organization (such as the UN or World Bank), or state-controlled or state-owned bank, brokerage firm, or other enterprise?",
+    "Have you ever served on the board of a state-owned company?",
+    "Do you know anyone employed by a state-owned enterprise?",
+    "Is your parent employed by a government-owned company?"
+  ])("holds %s", async (question) => {
+    const result = await mapper.map(question, context);
+    expect(result.status, JSON.stringify(result)).not.toBe("MAPPED");
+  });
+
+  it("reads only the plain current-employment wordings as current employment", async () => {
+    for (const question of [
+      "Are you currently employed by a client, partner, or competitor of Fixture Co?",
+      "Are you currently employed full-time?",
+      "Are you currently employed, or have been employed in the last 12 months, by Fixture & Young or a Fixture & Young affiliate?"
+    ]) {
+      const result = await mapper.map(question, { ...context, companyName: "Fixture Co" });
+      expect(result.status === "MAPPED" ? result.key : null, question).not.toBe("currently_employed");
+    }
+    expect(await mapper.map("Are you currently employed by Fixture Co?", { ...context, companyName: "Fixture Co" }))
+      .toMatchObject({ status: "MAPPED", key: "previously_worked_here", narrower: true });
+  });
+
+  it("never maps termination or agreement questions to the work-history answers", async () => {
+    for (const question of [
+      "Have you ever been terminated or resigned in lieu of termination?",
+      "Have you ever been involuntarily discharged (excluding workforce restructures) or asked to resign from a position?",
+      "Have you ever been terminated for cause (e.g., violation of company policy)?",
+      "Have you signed an agreement with a current/previous employer containing a provision relating to confidentiality of information, non competition, or non solicitation?"
+    ]) {
+      const result = await mapper.map(question, context);
+      const key = result.status === "MAPPED" ? result.key : null;
+      expect(["previously_worked_here", "currently_employed", "work_history_complete"].includes(key ?? ""), `${question} -> ${key}`).toBe(false);
     }
   });
 });

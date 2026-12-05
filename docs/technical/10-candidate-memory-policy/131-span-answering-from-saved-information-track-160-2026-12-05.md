@@ -23,6 +23,9 @@ Tier A is never answered from a model claim; it is answered only by a hand-writt
 The table has one rule now: a saved U.S. citizen Yes answers "Are you a U.S. person under export control rules?" Yes, with the reason "Built from your saved U.S. citizenship answer: a U.S. citizen is a U.S. person under the export control rules."
 The existing `us_citizen_or_national` and `us_citizen_or_permanent_resident` branches of standard-answers.ts are earlier hand-written entailments of the same kind (a saved U.S. citizen Yes answers Yes), and they remain.
 A saved citizenship never entails "Do you hold any other citizenship?"; that stays with the candidate.
+A saved complete work history (`work_history_complete`, Track 165, the candidate's decision 2026-12-05) is a standard answer, so it never enters the basis and no model claim can cite it.
+Its only uses are the hand-written work-history entailments (`WORK_HISTORY_ENTAILMENTS`, `packages/domain/src/span-answers.ts`): no role at the posting's company, and current employment.
+The review and verifier instructions add that a list of jobs, even a complete one, never proves a No about how a job ended, agreements signed, contractor work, an industry, or an employer's clients.
 Tier B is a closed factual question: a list, radio, or checkbox, or a short text, number, or link box.
 A tier B derivation is applied only when every deterministic check passes and an independent verifier model call agrees.
 There is no tier C: open-ended prompts, essays, text areas, and wordings that ask for new information (`OPEN_QUESTION`, `NEW_INFORMATION`) are never derived and stay the candidate's questions.

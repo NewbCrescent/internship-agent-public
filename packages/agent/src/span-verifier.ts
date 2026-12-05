@@ -20,6 +20,7 @@ export const SPAN_VERIFY_INSTRUCTIONS = [
   "For each item you see only the question, its kind and offered options, the proposed answer, and the saved items it cites.",
   "Agree only when the cited items alone prove the proposed answer to the question exactly as asked: every part of a question joined by 'and' must be proven; dates and places must match exactly; a broader or narrower role, school, or time does not count (a tutor at a tutoring company is not a university teaching assistant).",
   "Something missing from the cited items never proves No.",
+  "A list of the candidate's jobs, even a complete one, never proves No about how a job ended, agreements signed, contractor work, an industry, or an employer's clients.",
   "Answer disagree when they do not prove it, unsure when you cannot tell.",
   "Return JSON {\"verdicts\":[{\"id\":string,\"verdict\":\"agree\"|\"disagree\"|\"unsure\"}]}, one per item."
 ].join("\n");

@@ -21,6 +21,7 @@ import {
   answerRunPause,
   approveRunSubmissionAutomatically,
   automaticRetryBlocker,
+  buildSpanBasis,
   continueBrowserRun,
   createPauseReviewer,
   runQuestionsSpanCommand,
@@ -310,6 +311,17 @@ describe("span answering (Track 160)", () => {
     expect(otherPause.status).toBe("open");
     if (otherPause.span) expect(otherPause.span).toMatchObject({ outcome: "asked", tier: "A", check: "statement of fact" });
     expect(model.verifyCalls()).toHaveLength(0);
+    ws.database.close();
+  });
+
+  it("(Track 165) never puts the saved complete work history or the government-owned company answer in the basis", () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "work_history_complete", scope: { kind: "global" }, value: true });
+    saveFact(ws.database, { key: "government_owned_company_employment_ever", scope: { kind: "global" }, value: false });
+    saveFact(ws.database, { key: "available_end_date", scope: { kind: "global" }, value: "2027-08-15" });
+    const ids = buildSpanBasis(ws.database, LOCAL_CANDIDATE_ID, { companyName: ws.company, postingCountryCode: "US" }).items.map((item) => item.stableId);
+    expect(ids).toContain("fact:available_end_date:global");
+    expect(ids.some((id) => id.startsWith("fact:work_history_complete") || id.startsWith("fact:government_owned_company_employment_ever")), ids.join(", ")).toBe(false);
     ws.database.close();
   });
 

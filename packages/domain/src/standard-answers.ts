@@ -54,7 +54,12 @@ export const STANDARD_ANSWER_KEYS: ReadonlySet<CandidateFactKey> = new Set<Candi
   "security_clearance_ever_held",
   "security_clearance_ever_denied_or_revoked",
   "ai_screening_consent",
-  "ai_interview_recording_consent"
+  "ai_interview_recording_consent",
+  // (Track 165) The candidate's 2026-12-05 answers, saved only with pnpm profile:facts, and the two answers built from them.
+  "government_owned_company_employment_ever",
+  "government_service_or_owned_entity_ever",
+  "work_history_complete",
+  "currently_employed"
 ]);
 
 /** Built from other saved answers at resolve time and never stored as facts. */
@@ -65,7 +70,9 @@ export const DERIVED_STANDARD_KEYS: ReadonlySet<CandidateFactKey> = new Set<Cand
   "f1_optional_practical_training",
   "unrestricted_us_work_authorization",
   "salary_expectation",
-  "government_or_military_service_ever"
+  "government_or_military_service_ever",
+  "government_service_or_owned_entity_ever",
+  "currently_employed"
 ]);
 
 export function isStandardAnswerKey(key: string): boolean {
@@ -149,8 +156,17 @@ export function standardAnswerOption(key: string, value: boolean | string, optio
     if (key === "us_citizen" && value) return usCitizenOption(options);
     if (key === "holds_security_clearance" && !value) return clearanceNoneOption(options);
     if (key === "security_clearance_ever_held" && !value) return clearanceNeverHeldOption(options);
+    if (key === "currently_employed" && !value) return notCurrentlyEmployedOption(options);
   }
   return null;
+}
+
+const NOT_EMPLOYED_OPTION = /^(?:not (?:currently |presently )?employed|(?:i am |i'm )?(?:currently )?unemployed|i am not (?:currently |presently )?employed)[.!]?$/i;
+
+/** (Track 165) For a saved-history No to current employment, the one option that says only "not employed" ("Not currently employed"). Null when none or several. */
+function notCurrentlyEmployedOption(options: readonly string[]): string | null {
+  const hits = options.filter((option) => NOT_EMPLOYED_OPTION.test(optionKey(option)));
+  return hits.length === 1 ? hits[0]! : null;
 }
 
 const CLEARANCE_LEVEL = /\b(?:secret|top secret|ts\/sci|ts|sci|public trust|confidential|doe|"?[lq]"?|yankee white)\b/i;

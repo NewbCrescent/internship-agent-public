@@ -22,7 +22,8 @@
  *     { "key": "government_employment_ever", "value": <true | false> }, { "key": "military_service_ever", "value": <true | false> },
  *     { "key": "security_clearance_ever_held", "value": <true | false> }, { "key": "security_clearance_ever_denied_or_revoked", "value": <true | false> },
  *     { "key": "referred_to_job", "value": false }, { "key": "referred_to_job", "scope": { "kind": "company", "name": "<employer>" }, "value": <true | false> },
- *     { "key": "ai_screening_consent", "value": <true | false> }, { "key": "ai_interview_recording_consent", "value": <true | false> }
+ *     { "key": "ai_screening_consent", "value": <true | false> }, { "key": "ai_interview_recording_consent", "value": <true | false> },
+ *     { "key": "government_owned_company_employment_ever", "value": <true | false> }, { "key": "work_history_complete", "value": <true | false> }
  *   ],
  *   "revoke": [{ "key": "<fact key>", "scope": { "kind": "global" } }]
  * }

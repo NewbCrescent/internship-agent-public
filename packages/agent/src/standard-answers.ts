@@ -1,13 +1,15 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { getCurrentFact, getCurrentFacts } from "@internship-agent/db";
+import { getCurrentFact, getCurrentFacts, listResumeEntries } from "@internship-agent/db";
 import {
   anyEmployerAuthorizationQuestion,
   candidateFactSchema,
+  experienceNamesEmployer,
   exportControlCategory,
   factDefinitions,
   formatFactValue,
   mentionsCompany,
+  planApplicationHistory,
   postingPayAnswer,
   restrictiveCovenantActive,
   SAN_FRANCISCO,
@@ -21,7 +23,10 @@ import {
   type MappedQuestion,
   type QuestionContext,
   type QuestionResolution,
-  type StandardAnswersFile
+  type StandardAnswersFile,
+  type WorkHistoryEntry,
+  workHistoryCurrentEmployment,
+  workHistoryPreviousEmployment
 } from "@internship-agent/domain";
 
 import type { FactFile } from "./profile-facts";
@@ -35,7 +40,10 @@ import type { FactFile } from "./profile-facts";
  * citizenship or citizen/national or permanent-resident status, No from a saved
  * No to U.S. work authorization, never from work authorization alone), and the
  * salary rule; Track 162: government employment counting military service,
- * Yes from either saved Yes and No only from both saved Nos), the
+ * Yes from either saved Yes and No only from both saved Nos; Track 165:
+ * government employment counting military service and government-owned
+ * companies, Yes from any saved Yes and No only from all three saved Nos, and
+ * current employment from the saved complete work history), the
  * non-solicitation agreement's end date (after it, the agreement answers No
  * and its explanation is not used), and the guard that never lets the
  * explanation name a former employer. Every answer comes from the
@@ -90,6 +98,53 @@ export function formerEmployerNamed(database: DatabaseSync, candidateId: string,
   return getCurrentFacts(database, candidateId).some((fact) =>
     fact.key === "previously_worked_here" && fact.value === true && fact.scope.kind === "company" && mentionsCompany(text, fact.scope.name)
   );
+}
+
+/**
+ * (Track 165) The saved experience entries (not archived), each with whether it is a work-history row
+ * (planApplicationHistory: in work history, approved, not archived).
+ */
+export function savedExperience(database: DatabaseSync, candidateId: string): WorkHistoryEntry[] {
+  const listed = listResumeEntries(database, candidateId);
+  const workIds = new Set(planApplicationHistory({ entries: listed, candidate: null, graduationDate: null }).work.map((row) => row.entryId));
+  return listed
+    .filter((entry) => entry.section === "experience" && !entry.archivedAt)
+    .map((entry) => ({ company: entry.current.title, current: entry.current.isCurrent, workRow: workIds.has(entry.id) }));
+}
+
+/** (Track 165) True when a saved experience entry names the posting's company or the employer site's tenant, or the question names the entry's company (strict). */
+export function experienceNamesPostingEmployer(database: DatabaseSync, candidateId: string, question: string, context: QuestionContext): boolean {
+  return experienceNamesEmployer(savedExperience(database, candidateId), {
+    companyName: context.companyName ?? null,
+    employerSite: context.employerSite ?? null,
+    question,
+    loose: false
+  });
+}
+
+/**
+ * (Track 165) With no saved previous-employment answer: a saved complete work history with no role at the posting's
+ * company gives a built No (WORK_HISTORY_ENTAILMENTS). Null when the work history is not saved as complete (the caller
+ * keeps asking); a reason when it is but cannot settle the question.
+ */
+export function workHistoryPreviousEmploymentFact(
+  database: DatabaseSync,
+  candidateId: string,
+  question: string,
+  context: QuestionContext
+): { fact: CandidateFact } | { reason: string } | null {
+  const complete = getCurrentFact(database, candidateId, "work_history_complete", { kind: "global" });
+  if (!complete || complete.value !== true || complete.source !== "user") return null;
+  if (complete.reusePolicy !== "auto") return { reason: "This fact's reuse policy requires direct confirmation." };
+  const result = workHistoryPreviousEmployment({
+    complete: true,
+    entries: savedExperience(database, candidateId),
+    companyName: context.companyName ?? null,
+    employerSite: context.employerSite ?? null,
+    question
+  });
+  if ("hold" in result) return { reason: result.hold };
+  return { fact: derived(candidateId, "previously_worked_here", false, complete, "Built from your saved complete work history: no role in it is at this company.") };
 }
 
 /**
@@ -290,6 +345,34 @@ function resolveRule(
       return make(false, government, "Built from your saved government employment and military service answers.");
     }
     return needs(lookup, "Your saved answers do not say both whether you held a government job and whether you served in the military; answer it directly.");
+  }
+
+  // (Track 165) Government employment counting military service and government-owned companies: Yes from any saved Yes,
+  // No only from all three saved Nos.
+  if (key === "government_service_or_owned_entity_ever") {
+    const government = get("government_employment_ever");
+    const military = get("military_service_ever");
+    const owned = get("government_owned_company_employment_ever");
+    if (government?.value === true) return make(true, government, "Built from your saved government employment answer.");
+    if (military?.value === true) return make(true, military, "Built from your saved military service answer.");
+    if (owned?.value === true) return make(true, owned, "Built from your saved government-owned company answer.");
+    if (government?.value === false && military?.value === false && owned?.value === false) {
+      return make(false, government, "Built from your saved government employment, military service, and government-owned company answers.");
+    }
+    return needs(lookup, "Your saved answers do not say whether you held a government job, served in the military, and worked for a government-owned company; answer it directly.");
+  }
+
+  // (Track 165) Current employment from the saved complete work history (WORK_HISTORY_ENTAILMENTS).
+  if (key === "currently_employed") {
+    const complete = get("work_history_complete");
+    if (complete?.value !== true || complete.source !== "user") {
+      return needs(lookup, "Your saved answers do not say that your work history is complete; answer it directly.");
+    }
+    const result = workHistoryCurrentEmployment({ complete: true, entries: savedExperience(database, candidateId) });
+    if ("hold" in result) return needs(lookup, result.hold);
+    return make(result.answer, complete, result.answer
+      ? "Built from your saved work history: a job in it is marked current."
+      : "Built from your saved complete work history: no job in it is marked current.");
   }
 
   return null;

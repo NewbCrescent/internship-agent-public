@@ -37,7 +37,7 @@ import {
 
 import { courseworkAnswerFact } from "./coursework";
 import { DeterministicQuestionMapper, placeInUnitedStates, type SemanticQuestionMapper } from "./question-mapper";
-import { formerEmployerNamed, resolveStandardAnswer } from "./standard-answers";
+import { experienceNamesPostingEmployer, formerEmployerNamed, resolveStandardAnswer, workHistoryPreviousEmploymentFact } from "./standard-answers";
 
 export function getCandidateWorkspace(database: DatabaseSync = getDatabase()) {
   return {
@@ -161,11 +161,15 @@ export async function resolveCandidateQuestion(
   // channels, or other companies. A relocation question naming a U.S. place
   // may use the saved U.S.-wide relocation Yes of the same key, plain or at
   // own expense (usWideRelocationFact, Track 83).
-  const fact = getCurrentFact(database, LOCAL_CANDIDATE_ID, mapping.key, mapping.scope)
+  const saved = getCurrentFact(database, LOCAL_CANDIDATE_ID, mapping.key, mapping.scope)
     ?? (mapping.scope.kind === "application_channel" || mapping.scope.kind === "company"
       ? getCurrentFact(database, LOCAL_CANDIDATE_ID, mapping.key, { kind: "global" })
       : null)
     ?? usWideRelocationFact(database, mapping, context);
+  // (Track 165) With no saved previous-employment answer, a saved complete work history with no role at this company answers No (WORK_HISTORY_ENTAILMENTS).
+  const built = !saved && mapping.key === "previously_worked_here" ? workHistoryPreviousEmploymentFact(database, LOCAL_CANDIDATE_ID, question, context) : null;
+  if (built && "reason" in built) return { status: "NEEDS_INPUT", question, mapping, reason: built.reason };
+  const fact = saved ?? (built && "fact" in built ? built.fact : null);
   if (!fact) {
     return {
       status: "NEEDS_INPUT",
@@ -188,6 +192,10 @@ export async function resolveCandidateQuestion(
   // A No never answers a previous-employment question that names a company the candidate has a saved Yes for.
   if (mapping.key === "previously_worked_here" && fact.value === false && formerEmployerNamed(database, LOCAL_CANDIDATE_ID, question)) {
     return { status: "NEEDS_INPUT", question, mapping, reason: "The question names a company you worked for; answer it yourself." };
+  }
+  // (Track 165) A No never answers a previous-employment question when your saved experience lists a role at this company.
+  if (mapping.key === "previously_worked_here" && fact.value === false && experienceNamesPostingEmployer(database, LOCAL_CANDIDATE_ID, question, context)) {
+    return { status: "NEEDS_INPUT", question, mapping, reason: "Your saved experience lists a role at this company, but the answer would be No; answer it directly." };
   }
   // (Track 88) A previous-employment question mapped to the global scope while the posting names a company: a saved Yes
   // for that company always wins over the global No.

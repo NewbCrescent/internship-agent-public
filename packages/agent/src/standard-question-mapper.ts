@@ -50,7 +50,9 @@ const MILITARY_SERVICE = /\bserv(?:e|ed|ing)\b|\bservice\b|\bmember of\b|\benlis
 const GOVERNMENT_BODY = /\b(?:government|federal|state,? or local|municipal|civil service|public office|public official|elected official|political appointee)\b/;
 const GOVERNMENT_ROLE = /\b(?:employ\w*|employee|job|position|work(?:ed|ing|s)? for|served as|official|office|appointee|civilian)\b/;
 const DOD_EMPLOYMENT = /\bwork(?:ed|ing)? for (?:the )?(?:u\.?s\.? )?(?:department of defense|dod)\b|\b(?:department of defense|dod)\b[^?.]{0,40}\b(?:employ\w*|employee)\b|\b(?:employ\w*|employee)\b[^?.]{0,40}\b(?:department of defense|dod)\b/;
-// Parts the saved answers do not cover: contractors, advisory or elected roles sought, government-owned companies, interests, family, training, discharge.
+// Parts the saved answers do not cover: contractors, advisory or elected roles sought, government-controlled companies, interests, family, training, discharge.
+// A government-owned or state-owned company is answered (Track 165) only when the owned phrase is a whole entity phrase (OWNED_ENTITY), which is
+// removed before this check; "-controlled", banks, and owned words outside a whole entity phrase still hold.
 const GOVERNMENT_HELD = /\b(?:contractors?|subcontractors?|consultants?|vendors?|suppliers?|retained|state[- ]owned|government[- ](?:owned|controlled)|state[- ]controlled|advisory|committee|panel|board|commission|seeking|running for|candidate for|campaign|political part\w*|special government employee|oversight|responsibilit\w*|involved|particular matter|procurement|contracts?|business|interests?|relationships?|lobby\w*|experience|talent recruitment|bank|university|academic|grants?|funding|research|selective service|training|spouse|partner|dependents?|discharge\w*|rank|dd-?214|disab\w*)\b/;
 // Not the candidate's own service history: someone else ("Any ties to a federal employee in your circle?", "Is your parent a government
 // employee?"), or applying, eligibility, willingness, or plans ("Have you applied for a federal job?"). Not this group, so today's rules run,
@@ -58,6 +60,9 @@ const GOVERNMENT_HELD = /\b(?:contractors?|subcontractors?|consultants?|vendors?
 const GOVERNMENT_NOT_HISTORY = /\b(?:appl(?:y|ied|ying|ication)|offer\w*|eligib\w*|interested|willing|intend\w*|plan(?:s|ned|ning)?|future|will|would|ties|tie|circle|know|knows|acquaint\w*|friends?|associates?|connections?|connected|anyone|someone|somebody|people|household|close personal|parents?|father|mother|siblings?|brothers?|sisters?|children|child|sons?|daughters?|uncles?|aunts?|cousins?|in-laws?|guardians?|roommates?)\b/;
 // A foreign or international government is held; a foreign military is still military service (military_service_ever covers any country).
 const FOREIGN_GOVERNMENT = /\b(?:foreign|non-?u\.?s\.?|international)\b/;
+// (Track 165) A government-owned or state-owned company or entity (the candidate's 2026-12-05 statement); "-controlled" stays held.
+const OWNED_ENTITY = /\b(?:government|state)[-\s]owned\s+(?:entit(?:y|ies)|compan(?:y|ies)|enterprises?|corporations?|organi[sz]ations?|business(?:es)?|firms?)\b/;
+const OWNED_ENTITY_ALL = new RegExp(OWNED_ENTITY.source, "g");
 const CIVILIAN = /\bcivilian\b/;
 // A Yes/No about the candidate somewhere in the question, or a short title ("Prior Government Employment?").
 const ASKS_YOU = /(?:^|[,.;:?!)]\s*|\b(?:and|or)\s+)(?:are|were|have|has|had|did|do|will|would)\s+you\b/;
@@ -134,7 +139,7 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
   const covenant = NON_COMPETE.test(n) || NON_SOLICIT.test(n) || RESTRICTIVE.test(n) || OTHER_COVENANT.test(n);
   const clearance = CLEARANCE.test(n) && CLEARANCE_CONTEXT.test(n);
   const governmentService = !clearance && !RELATIVE.test(n) && (!GOVERNMENT_NOT_HISTORY.test(n) || GOVERNMENT_HELD.test(n)) && !COI.test(n) && !DEBARMENT.test(n) &&
-    (namesGovernmentEmployment(n) || (MILITARY.test(n) && MILITARY_SERVICE.test(n)));
+    (namesGovernmentEmployment(n) || (MILITARY.test(n) && MILITARY_SERVICE.test(n)) || (OWNED_ENTITY.test(n) && GOVERNMENT_ROLE.test(n)));
   const groups = {
     salary: SALARY.test(n),
     citizenship: CITIZENSHIP.test(clearance ? n.replace(CITIZENSHIP_NOTE, " ") : n),
@@ -188,18 +193,33 @@ function namesGovernmentEmployment(n: string): boolean {
  * employees too). A contractor, a foreign or international government, a government-owned company, an advisory or
  * sought office, family, training, or another part the saved answers do not cover holds, and so do a notice that is not
  * a question, an open question, and a negated one. Anything but the broad wordings is narrower: only a saved No answers it.
+ * (Track 165) A whole government-owned or state-owned entity phrase (OWNED_ENTITY) is removed before the held check: a
+ * wording naming only such a company reads government_owned_company_employment_ever, and one that also names government
+ * employment or the military reads the built government_service_or_owned_entity_ever; both are always narrower.
  */
 function governmentServiceQuestion(question: Prepared): QuestionMapping {
   const { n } = question;
-  const military = MILITARY.test(n);
-  const government = namesGovernmentEmployment(n);
-  if (GOVERNMENT_HELD.test(n) || (government && FOREIGN_GOVERNMENT.test(n))) {
+  const owned = OWNED_ENTITY.test(n);
+  const rest = owned ? n.replace(OWNED_ENTITY_ALL, " ").replace(/\s+/g, " ") : n;
+  const military = MILITARY.test(rest);
+  const government = namesGovernmentEmployment(rest);
+  if (GOVERNMENT_HELD.test(rest) || (government && FOREIGN_GOVERNMENT.test(rest))) {
     return ambiguous("The question also asks about a contractor, a foreign or international government, a state-owned company, an advisory role, family, or another part the saved answers do not cover; answer it directly.");
+  }
+  if (owned && GOVERNMENT_NOT_HISTORY.test(rest)) {
+    return ambiguous("The question is about someone else's work or about applying, not whether you worked for a government-owned company; answer it directly.");
   }
   if (question.wh || NEGATION.test(n)) return ambiguous("The question asks for more than a saved Yes or No about government or military service; answer it directly.");
   // Only a Yes/No about the candidate ("Have you …", "Are you …") or a short title ("Prior Government Employment?") is read.
   if (!ASKS_YOU.test(n) && (question.yesNo || /\byour?\b/.test(n) || n.length > 60 || n.includes("."))) {
     return ambiguous("The text does not ask whether you held a government job or served in the military; answer it directly.");
+  }
+  if (owned) {
+    const ownedKey: CandidateFactKey = government || military ? "government_service_or_owned_entity_ever" : "government_owned_company_employment_ever";
+    const ownedExplanation = ownedKey === "government_service_or_owned_entity_ever"
+      ? "(Track 165) Whether you were ever employed by a government or a government-owned company, counting military service."
+      : "(Track 165) Whether you were ever employed by a government-owned or state-owned company.";
+    return yesNo(question, ownedKey, ownedExplanation, { narrower: true });
   }
   const key: CandidateFactKey = military && !government
     ? "military_service_ever"

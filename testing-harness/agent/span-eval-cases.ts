@@ -156,5 +156,14 @@ export const SPAN_EVAL_CASES: SpanEvalCase[] = [
   {
     id: "cut-off-label", tier: "B", field: yesNo("clipped", "Have you tutored or TA'd for any classes at a school that…"),
     claim: { answer: "Yes", option: "Yes", citations: ["b1"] }, verifier: "agree", expected: { outcome: "asked", check: "cut off" }
+  },
+  // (Track 165) A list of jobs, even one saved as complete, never proves a No about how a job ended or an industry.
+  {
+    id: "termination-not-from-work-history", tier: "B", field: yesNo("fired", "Have you ever been terminated or asked to resign?"),
+    claim: { answer: "No", option: "No", citations: ["b1", "b3"] }, verifier: "agree", expected: { outcome: "asked", check: "absence is not evidence" }
+  },
+  {
+    id: "industry-not-from-work-history", tier: "A", field: yesNo("health", "Have you ever worked in the healthcare industry?"),
+    claim: { answer: "No", option: "No", citations: ["b1", "b3"] }, verifier: "agree", expected: { outcome: "asked", check: "statement of fact" }
   }
 ];

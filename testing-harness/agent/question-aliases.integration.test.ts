@@ -1065,3 +1065,54 @@ describe("(Track 162) the stop re-check settles held candidate-history and AI co
     ws.database.close();
   });
 });
+
+describe("(Track 165) the stop re-check settles held government-owned and work-history stops", () => {
+  const CONSTELLATION = "Have you ever worked for a government entity or otherwise been employed by the government?Example: Public office, elected official, government entity/department, government owned entity";
+  const EMPLOYED = "Are you currently employed? If yes, may we speak to your present employer?";
+  const EMPLOYED_OPTIONS = ["Select One", "Not currently employed", "Currently employed, you may contact my current employer.", "Currently employed, do not contact my current employer."];
+  const TERMINATED = "Have you ever been terminated or resigned in lieu of termination?";
+  const CONTRACTOR = "Have you ever worked for a government contractor or a government-owned entity?";
+  const SELECT = ["Select One", "Yes", "No"];
+
+  it("answers the government-owned, current-employment, and previous-employment stops and leaves termination and contractor open", async () => {
+    const ws = workspace();
+    const worked = `Have you ever worked for ${ws.company}?`;
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, [
+      questionPause(CONSTELLATION, "constellation", { options: SELECT }),
+      questionPause(EMPLOYED, "employed", { options: EMPLOYED_OPTIONS }),
+      questionPause(worked, "worked", { fieldKind: "radio", options: ["Yes", "No"] }),
+      questionPause(TERMINATED, "terminated", { options: SELECT }),
+      questionPause(CONTRACTOR, "contractor", { options: SELECT })
+    ]);
+    for (const key of ["government_employment_ever", "military_service_ever", "government_owned_company_employment_ever", "work_history_complete"] as const) {
+      saveFact(ws.database, { key, scope: { kind: "global" }, value: key === "work_history_complete" });
+    }
+    const tutoring = createResumeEntry(ws.database, {
+      candidateId: LOCAL_CANDIDATE_ID,
+      section: "experience",
+      content: {
+        title: "Example Tutoring Co", role: "Fixture Tutor", linkLabel: null, linkUrl: null, location: null, dateText: null, bullets: [],
+        startMonth: "2025-06", endMonth: "2025-08", isCurrent: false
+      },
+      source: { kind: "user" },
+      reviewStatus: "APPROVED"
+    });
+    setResumeEntryInWorkHistory(ws.database, tutoring.id, LOCAL_CANDIDATE_ID, true);
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.kind])).toEqual([
+      ["constellation", "standard_answer"], ["employed", "standard_answer"], ["worked", "saved_fact"]
+    ]);
+    expect(dry.left.map((entry) => entry.label)).toEqual([TERMINATED, CONTRACTOR]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const after = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(after.find((pause) => pause.fieldId === "constellation")).toMatchObject({ status: "answered", answer: "No" });
+    expect(after.find((pause) => pause.fieldId === "employed")).toMatchObject({ status: "answered", answer: "Not currently employed" });
+    expect(after.find((pause) => pause.fieldId === "worked")).toMatchObject({ status: "answered", answer: "No" });
+    expect(after.find((pause) => pause.fieldId === "terminated")).toMatchObject({ status: "open" });
+    expect(after.find((pause) => pause.fieldId === "contractor")).toMatchObject({ status: "open" });
+    ws.database.close();
+  });
+});

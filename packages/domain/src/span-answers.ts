@@ -1,5 +1,6 @@
 import type { BrowserFieldKind } from "./browser";
 import { candidateFactKeySchema, type CandidateFact, type CandidateFactKey } from "./candidate-facts";
+import { mentionsCompany, mentionsSiteTenant, normalizeCompanyName } from "./company-name";
 import { isMultiSelectField, parseMultiSelectAnswer } from "./multi-select";
 import { matchOfferedOption, normalizeAnswerText, normalizeQuestionText } from "./question-answer-memory";
 import { factGroupsOf, type FactGroup } from "./standing-consent";
@@ -320,6 +321,98 @@ export function tierAEntailment(
     if (fact && fact.value === rule.from.value) return { rule, from: fact };
   }
   return null;
+}
+
+// ---- (Track 165) A saved complete work history: hand-written entailments only.
+
+/**
+ * The only uses of `work_history_complete` (the candidate's decision, 2026-12-05: "my work history is complete").
+ * The fact is a standard answer key, so it never enters the span basis and no model claim can use it. A list of jobs
+ * never settles how a job ended, agreements signed, contractor work, an industry, or related companies.
+ */
+export const WORK_HISTORY_ENTAILMENTS = [
+  {
+    id: "previously_worked_here_from_complete_history",
+    target: "previously_worked_here",
+    note: "A complete work history with no role at the posting's company: the candidate never worked there."
+  },
+  {
+    id: "currently_employed_from_complete_history",
+    target: "currently_employed",
+    note: "A complete work history: Yes when a job in it is marked current; No when none is and no other experience entry is current."
+  }
+] as const satisfies ReadonlyArray<{ id: string; target: CandidateFactKey; note: string }>;
+
+/**
+ * Words a list of employer names does not settle: related companies (subsidiaries, affiliates, parents, dealers),
+ * other kinds of work (contractor, consultant, agency, volunteer), clients, partners and competitors, and applying,
+ * interviewing, or offers.
+ */
+export const WORK_HISTORY_NOT_ENTAILED = /\b(?:subsidiar\w*|affiliat\w*|parents?|sister compan\w*|joint ventures?|operating compan\w*|family of compan\w*|owned by|related (?:compan\w*|entit\w*)|divisions?|member firms?|group compan\w*|dealers?|dealerships?|franchis\w*|predecessors?|acquired|contractors?|subcontract\w*|consult\w*|contract|temp(?:orary)?|staffing|agency|agencies|vendors?|freelanc\w*|volunteer\w*|clients?|customers?|partners?|competitors?|suppliers?|appl(?:y|ied|ying|icant|ication)s?|interview\w*|offers?)\b/i;
+
+/** A saved experience entry: its company, whether it is marked current, and whether it is a work-history row (in work history, approved, not archived). */
+export type WorkHistoryEntry = { company: string; current: boolean; workRow: boolean };
+
+/** Same first word of the normalized names, at least 4 letters ("Fixture Energy" and "Fixture Brands"). */
+function sameFirstWord(a: string, b: string): boolean {
+  const first = (name: string) => normalizeCompanyName(name).split(" ")[0] ?? "";
+  const left = first(a);
+  return left.length >= 4 && left === first(b);
+}
+
+/**
+ * True when a saved experience entry names the posting's company or the employer site's tenant, or the question
+ * names the entry's company. `loose` also counts a shared first word (over-matching only holds a question).
+ */
+export function experienceNamesEmployer(
+  entries: readonly WorkHistoryEntry[],
+  input: { companyName?: string | null; employerSite?: string | null; question: string; loose: boolean }
+): boolean {
+  const companyName = input.companyName?.trim() ?? "";
+  const employerSite = input.employerSite?.trim() ?? "";
+  return entries.some(({ company }) => {
+    if (company.trim().length === 0) return false;
+    if (companyName && (mentionsCompany(companyName, company) || mentionsCompany(company, companyName) || (input.loose && sameFirstWord(company, companyName)))) return true;
+    if (employerSite && mentionsSiteTenant(company, employerSite)) return true;
+    return mentionsCompany(input.question, company);
+  });
+}
+
+const REGEX_METACHARACTERS = /[.*+?^${}()|[\]\\]/g;
+
+/** The question with every literal occurrence of the posting's company name removed, so the name's own words never count. */
+function withoutCompanyName(question: string, companyName: string): string {
+  if (companyName.length === 0) return question;
+  return question.replace(new RegExp(companyName.replace(REGEX_METACHARACTERS, "\\$&"), "gi"), " ");
+}
+
+/** Previous employment by the posting's company, from a saved complete work history: No only when nothing in it or the question points to that company. */
+export function workHistoryPreviousEmployment(input: {
+  complete: boolean;
+  entries: readonly WorkHistoryEntry[];
+  companyName?: string | null;
+  employerSite?: string | null;
+  question: string;
+}): { answer: false } | { hold: string } {
+  if (!input.complete) return { hold: "Your saved answers do not say that your work history is complete; answer it directly." };
+  const companyName = input.companyName?.trim() ?? "";
+  const employerSite = input.employerSite?.trim() ?? "";
+  if (!companyName && !employerSite) return { hold: "The posting's company is not known, so your work history cannot settle it; answer it directly." };
+  if (WORK_HISTORY_NOT_ENTAILED.test(withoutCompanyName(input.question, companyName))) {
+    return { hold: "The question also asks about the company's related companies or another kind of work, which a list of your jobs does not settle; answer it directly." };
+  }
+  if (experienceNamesEmployer(input.entries, { companyName, employerSite, question: input.question, loose: true })) {
+    return { hold: "Your saved experience lists a role at this company; answer it directly." };
+  }
+  return { answer: false };
+}
+
+/** Current employment from a saved complete work history: Yes when a work-history row is current; held when another current entry is not a row; else No. */
+export function workHistoryCurrentEmployment(input: { complete: boolean; entries: readonly WorkHistoryEntry[] }): { answer: boolean } | { hold: string } {
+  if (!input.complete) return { hold: "Your saved answers do not say that your work history is complete; answer it directly." };
+  if (input.entries.some((entry) => entry.current && entry.workRow)) return { answer: true };
+  if (input.entries.some((entry) => entry.current && !entry.workRow)) return { hold: "Your experience lists a current role that is not in your work history; answer it directly." };
+  return { answer: false };
 }
 
 // ---- Missing basis items (for Track 161): what saved information would settle a question span answering asked.

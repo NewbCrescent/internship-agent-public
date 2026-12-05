@@ -16,6 +16,10 @@ const PREVIOUS_EMPLOYMENT = /\b(?:(?:have|had)\s+you\s+(?:ever\s+)?(?:previously
 const RETURNING = /\bare you an? (?:returning|former|past) (?:team member|employee|associate|intern|worker)\b|\bare you an? (?:rehire|re-hire|boomerang)\b/;
 // (Track 88) Current employment: "Are you currently an active Fixture employee?", "Are you currently an employee of this company?".
 const CURRENT_EMPLOYEE = /\bare you (?:a |an )?(?:currently|presently|now) (?:a |an )?(?:active |current )?(?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b|\bare you (?:currently|presently|now) (?:employed|working) (?:by|with|at|for)\b|\bare you an? (?:active|current) (?:[\w.&'’-]+ ){0,3}?(?:employee|team member|associate)s?\b/;
+// (Track 165) "Are you currently employed?" and "Are you currently employed? If yes, may we speak to your present employer?": current
+// employment anywhere, built from the saved complete work history. A follow-up ("If yes, …") makes it narrower: only a No answers it.
+// Employment by a named organization, a client, full or part time, or a time window is another question.
+const CURRENTLY_EMPLOYED = /^are you (?:currently|presently|now) employed\s*\??\s*(if (?:yes|so)\b[^?]*\?)?\s*\*?$/;
 // (Track 95) A relocation question that asks which places ("What locations are you open to relocating to?"), not whether, also
 // inside the planner's pause wrapper (`How should "…" be answered?`), which is what answering the pause maps.
 const WHICH_PLACES = /^(?:how should ")?(?:(?:what|which)\b[^?]{0,40}\b(?:locations?|cit(?:y|ies)|places?|states?|regions?|areas?|offices?|sites?|countr(?:y|ies))\b|where\b)/i;
@@ -449,6 +453,20 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         explanation: context.applicationChannel
           ? "Candidate graduation-date question on a Handshake Quick Apply / Apply application."
           : "Candidate graduation-date question."
+      };
+    }
+
+    // (Track 165) Current employment anywhere, from the saved complete work history (WORK_HISTORY_ENTAILMENTS).
+    const currentlyEmployed = CURRENTLY_EMPLOYED.exec(normalized);
+    if (currentlyEmployed) {
+      return {
+        status: "MAPPED",
+        key: "currently_employed",
+        scope: { kind: "global" },
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 165) Whether you are currently employed, from your saved complete work history.",
+        ...(currentlyEmployed[1] ? { narrower: true } : {})
       };
     }
 

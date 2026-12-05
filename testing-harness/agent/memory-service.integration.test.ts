@@ -6,7 +6,15 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { answerCandidateQuestion, resolveCandidateQuestion, standingAcceptanceEventText } from "@internship-agent/agent";
 import { planAutofill, type FieldResolution } from "@internship-agent/browser";
-import { createDatabase, LOCAL_CANDIDATE_ID, replaceCoursework, saveCandidateFact, seedDevelopmentData } from "@internship-agent/db";
+import {
+  createDatabase,
+  createResumeEntry,
+  LOCAL_CANDIDATE_ID,
+  replaceCoursework,
+  saveCandidateFact,
+  seedDevelopmentData,
+  setResumeEntryInWorkHistory
+} from "@internship-agent/db";
 import {
   formatCourseworkAnswer,
   scopeKey,
@@ -964,5 +972,164 @@ describe("(Track 162) saved candidate history facts and AI consent", () => {
       basis: { kind: "standing_consent", setting: "accept_data_consent", group: "data-processing", statement: "I agree to the processing of my personal data." },
       reason: "Accepted under your standing data consent setting.", pause: null
     })).toBe("Accepted data consent: 'I agree to the processing of my personal data.'");
+  });
+});
+
+describe("(Track 165) government-owned companies and the saved complete work history", () => {
+  function workspace() {
+    const directory = mkdtempSync(join(tmpdir(), "internship-agent-memory-"));
+    temporaryDirectories.push(directory);
+    const database = createDatabase(join(directory, "test.sqlite"));
+    seedDevelopmentData(database);
+    return database;
+  }
+  type Database = ReturnType<typeof createDatabase>;
+  const save = (database: Database, key: Parameters<typeof saveCandidateFact>[1]["key"], value: boolean, scope: FactScope = { kind: "global" }) =>
+    saveCandidateFact(database, {
+      candidateId: LOCAL_CANDIDATE_ID,
+      key,
+      scope,
+      value,
+      source: "user",
+      sourceDetail: { kind: "profile", question: "Fixture candidate statement." },
+      confidence: 1,
+      rememberedAt: new Date().toISOString()
+    });
+  const job = (database: Database, company: string, options: { current?: boolean; inWorkHistory?: boolean; reviewStatus?: "APPROVED" | "PENDING" } = {}) => {
+    const created = createResumeEntry(database, {
+      candidateId: LOCAL_CANDIDATE_ID,
+      section: "experience",
+      content: {
+        title: company,
+        role: "Fixture Intern",
+        linkLabel: null,
+        linkUrl: null,
+        location: null,
+        dateText: null,
+        bullets: [],
+        startMonth: "2025-06",
+        endMonth: options.current ? null : "2025-08",
+        isCurrent: options.current ?? false
+      },
+      source: { kind: "user" },
+      reviewStatus: options.reviewStatus ?? "APPROVED"
+    });
+    if (options.inWorkHistory ?? true) setResumeEntryInWorkHistory(database, created.id, LOCAL_CANDIDATE_ID, true);
+    return created;
+  };
+  const factCount = (database: Database) =>
+    (database.prepare("SELECT COUNT(*) AS count FROM candidate_facts").get() as { count: number }).count;
+  const US = { postingCountryCode: "US", fieldKind: "select" as const };
+  const CONSTELLATION = "Have you ever worked for a government entity or otherwise been employed by the government?Example: Public office, elected official, government entity/department, government owned entity";
+  const GOVERNMENT = ["government_employment_ever", "military_service_ever", "government_owned_company_employment_ever"] as const;
+  const LABS = { postingCountryCode: "US", companyName: "Fixture Labs" };
+  const WORKED = "Have you ever worked for Fixture Labs?";
+  const EMPLOYED = "Are you currently employed?";
+  const EMPLOYED_FOLLOW_UP = "Are you currently employed? If yes, may we speak to your present employer?";
+
+  it("answers the government-owned entity wording No only from all three saved Nos", async () => {
+    const database = workspace();
+    for (const key of GOVERNMENT) save(database, key, false);
+    expect(await resolveCandidateQuestion(CONSTELLATION, US, { database })).toMatchObject({
+      status: "RESOLVED", displayAnswer: "No", fact: { value: false }, mapping: { key: "government_service_or_owned_entity_ever" }
+    });
+    expect(await resolveCandidateQuestion("Have you ever worked for a government contractor or a government-owned entity?", US, { database }))
+      .toMatchObject({ status: "AMBIGUOUS" });
+    save(database, "government_owned_company_employment_ever", true);
+    expect(await resolveCandidateQuestion(CONSTELLATION, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    database.close();
+  });
+
+  it.each(GOVERNMENT)("holds the government-owned entity wording when %s is not saved", async (missing) => {
+    const database = workspace();
+    for (const key of GOVERNMENT) if (key !== missing) save(database, key, false);
+    expect(await resolveCandidateQuestion(CONSTELLATION, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    database.close();
+  });
+
+  it("answers previous employment No from a complete work history with no role at the company", async () => {
+    const database = workspace();
+    job(database, "Example Tutoring Co");
+    expect(await resolveCandidateQuestion(WORKED, LABS, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    save(database, "work_history_complete", true);
+    expect(await resolveCandidateQuestion(WORKED, LABS, { database })).toMatchObject({
+      status: "RESOLVED", displayAnswer: "No", mapping: { key: "previously_worked_here" }
+    });
+    expect(await resolveCandidateQuestion("Have you ever worked for Fixture Labs or any of its subsidiaries?", LABS, { database }))
+      .toMatchObject({ status: "NEEDS_INPUT" });
+    job(database, "Fixture Labs");
+    expect(await resolveCandidateQuestion(WORKED, LABS, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    database.close();
+  });
+
+  it("holds a saved previous-employment No that a saved experience entry contradicts, and only on a strict match", async () => {
+    const contradicted = workspace();
+    save(contradicted, "previously_worked_here", false);
+    expect(await resolveCandidateQuestion(WORKED, LABS, { database: contradicted })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    job(contradicted, "Fixture Labs", { inWorkHistory: false });
+    expect(await resolveCandidateQuestion(WORKED, LABS, { database: contradicted })).toMatchObject({ status: "NEEDS_INPUT" });
+    contradicted.close();
+
+    const strict = workspace();
+    save(strict, "previously_worked_here", false);
+    job(strict, "Fixture Energy");
+    expect(await resolveCandidateQuestion("Have you ever worked for Fixture Brands?", { postingCountryCode: "US", companyName: "Fixture Brands" }, { database: strict }))
+      .toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    strict.close();
+  });
+
+  it("answers current employment from the complete work history", async () => {
+    const database = workspace();
+    job(database, "Example Tutoring Co");
+    expect(await resolveCandidateQuestion(EMPLOYED, US, { database })).toMatchObject({ status: "NEEDS_INPUT" });
+    save(database, "work_history_complete", true);
+    expect(await resolveCandidateQuestion(EMPLOYED, US, { database })).toMatchObject({
+      status: "RESOLVED", displayAnswer: "No", mapping: { key: "currently_employed" }
+    });
+    expect(await resolveCandidateQuestion(EMPLOYED_FOLLOW_UP, US, { database })).toMatchObject({ status: "RESOLVED", displayAnswer: "No" });
+    database.close();
+  });
+
+  it("holds current employment for a current entry outside the work-history rows, and answers Yes from a current row", async () => {
+    const outside = workspace();
+    save(outside, "work_history_complete", true);
+    job(outside, "Example Startup", { current: true, inWorkHistory: false });
+    expect(await resolveCandidateQuestion(EMPLOYED, US, { database: outside })).toMatchObject({ status: "NEEDS_INPUT" });
+    outside.close();
+
+    const pending = workspace();
+    save(pending, "work_history_complete", true);
+    job(pending, "Example Startup", { current: true, reviewStatus: "PENDING" });
+    expect(await resolveCandidateQuestion(EMPLOYED, US, { database: pending })).toMatchObject({ status: "NEEDS_INPUT" });
+    pending.close();
+
+    const current = workspace();
+    save(current, "work_history_complete", true);
+    job(current, "Example Startup", { current: true });
+    expect(await resolveCandidateQuestion(EMPLOYED, US, { database: current })).toMatchObject({ status: "RESOLVED", displayAnswer: "Yes" });
+    expect(await resolveCandidateQuestion(EMPLOYED_FOLLOW_UP, US, { database: current })).toMatchObject({ status: "NEEDS_INPUT" });
+    current.close();
+  });
+
+  it("never answers a termination question from the complete work history", async () => {
+    const database = workspace();
+    save(database, "work_history_complete", true);
+    job(database, "Example Tutoring Co");
+    const result = await resolveCandidateQuestion("Have you ever been terminated for cause (e.g., violation of company policy)?", US, { database });
+    expect(result.status, JSON.stringify(result)).not.toBe("RESOLVED");
+    database.close();
+  });
+
+  it("uses typed answers once and never stores the built answers", async () => {
+    const database = workspace();
+    const before = factCount(database);
+    expect(await answerCandidateQuestion({ question: CONSTELLATION, answer: "No", remember: true, context: US }, { database }))
+      .toMatchObject({ status: "ANSWERED_ONCE" });
+    expect(await answerCandidateQuestion({ question: EMPLOYED, answer: "No", remember: true, context: US }, { database }))
+      .toMatchObject({ status: "ANSWERED_ONCE" });
+    expect(factCount(database)).toBe(before);
+    expect(() => save(database, "currently_employed", false)).toThrow();
+    expect(() => save(database, "government_service_or_owned_entity_ever", false)).toThrow();
+    database.close();
   });
 });

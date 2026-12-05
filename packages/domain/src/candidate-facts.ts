@@ -705,6 +705,46 @@ export const factDefinitions = {
     reusePolicy: "auto",
     explicitUserSourceRequired: true
   },
+  // (Track 165) The candidate's 2026-12-05 statements: "I have not worked at a government-owned company" and "my work history is complete".
+  // Saved only with pnpm profile:facts.
+  government_owned_company_employment_ever: {
+    label: "Ever employed by a government-owned or state-owned company or entity (any country)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 165) Never stored: built at resolve time.
+  government_service_or_owned_entity_ever: {
+    label: "Ever employed by a government or a government-owned or state-owned company, counting military service (built from the saved government employment, military service, and government-owned company answers)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "sensitive",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  work_history_complete: {
+    label: "The saved work history (experience entries added to work history) lists every job and internship the candidate has held",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 165) Never stored: built at resolve time from the saved work history once it is saved as complete.
+  currently_employed: {
+    label: "Currently employed (built from the saved complete work history)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
   salary_expectation: {
     label: "Salary expectation",
     valueType: "text",
@@ -782,7 +822,11 @@ export const candidateFactKeySchema = z.enum([
   "security_clearance_ever_denied_or_revoked",
   "referred_to_job",
   "ai_screening_consent",
-  "ai_interview_recording_consent"
+  "ai_interview_recording_consent",
+  "government_owned_company_employment_ever",
+  "government_service_or_owned_entity_ever",
+  "work_history_complete",
+  "currently_employed"
 ]);
 
 export type CandidateFactKey = z.infer<typeof candidateFactKeySchema>;
