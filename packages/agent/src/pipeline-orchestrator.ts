@@ -39,7 +39,7 @@ import { icimsAccountSettings, icimsAccountWait, resolveIcimsAccounts, type Icim
 import { signInStopHost, signInWaitHosts, signInWaitNote, type SignInWait } from "./sign-in-holds";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
 import { companyStanding } from "./company-policy";
-import { ANSWERED_CONTINUE_FAILURE, answeredHeldRuns, continuedAutoSubmitRuns, profileMismatchReason } from "./continued-auto-submit";
+import { ANSWERED_CONTINUE_FAILURE, answeredHeldRuns, continuedAutoSubmitSweep, profileMismatchReason } from "./continued-auto-submit";
 import type { VoiceDrafter } from "./voice-drafting";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
 import { AUTO_SUBMIT_EVENT, autoSubmitBlockers, autoSubmitSettings, combineTargetDecisions, isSteppedRun, manualOnly, parseWorkdayUrl,
@@ -272,7 +272,7 @@ export type PipelineReport = {
    * receipt (Track 85). They are not errors and are never submitted again automatically.
    */
   possibleSubmissions?: Array<{ jobId: string; runId: string; reason: string }>;
-  /** Filled runs left at the submit step for the candidate, and why. */
+  /** Filled runs left at the submit step for the candidate, and why, including runs the auto-submit sweep did not take (Track 176). */
   held: Array<{ jobId: string; reasons: string[] }>;
   /** Postings the target or a company cap ruled out on this pass (each is reported once). */
   skipped: Array<{ jobId: string; reasons: string[] }>;
@@ -701,9 +701,13 @@ export async function advancePipeline(options: {
     }
   }
   // Runs the pipeline started that reached the submit step clean since their start pass (answered, or held only by the
-  // target, the AI fit, or a cap) go through the same policy check (candidate decision, 2026-11-21).
+  // target, the AI fit, or a cap) go through the same policy check (candidate decision, 2026-11-21), including runs the
+  // auto-submit sweep did not take (Track 176), which are reported as held.
   if (autoSubmit) {
-    for (const run of continuedAutoSubmitRuns(database, resolveDataDir(options.dataDir))) {
+    const sweep = continuedAutoSubmitSweep(database, resolveDataDir(options.dataDir));
+    // Track 176: a run at the submit step the sweep does not take is reported with its reason, never skipped silently.
+    for (const entry of sweep.held) report.held.push({ jobId: entry.jobId, reasons: entry.reasons });
+    for (const run of sweep.runs) {
       try {
         await submitAutomatically(run, combineTargetDecisions(pursued(run.jobId)!, fitTargetDecision(database, run.jobId, fitFloor)), autoSubmit);
       } catch (error) {

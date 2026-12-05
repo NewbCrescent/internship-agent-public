@@ -51,6 +51,8 @@ import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } 
  * A one-page run held only by the submit-time form-changed check is continued
  * once so its continue can re-check the hold, and the sweep may approve it again
  * when that continue cleared it (Track 171).
+ * Every run at the submit step the sweep does not take is returned with the board's held reason, so the pass reports it
+ * instead of skipping it silently (Track 176).
  */
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
@@ -64,6 +66,15 @@ export const WORKDAY_BEFORE_REVIEW_NOTE = `Automatic submission failed: ${WORKDA
 export const WORKDAY_REAPPROVAL_LIMIT = 2;
 
 const SUBMIT_FAILURE_PREFIX = "Automatic submission failed: ";
+const ALREADY_ATTEMPTED = "its submission was already approved or attempted, so it is never submitted again automatically.";
+
+/**
+ * (Track 176) Prefix of the board's held reason when the sweep refuses a run at the submit step for a reason of its own
+ * (not autoSubmitBlockers').
+ */
+export const SWEEP_HELD_PREFIX = "Auto-submit: ";
+/** (Track 176) A run at the submit step the sweep did not take, with the board's held reasons. */
+export type SweepHeldRun = { jobId: string; runId: string; reasons: string[] };
 /** Capture outcomes a Workday walk saves before any submit click. */
 const WORKDAY_STOP_OUTCOMES: ReadonlySet<string> = new Set(["workday-errors", "workday-account", "workday-entry"]);
 /** The detail of a workday-errors capture (browser-orchestrator.ts workdayErrorsDetail). */
@@ -260,20 +271,24 @@ export function startedByPipelineStrictly(database: DatabaseSync, run: BrowserRu
     && runStartedByPipeline(run.createdAt, events);
 }
 
-/** Why the sweep would not take this run (the first reason found), or null when it goes through `submitAutomatically`. */
-export function continuedAutoSubmitBlocker(
+/**
+ * (Track 176) The sweep's refusal of a run: the first reason found as text, and the board's held reasons for it (autoSubmitBlockers'
+ * sentences as they are, otherwise SWEEP_HELD_PREFIX and the reason); null when it goes through `submitAutomatically`.
+ */
+function continuedAutoSubmitRefusal(
   database: DatabaseSync,
   dataDir: string,
   run: BrowserRun,
-  holds: ReadonlyArray<ApplicationHold> = listApplicationHolds(database)
-): string | null {
-  if (manualOnly()) return "manual checklist mode is on.";
-  if (run.status !== "awaiting-approval") return `the run is ${run.status}, not waiting at the submit step.`;
+  holds: ReadonlyArray<ApplicationHold>
+): { text: string; reasons: string[] } | null {
+  const refuse = (text: string) => ({ text, reasons: [SWEEP_HELD_PREFIX + text] });
+  if (manualOnly()) return refuse("manual checklist mode is on.");
+  if (run.status !== "awaiting-approval") return refuse(`the run is ${run.status}, not waiting at the submit step.`);
   if (!startedByPipelineStrictly(database, run)) {
-    return "you started this run yourself; the auto-submit policy submits only runs the pipeline started.";
+    return refuse("you started this run yourself; the auto-submit policy submits only runs the pipeline started.");
   }
   const blockers = autoSubmitBlockers(run);
-  if (blockers.length > 0) return blockers.join(" ");
+  if (blockers.length > 0) return { text: blockers.join(" "), reasons: blockers };
   // Track 147: an earlier policy approval keeps the run out unless its Workday walk is proven to have stopped before Review;
   // Track 171: or unless the run is one page and each earlier policy approval ended only in the form-changed hold, which
   // a later continue cleared.
@@ -281,35 +296,66 @@ export function continuedAutoSubmitBlocker(
   const timeline = listApplicationEvents(database, run.jobId);
   if (run.submissionApprovedAt !== null
     || !(workdayApprovalsNeverSubmitted(run, timeline, evidence) || formChangedApprovalsNeverSubmitted(run, timeline, evidence))) {
-    return "its submission was already approved or attempted, so it is never submitted again automatically.";
+    return { text: ALREADY_ATTEMPTED, reasons: [SWEEP_HELD_PREFIX + ALREADY_ATTEMPTED + lastAttemptSentence(run, timeline)] };
   }
   // Any post-submit evidence of this run counts, field errors included: stricter than application-holds'
   // explainsPriorSubmit on purpose, so a run whose submit was ever clicked is never re-submitted automatically.
   if (mayHaveSubmitted(run, evidence) || applicationReceiptConfirmed(database, run.id)
     || holds.some((hold) => hold.jobId === run.jobId && Boolean(hold.active) && hold.reason === "possible-submission")) {
-    return "it may already have reached the site.";
+    return refuse("it may already have reached the site.");
   }
   const posting = getJobPosting(database, run.jobId);
-  if (!posting || posting.status !== "APPLYING") return "its application is not applying.";
+  if (!posting || posting.status !== "APPLYING") return refuse("its application is not applying.");
   if (listBrowserRuns(database, run.jobId).some((other) => other.id !== run.id && other.status !== "cancelled")) {
-    return "another run of this application is open, failed, or submitted.";
+    return refuse("another run of this application is open, failed, or submitted.");
   }
   if (getDiscoverySkip(database, run.jobId) || getRequirementLabelHold(database, run.jobId)) {
-    return "the posting is skipped or waits for AI requirement labels.";
+    return refuse("the posting is skipped or waits for AI requirement labels.");
   }
   if (posting.requirements.some((requirement) => requirement.extraction !== "MODEL")) {
-    return "its requirement labels came from rules, not the AI.";
+    return refuse("its requirement labels came from rules, not the AI.");
   }
   const current = getCurrentPackage(database, run.jobId);
   if (!current?.verification || current.verification.blocked || current.package.id !== run.packageId) {
-    return "its package changed or is no longer verified since the run was filled.";
+    return refuse("its package changed or is no longer verified since the run was filled.");
   }
   // The needs-review pursuit gate; its target and AI fit "apply" requirement is enforced by submitAutomatically.
   const verdict = getJobMatch(database, run.jobId)?.verdict;
   if (verdict !== "QUALIFIED" && !(verdict === "NEEDS_REVIEW" && unverifiedRequirements(database, run.jobId).length > 0)) {
-    return "the posting is no longer qualified or pursued on its AI fit.";
+    return refuse("the posting is no longer qualified or pursued on its AI fit.");
   }
   return null;
+}
+
+/** Why the sweep would not take this run (the first reason found), or null when it goes through `submitAutomatically`. */
+export function continuedAutoSubmitBlocker(
+  database: DatabaseSync,
+  dataDir: string,
+  run: BrowserRun,
+  holds: ReadonlyArray<ApplicationHold> = listApplicationHolds(database)
+): string | null {
+  return continuedAutoSubmitRefusal(database, dataDir, run, holds)?.text ?? null;
+}
+
+/**
+ * (Track 176) The newest automatic submit outcome logged since the run began (a submit failure or a possible-submission
+ * note) as a sentence for the board, clipped to 300 characters; "" when none. Pure.
+ */
+function lastAttemptSentence(run: Pick<BrowserRun, "createdAt">, timeline: ReadonlyArray<TimelineEvent>): string {
+  const time = (iso: string) => Date.parse(iso);
+  const created = time(run.createdAt);
+  let newest: TimelineEvent | null = null;
+  for (const event of timeline) {
+    const at = time(event.createdAt);
+    if (Number.isNaN(at) || at < created) continue;
+    const detail = event.detail ?? "";
+    if (!detail.startsWith(SUBMIT_FAILURE_PREFIX) && !isPossibleSubmissionNote(detail)) continue;
+    if (newest === null || !(at < time(newest.createdAt))) newest = event;
+  }
+  if (newest === null) return "";
+  const collapsed = (newest.detail ?? "").replace(/\s+/g, " ").trim();
+  const text = collapsed.length > 300 ? `${collapsed.slice(0, 299)}…` : collapsed;
+  return ` Its last automatic submit (${newest.createdAt}) logged: ${text}`;
 }
 
 /** Why the pass would not continue this held run (the first reason found), or null when every question is answered and it may be continued. */
@@ -367,16 +413,32 @@ export function answeredHeldRuns(database: DatabaseSync, dataDir: string): Brows
   return runs.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
 }
 
-/** The runs the sweep takes this pass, oldest first (answered runs that waited longest use the daily cap first). */
-export function continuedAutoSubmitRuns(database: DatabaseSync, dataDir: string): BrowserRun[] {
-  if (manualOnly()) return [];
+/**
+ * (Track 176) The sweep's runs and every run at the submit step it does not take, with the board's reasons, both oldest
+ * first, so no awaiting-approval run is skipped silently. Paused, failed, and submitted runs are in neither list.
+ */
+export function continuedAutoSubmitSweep(database: DatabaseSync, dataDir: string): { runs: BrowserRun[]; held: SweepHeldRun[] } {
+  if (manualOnly()) return { runs: [], held: [] };
   const holds = listApplicationHolds(database);
   const runs: BrowserRun[] = [];
+  const held: Array<{ run: BrowserRun; reasons: string[] }> = [];
   for (const job of listJobSummaries(database, { status: "APPLYING" })) {
     const run = listBrowserRuns(database, job.id).find((entry) => entry.status !== "cancelled");
-    if (run && continuedAutoSubmitBlocker(database, dataDir, run, holds) === null) runs.push(run);
+    if (!run) continue;
+    const refusal = continuedAutoSubmitRefusal(database, dataDir, run, holds);
+    if (refusal === null) runs.push(run);
+    else if (run.status === "awaiting-approval") held.push({ run, reasons: refusal.reasons });
   }
-  return runs.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+  const byCreated = (a: BrowserRun, b: BrowserRun) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
+  return {
+    runs: runs.sort(byCreated),
+    held: held.sort((a, b) => byCreated(a.run, b.run)).map(({ run, reasons }) => ({ jobId: run.jobId, runId: run.id, reasons }))
+  };
+}
+
+/** The runs the sweep takes this pass, oldest first (answered runs that waited longest use the daily cap first). */
+export function continuedAutoSubmitRuns(database: DatabaseSync, dataDir: string): BrowserRun[] {
+  return continuedAutoSubmitSweep(database, dataDir).runs;
 }
 
 /** Why a run is held when it used a different graduation profile than the one its company already saw; null when it matches. */

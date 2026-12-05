@@ -29,7 +29,16 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, companyCapReason, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import {
+  AUTO_SUBMIT_EVENT,
+  companyCapReason,
+  NO_APPLICATION_CONTENT_BLOCKER,
+  POSSIBLE_SUBMISSION_NOTE,
+  QUICK_SKIP_REASONS,
+  UNCONFIRMED_SITE_VALUE_REASON,
+  type BrowserRun,
+  type PauseRecord
+} from "@internship-agent/domain";
 import { FORM_CHANGED_CLEARED_NOTE, FORM_CHANGED_FIELD, FORM_CHANGED_KEPT_NOTE, type BrowserPage, type RawControl } from "@internship-agent/browser";
 import {
   acquirePipelineLock,
@@ -42,6 +51,7 @@ import {
   continueBrowserRun,
   continuedAutoSubmitBlocker,
   continuedAutoSubmitRuns,
+  continuedAutoSubmitSweep,
   evaluateAndPersistMatch,
   FORM_CHANGED_FAILURE_NOTE,
   FORM_CHANGED_RECHECK_LIMIT,
@@ -54,6 +64,7 @@ import {
   sameWorkdayJob,
   savePostSubmitEvidence,
   startBrowserRun,
+  SWEEP_HELD_PREFIX,
   UnavailableModelProvider,
   WORKDAY_BEFORE_REVIEW_ERROR,
   WORKDAY_BEFORE_REVIEW_NOTE,
@@ -342,6 +353,8 @@ describe("answered automatic runs under the auto-submit policy", () => {
     const flag = { clicked: false };
     const report = await pass(database, dataDir, formPage(flag));
     expect(report.submitted).toEqual([]);
+    // Track 176: the run the sweep does not take is reported as held, never skipped silently.
+    expect(report.held).toContainEqual({ jobId, reasons: [SWEEP_HELD_PREFIX + "you started this run yourself; the auto-submit policy submits only runs the pipeline started."] });
     expect(flag.clicked).toBe(false);
     expect(autoSubmitEvents(database, jobId)).toEqual([]);
     const run = getBrowserRun(database, started.id)!;
@@ -390,6 +403,8 @@ describe("answered automatic runs under the auto-submit policy", () => {
     updateBrowserRun(database, run.id, { atsConfirmed: false, suggestedAtsKind: null, atsKind: "unknown", decisions: emailOnly });
     const report = await pass(database, dataDir, formPage(flag));
     expect(report.submitted).toEqual([]);
+    // Track 176: Bound's shape, reported with autoSubmitBlockers' own sentence.
+    expect(report.held).toContainEqual({ jobId, reasons: [NO_APPLICATION_CONTENT_BLOCKER] });
     expect(flag.clicked).toBe(false);
     expect(autoSubmitEvents(database, jobId)).toEqual([]);
     expect(continuedAutoSubmitBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toContain("no application content");
@@ -424,8 +439,96 @@ describe("answered automatic runs under the auto-submit policy", () => {
       : "it may already have reached the site.");
     const report = await pass(database, dataDir, formPage(flag));
     expect(report.submitted).toEqual([]);
+    // Track 176: reported as held with the sweep's reason.
+    expect(report.held).toContainEqual({
+      jobId,
+      reasons: [SWEEP_HELD_PREFIX + (kind === "approval"
+        ? "its submission was already approved or attempted, so it is never submitted again automatically."
+        : "it may already have reached the site.")]
+    });
     expect(flag.clicked).toBe(false);
     expect(autoSubmitEvents(database, jobId)).toHaveLength(kind === "approval" ? 1 : 0);
+    database.close();
+  });
+
+  it("reports a run whose shown answer no saved answer confirms as held (Track 176, Littelfuse's shape)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredRun(database, dataDir, flag);
+    updateBrowserRun(database, run.id, {
+      decisions: [...run.decisions, { ...run.decisions[0]!, fieldId: "q-shown", action: "keep", value: "Shown value", basis: null, reason: UNCONFIRMED_SITE_VALUE_REASON, pause: null }]
+    });
+    const report = await pass(database, dataDir, formPage(flag));
+    expect(report.submitted).toEqual([]);
+    expect(report.held).toContainEqual({ jobId, reasons: ["The site already shows an answer that none of your saved answers confirms; you review those."] });
+    expect(flag.clicked).toBe(false);
+    expect(autoSubmitEvents(database, jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("reports a run whose earlier automatic submit failed before the form as held with the failure, and never re-approves it (Track 176, Worthington's shape)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredRun(database, dataDir, flag);
+    logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTO_SUBMIT_EVENT + ": fixture." });
+    logApplicationEvent(database, {
+      jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+      detail: "Automatic submission failed: Oracle Cloud HCM at fa-fixture.oraclecloud.com: the email step's Next button could not be clicked; nothing was submitted. Apply in your own browser. Nothing was submitted, and the run still waits for approval."
+    });
+    expect(getBrowserRun(database, run.id)).toMatchObject({ status: "awaiting-approval", submissionApprovedAt: null });
+    const report = await pass(database, dataDir, formPage(flag));
+    expect(report.submitted).toEqual([]);
+    const held = report.held.find((entry) => entry.jobId === jobId);
+    expect(held?.reasons).toHaveLength(1);
+    expect(held?.reasons[0]).toMatch(/^Auto-submit: its submission was already approved or attempted, so it is never submitted again automatically\. Its last automatic submit \(\d{4}-\d{2}-\d{2}T[^)]+\) logged: Automatic submission failed: Oracle Cloud HCM at fa-fixture\.oraclecloud\.com: the email step's Next button could not be clicked; nothing was submitted\./);
+    expect(flag.clicked).toBe(false);
+    expect(autoSubmitEvents(database, jobId)).toHaveLength(1);
+    database.close();
+  });
+
+  it("clips a long failure note in the held reason (Track 176)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId } = await answeredRun(database, dataDir, flag);
+    logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: AUTO_SUBMIT_EVENT + ": fixture." });
+    logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: `Automatic submission failed: ${"x".repeat(400)}` });
+    const held = continuedAutoSubmitSweep(database, dataDir).held.find((entry) => entry.jobId === jobId);
+    const logged = held?.reasons[0]?.split(" logged: ")[1];
+    expect(logged).toHaveLength(300);
+    expect(logged?.endsWith("…")).toBe(true);
+    database.close();
+  });
+
+  it("continuedAutoSubmitSweep partitions runs: clean runs to submit, refused awaiting-approval runs held, paused runs neither (Track 176)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { run } = await answeredRun(database, dataDir, flag);
+    expect(continuedAutoSubmitSweep(database, dataDir)).toEqual({ runs: [expect.objectContaining({ id: run.id })], held: [] });
+
+    const paused = historyRun(database, { companyName: "Tidewave", status: "paused-needs-input", jobStatus: "APPLYING", by: "pipeline" });
+    const mine = historyRun(database, { companyName: "Fixture Labs", status: "awaiting-approval", jobStatus: "APPLYING", by: "candidate" });
+    const sweep = continuedAutoSubmitSweep(database, dataDir);
+    expect(sweep.runs.map((entry) => entry.id)).toEqual([run.id]);
+    expect(sweep.held).toEqual([{
+      jobId: mine.jobId, runId: mine.id,
+      reasons: [SWEEP_HELD_PREFIX + "you started this run yourself; the auto-submit policy submits only runs the pipeline started."]
+    }]);
+    expect(sweep.held.some((entry) => entry.runId === paused.id)).toBe(false);
+
+    const previous = process.env.INTERNSHIP_AGENT_MANUAL_ONLY;
+    try {
+      process.env.INTERNSHIP_AGENT_MANUAL_ONLY = "1";
+      expect(continuedAutoSubmitSweep(database, dataDir)).toEqual({ runs: [], held: [] });
+    } finally {
+      if (previous === undefined) delete process.env.INTERNSHIP_AGENT_MANUAL_ONLY;
+      else process.env.INTERNSHIP_AGENT_MANUAL_ONLY = previous;
+    }
     database.close();
   });
 

@@ -91,6 +91,7 @@ import {
   saveStopEvidenceQuietly,
   startBrowserRun,
   submitBrowserRun,
+  SWEEP_HELD_PREFIX,
   UnavailableModelProvider,
   unsubmittedEvidence,
   unsubmittedEvidenceRefusal,
@@ -2063,12 +2064,16 @@ describe("daily auto-submit cap", () => {
     const database = disposableDatabase();
     const dataDir = disposableDirectory("internship-agent-retry-data-");
     const jobId = qualifiedForAutoSubmit(database);
-    earlierApproval(database, status, "kept");
+    const earlier = earlierApproval(database, status, "kept");
     expect(automaticSubmissionsSince(database, startOfToday())).toBe(1);
     const flag = { clicked: false };
     const report = await autoPass(database, dataDir, async () => fakePage({ submitted: flag }));
     expect(report.submitted).toEqual([]);
-    expect(report.held).toEqual([{ jobId, reasons: [usedUp] }]);
+    // Track 176: the approved run still at the submit step is reported as held by the sweep, never skipped silently.
+    const sweepHeld = status === "awaiting-approval"
+      ? [{ jobId: earlier.jobId, reasons: [SWEEP_HELD_PREFIX + "its submission was already approved or attempted, so it is never submitted again automatically."] }]
+      : [];
+    expect(report.held).toEqual([...sweepHeld, { jobId, reasons: [usedUp] }]);
     expect(flag.clicked).toBe(false);
     database.close();
   });
