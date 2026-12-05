@@ -374,6 +374,12 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
       .toBe("the job you are trying to apply for is no longer available");
     expect(closedPostingNotice("Security Engineer Intern\nWe are accepting new applications for this role through December.\nApply")).toBeNull();
     expect(closedPostingNotice("We are not accepting new applications by email; apply online.\nApply")).toBeNull();
+    // Lever's page for a posting it no longer serves (the stop captures of 2026-12-05, Track 172; board and id fictional).
+    const LEVER_GONE = "Sorry, we couldn't find anything here\nThe job posting you're looking for might have closed, or it has been removed. (404 error).\nJobs powered by";
+    expect(closedPostingNotice(LEVER_GONE, "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000e1/apply"))
+      .toBe("The job posting you're looking for might have closed, or it has been removed");
+    expect(closedPostingNotice(LEVER_GONE.replace(/'/g, "’"))).toBe("The job posting you're looking for might have closed, or it has been removed");
+    expect(closedPostingNotice("Sorry, we couldn't find anything here\nJobs powered by")).toBeNull();
   });
 
   it("names a page that offers only sign-in choices", () => {

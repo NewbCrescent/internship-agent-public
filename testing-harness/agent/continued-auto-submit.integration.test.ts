@@ -139,6 +139,11 @@ const ASHBY_JOB_GONE_URL = "https://jobs.ashbyhq.com/fixturerobotics/00000000-00
 const ASHBY_JOB_GONE_TEXT = "Job not found\nThe job you requested was not found.\nView all open positions\nPowered by\nPrivacy PolicySecurityVulnerability Disclosure";
 const closedAshbyPage = (): BrowserPage => ({ ...fakePage({ controls: [] }), url: () => ASHBY_JOB_GONE_URL, bodyText: async () => ASHBY_JOB_GONE_TEXT });
 
+/** Lever's page for a posting it no longer serves (Halcyon Orbital <run id>'s and <run id>'s stop captures of 2026-12-05, Track 172; board and id fictional). */
+const LEVER_POSTING_GONE_URL = "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000e1/apply";
+const LEVER_POSTING_GONE_TEXT = "Sorry, we couldn't find anything here\nThe job posting you're looking for might have closed, or it has been removed. (404 error).\nJobs powered by";
+const closedLeverPage = (): BrowserPage => ({ ...fakePage({ controls: [] }), url: () => LEVER_POSTING_GONE_URL, bodyText: async () => LEVER_POSTING_GONE_TEXT });
+
 function saveFact(
   database: DatabaseSync,
   key: "authorized_to_work" | "requires_sponsorship" | "available_start_date",
@@ -938,6 +943,60 @@ describe("answered held runs (Track 78)", () => {
     const third = await pass(database, dataDir, async () => {
       opened += 1;
       return closedAshbyPage();
+    });
+    expect(opened).toBe(0);
+    expect(mine(third.continued)).toEqual([]);
+    expect(mine(third.started)).toEqual([]);
+    const runs = listBrowserRuns(database, jobId);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.status).toBe("cancelled");
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("a continue that finds Lever's 404 page throws PostingClosed and leaves the run as it was (Track 172)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { run } = await answeredWithoutContinue(database, dataDir, flag);
+
+    const continuing = continueBrowserRun(run.id, { database, dataDir, openPage: async () => closedLeverPage(), voiceDrafter: null, pauseReviewer: null });
+    await expect(continuing).rejects.toBeInstanceOf(PostingClosed);
+    await expect(continuing).rejects.toThrow(/^The posting page at jobs\.lever\.co says "The job posting you're looking for might have closed, or it has been removed": the posting looks closed/);
+    const after = getBrowserRun(database, run.id)!;
+    expect(after.status).toBe("paused-needs-input");
+    expect(after.updatedAt).toBe(run.updatedAt);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("the pass closes the answered run whose continue finds Lever's 404 page as Posting closed, and never retries it (Track 172)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+
+    const second = await pass(database, dataDir, async () => closedLeverPage());
+    const mine = <T extends { jobId: string }>(entries: T[] | undefined) => (entries ?? []).filter((entry) => entry.jobId === jobId);
+    expect(mine(second.continued)).toEqual([]);
+    expect(mine(second.stopped)).toEqual([]);
+    expect(mine(second.started)).toEqual([]);
+    const skipped = mine(second.skipped);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reasons[0]!.startsWith(
+      'Posting closed: The posting page at jobs.lever.co says "The job posting you\'re looking for might have closed, or it has been removed"')).toBe(true);
+    expect(listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE))).toHaveLength(0);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+    expect(refreshApplicationHolds(database, dataDir).filter((hold) => hold.jobId === jobId)).toEqual([]);
+
+    let opened = 0;
+    const third = await pass(database, dataDir, async () => {
+      opened += 1;
+      return closedLeverPage();
     });
     expect(opened).toBe(0);
     expect(mine(third.continued)).toEqual([]);

@@ -49,6 +49,7 @@ import { readStopEvidence, readSubmitEvidence } from "./submit-evidence";
  * Since Track 132, `--from-capture` also closes an answered run whose continue
  * stopped with no form on a page its own capture shows closed
  * (runCaptureSettlement / settleRunFromCapture).
+ * Since Track 172 that run's capture saved at or after its last change counts too, since a second failed continue saves none.
  */
 
 // The same literals as pipeline-orchestrator.ts's private constants (AUTOMATIC_STOP, AUTOMATIC_CLOSED), so the hold
@@ -176,8 +177,9 @@ export type RunCaptureSettlement = { kind: "close"; runId: string; notice: strin
  * hold is an active manager-owned automation fault the current observation
  * still matches, its newest "the answered run could not be continued" event
  * at or after the run's last change is a no-form stop, and the run's no-form
- * capture saved with that event shows a page the current readers name as a
- * closed posting. Read-only.
+ * capture saved with that event (within the window, or at or after the run's
+ * last change, since a run saves one capture of each kind: Track 172) shows a
+ * page the current readers name as a closed posting. Read-only.
  */
 export function runCaptureSettlement(database: DatabaseSync, dataDir: string, jobId: string): RunCaptureSettlement | string {
   const posting = getJobPosting(database, jobId);
@@ -213,11 +215,14 @@ export function runCaptureSettlement(database: DatabaseSync, dataDir: string, jo
     return "its answered continue did not fail with a no-form stop, or the run changed since.";
   }
   const failedAt = Date.parse(failure.createdAt);
+  // (Track 172) A run saves one capture of each stop kind (saveStopEvidenceQuietly), so a later failed continue of the same
+  // unchanged run saves none: the run's capture saved since its last change is that failure's capture too.
+  const from = Math.min(failedAt - CAPTURE_WINDOW_MS, Date.parse(run.updatedAt));
   const capture = readStopEvidence(dataDir, jobId)
     .filter((entry) => {
       if (entry.runId !== run.id || entry.kind !== "no-form") return false;
       const at = Date.parse(entry.capturedAt);
-      return at >= failedAt - CAPTURE_WINDOW_MS && at <= failedAt + CAPTURE_AFTER_MS;
+      return at >= from && at <= failedAt + CAPTURE_AFTER_MS;
     })
     .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt))[0];
   if (!capture) return "no stop capture was saved with its failed continue, so nothing shows what the page was; it stays held.";

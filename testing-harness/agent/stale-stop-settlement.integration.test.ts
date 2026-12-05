@@ -238,6 +238,8 @@ async function saveCapture(database: DatabaseSync, dataDir: string, jobId: strin
 
 /** The text of Track 121's Snowflake stop captures (captured 2026-11-30): Ashby's page for a closed job (board and id fictional). */
 const ASHBY_JOB_GONE = { url: "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c2/application", body: "Job not found\nThe job you requested was not found.\nView all open positions\nPowered by\nPrivacy PolicySecurityVulnerability Disclosure" };
+/** Lever's page for a posting it no longer serves (Halcyon Orbital's stop captures of 2026-12-05, Track 172; board and id fictional). */
+const LEVER_POSTING_GONE = { url: "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000e1/apply", body: "Sorry, we couldn't find anything here\nThe job posting you're looking for might have closed, or it has been removed. (404 error).\nJobs powered by" };
 /** SmartRecruiters' expired posting (ServiceNow's capture of 2026-11-27, names fictional). */
 const SR_EXPIRED = { url: "https://jobs.smartrecruiters.com/FixtureRobotics/0000000000002-robotics-software-intern", body: "Robotics Software Intern\nThis job has expired\nSorry, this job has expired\nSHARE THIS JOB" };
 /** SmartRecruiters' one-click application (LLNL's capture of 2026-11-27, names fictional). */
@@ -493,6 +495,30 @@ describe("pnpm pipeline:settle --from-capture on an answered run whose continue 
     database.close();
   });
 
+  it("closes the run from its capture saved since its last change when its failed continue came later than the window (Track 172)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-settle-data-");
+    const { jobId, run, failure } = await answeredRunWhoseContinueFailed(database, dataDir);
+    const failedAt = Date.parse(failure.createdAt);
+    // Halcyon Orbital <run id>: the run last changed 26 minutes before the pass's failed continue, the first continue saved the
+    // only no-form capture 17 s after that change, and the later continues saved none (one capture of each kind per run).
+    const changedAt = failedAt - 26 * 60_000;
+    database.prepare("UPDATE browser_runs SET updated_at = ? WHERE id = ?").run(new Date(changedAt).toISOString(), run.id);
+    await swapRunCapture(database, dataDir, jobId, run.id, changedAt + 16_778, LEVER_POSTING_GONE);
+    expect(runCaptureSettlement(database, dataDir, jobId))
+      .toMatchObject({ kind: "close", runId: run.id, notice: "The job posting you're looking for might have closed, or it has been removed" });
+    const { deps, lines } = commandDeps(database, dataDir);
+    expect(await runSettleCommand(settleArgs(jobId), deps)).toBe(0);
+    expect(lines[0]!.startsWith("closed job ")).toBe(true);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+    expect(details(database, jobId).at(-1)!.startsWith(
+      'Automatic browser run found the posting closed: The posting page at jobs.lever.co says "The job posting you\'re looking for might have closed, or it has been removed"')).toBe(true);
+    expect(refreshApplicationHolds(database, dataDir).filter((item) => item.jobId === jobId)).toEqual([]);
+    database.close();
+  });
+
   type Refusal = [string, (database: DatabaseSync, dataDir: string, jobId: string, run: BrowserRun, failedAt: number) => Promise<void> | void, RegExp];
   const REFUSED: Refusal[] = [
     ["the run's capture shows no closed posting", () => {}, /its stop capture does not show a closed posting/],
@@ -501,6 +527,11 @@ describe("pnpm pipeline:settle --from-capture on an answered run whose continue 
     }, /no stop capture was saved with its failed continue/],
     ["the only capture is outside the window", async (database, dataDir, jobId, run, failedAt) => {
       await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 11 * 60_000, ASHBY_JOB_GONE);
+    }, /no stop capture was saved with its failed continue/],
+    ["the only capture predates the run's last change and the window (Track 172)", async (database, dataDir, jobId, run, failedAt) => {
+      const changedAt = failedAt - 26 * 60_000;
+      database.prepare("UPDATE browser_runs SET updated_at = ? WHERE id = ?").run(new Date(changedAt).toISOString(), run.id);
+      await swapRunCapture(database, dataDir, jobId, run.id, changedAt - 1_000, LEVER_POSTING_GONE);
     }, /no stop capture was saved with its failed continue/],
     ["the run changed after the failure", async (database, dataDir, jobId, run, failedAt) => {
       await swapRunCapture(database, dataDir, jobId, run.id, failedAt - 1_230, ASHBY_JOB_GONE);
