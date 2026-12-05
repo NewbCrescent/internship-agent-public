@@ -4,7 +4,10 @@ import type { Locator, Page } from "playwright-core";
 
 import {
   isWorkdayRequiredErrorText,
+  isWorkdaySkillsFieldId,
+  normalizeAnswerText,
   pauseOptions,
+  typedSearchPick,
   WORKDAY_REQUIRED_QUESTION_PREFIX,
   type ApplicationHistory,
   type BrowserField,
@@ -620,6 +623,9 @@ export function createWorkdayPage(page: Page): WorkdayPage {
         if (control.tag !== "select" || !control.id) continue;
         const button = page.locator(`[data-automation-id="${control.id}"] button[aria-haspopup="listbox"]`).first();
         if (!(await button.count())) {
+          // (Track 174) Workday's "Type to Add Skills" prompt takes several items, each searched and picked;
+          // only `formField-skills`, never Field of Study, phone code, or how-heard prompts.
+          if (isWorkdaySkillsFieldId(control.id)) control.multiple = true;
           // Search-and-pick prompts are opened only for "How did you hear
           // about us?"; others (country lists, phone codes) stay closed.
           if (!control.value && isHearAboutQuestion(control.label ?? "")) {
@@ -694,6 +700,12 @@ export function createWorkdayPage(page: Page): WorkdayPage {
       const box = container(field);
       if ((await box.locator('input[type="checkbox"]').count()) >= 2) {
         await chooseWorkdayCheckboxes(page, box, options);
+        return;
+      }
+      // (Track 174) A search-and-pick prompt (Workday's "Type to Add Skills") takes each item searched and picked.
+      if (!(await box.locator('button[aria-haspopup="listbox"]').count()) &&
+        (await box.locator('[data-automation-id="multiselectInputContainer"] input').count())) {
+        await chooseWorkdayPromptItems(page, box, options);
         return;
       }
       throw new FieldUnfillable("this question takes one option");
@@ -1075,6 +1087,8 @@ export const WORKDAY_PROMPT_OPTION_GONE_REASON = "the list no longer offered the
 export const WORKDAY_PROMPT_NOT_KEPT_REASON = "the list kept no choice and showed no further list";
 export const WORKDAY_PROMPT_SUB_LIST_UNUSABLE_REASON = "the sub-list offered only options the how-heard rule never picks";
 export const WORKDAY_PROMPT_TOO_DEEP_REASON = "the list kept no choice after three levels";
+/** (Track 174) Why a Workday typed multi-select (the skills prompt) kept none of the saved items (never names an item). */
+export const WORKDAY_PROMPT_NONE_OFFERED_REASON = "the list offered none of the saved items";
 
 /**
  * (Track 157) The sub-list a category's click left on screen when none of its options is new: a shorter list, every
@@ -1140,6 +1154,49 @@ async function choosePromptOption(page: Page, field: BrowserField, option: strin
     target = pick;
   }
   return fail(WORKDAY_PROMPT_TOO_DEEP_REASON);
+}
+
+/**
+ * (Track 174) Enters each wanted item in a Workday typed multi-select (the
+ * "Type to Add Skills" prompt): an item already shown is kept and never
+ * clicked (Workday's list toggles a shown item off); otherwise the item is
+ * typed, searched with Enter, and the result that names it (typedSearchPick)
+ * is picked. An item the list does not offer is left out; the field fails
+ * with WORKDAY_PROMPT_NONE_OFFERED_REASON only when none ended up shown.
+ * Errors never echo an item.
+ */
+async function chooseWorkdayPromptItems(page: Page, box: Locator, wanted: readonly string[]): Promise<void> {
+  const input = box.locator('[data-automation-id="multiselectInputContainer"] input').first();
+  const chips = async (): Promise<string[]> =>
+    (await box.locator('[data-automation-id="selectedItem"]').allInnerTexts().catch(() => [] as string[]))
+      .map((text) => text.replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+  let kept = 0;
+  for (const term of wanted) {
+    if ((await chips()).some((chip) => typedSearchPick([chip], term) !== null)) {
+      kept += 1;
+      continue;
+    }
+    await closeWorkdayLists(page);
+    await input.click({ timeout: 5_000 }).catch(() => input.focus({ timeout: 5_000 }));
+    // Never Backspace on an empty box: Workday removes the last shown item.
+    if ((await input.inputValue({ timeout: 2_000 }).catch(() => "")) !== "") await input.fill("");
+    await page.keyboard.type(term);
+    await page.keyboard.press("Enter");
+    const offered = await settleWorkdayOptions(page, () => workdayPromptOptions(page), 3_000);
+    const option = typedSearchPick(offered, term);
+    if (!option || !(await pickWorkdayPromptOption(page, option))) continue;
+    for (let read = 0; read < 10; read += 1) {
+      if ((await chips()).some((chip) => normalizeAnswerText(chip) === normalizeAnswerText(option))) {
+        kept += 1;
+        break;
+      }
+      await page.waitForTimeout(200);
+    }
+  }
+  await closeWorkdayLists(page);
+  if ((await input.inputValue({ timeout: 2_000 }).catch(() => "")) !== "") await input.fill("").catch(() => undefined);
+  if (kept === 0) throw new FieldUnfillable(WORKDAY_PROMPT_NONE_OFFERED_REASON);
 }
 
 /** "current step 2 of 5My Experience" → { index: 2, total: 5, name: "My Experience" }. */

@@ -100,6 +100,8 @@ Workable application forms (`apply.workable.com`, Track 77) are the `workable` k
 
 `testing-harness/browser/fixtures/ashby-multi-select.html` (Track 111; group markup shape captured 2026-11-27, labels fictional) is two Ashby check-all-that-apply groups, driven by `greenhouse-fixture-run.ts`.
 
+`testing-harness/browser/fixtures/workday-skills.html` (Track 174, modelled from a 2026-12-05 run trace screencast; no DOM captured) is Workday's required "Type to Add Skills" search-and-pick prompt, driven by `workday-later-pages-run.ts`.
+
 `testing-harness/browser/fixtures/oracle-ce-address.html` (Track 103; phone row captured 2026-11-29, popups derived from Oracle's public CE bundle; Track 104: address-block markup captured 2026-11-27/29, dependent-list behaviour derived from the bundle) is an Oracle one-page section with the grid and listbox releases of its lists, driven by `oracle-apply-run.ts`.
 
 `testing-harness/browser/fixtures/oracle-ce-checkbox.html` (Track 105; question markup captured 2026-11-29, CSS from the tenant's public CE stylesheet, Knockout behaviour derived from Oracle's public CE bundle) is an Oracle section with three one-option checkbox questions drawn over zero-size hidden inputs, driven by `oracle-apply-run.ts`.

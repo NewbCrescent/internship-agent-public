@@ -12,13 +12,15 @@ import {
   pickHearAboutOption,
   planAutofill,
   redrawnPromptSubList,
+  TYPED_MULTI_SELECT_OPTIONAL_REASON,
   workdayErrorFieldIds,
   workdayErrorPauses,
   workdayUploadState,
   WORKDAY_RECOVERY_PATTERNS,
+  type FieldResolution,
   type WorkdayPageError
 } from "@internship-agent/browser";
-import { browserSessionSchema, parseWorkdayUrl, PAUSE_OPTIONS_MAX, pauseRecordSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type RecognizedForm } from "@internship-agent/domain";
+import { browserSessionSchema, parseWorkdayUrl, PAUSE_OPTIONS_MAX, pauseRecordSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type BrowserField, type RecognizedForm } from "@internship-agent/domain";
 
 const FORM: RecognizedForm = {
   url: "https://fixture.wd1.myworkdayjobs.com/External/job/x/apply",
@@ -372,5 +374,55 @@ describe("Workday's resume upload status (neogen.wd5, itw.wd5, littelfuse.wd1, A
     expect(read("Drop files here or Select files", ["Your document can't be uploaded."])).toEqual({ state: "failed", detail: "Your document can't be uploaded." });
     // A required-field error is not an upload failure.
     expect(read("resume.pdf\n86.02 KB", ["The field Upload a file (5MB max) is required and must have a value."]).state).toBe("shown");
+  });
+});
+
+describe("(Track 174) Workday's skills prompt takes the saved answer's items", () => {
+  const SKILLS: BrowserField = { id: "formField-skills", label: "Type to Add Skills", kind: "select", required: true, multiple: true, options: [] };
+  const REMEMBERED_ANSWER = {
+    status: "REMEMBERED_ANSWER",
+    answerId: "00000000-0000-4000-8000-000000000174",
+    answer: "Python; JavaScript; python",
+    answerKey: "python javascript python",
+    answerKind: "option"
+  } as const;
+  const decide = (field: BrowserField, answer: string = REMEMBERED_ANSWER.answer) => {
+    const form: RecognizedForm = { url: FORM.url, title: "Apply", fields: [field] };
+    const resolutions = new Map<string, FieldResolution>([[field.id, { ...REMEMBERED_ANSWER, answer }]]);
+    return planAutofill(form, { profile: {}, resolutions, packageAnswers: [], variantId: "variant-1" }).decisions.find((entry) => entry.fieldId === field.id);
+  };
+
+  it("chooses each saved item, deduplicated, on a required prompt", () => {
+    const { options: _omitted, ...withoutOptions } = SKILLS;
+    for (const field of [SKILLS, withoutOptions]) {
+      const decision = decide(field);
+      expect(decision?.action).toBe("choose");
+      expect(decision?.values).toEqual(["Python", "JavaScript"]);
+      expect(decision?.value).toBe("Python; JavaScript");
+      expect(decision?.basis).toEqual({ kind: "question_answer", answerId: REMEMBERED_ANSWER.answerId });
+    }
+  });
+
+  it("leaves an optional prompt untouched", () => {
+    const decision = decide({ ...SKILLS, required: false });
+    expect(decision?.action).toBe("skip");
+    expect(decision?.reason).toBe(TYPED_MULTI_SELECT_OPTIONAL_REASON);
+    const shown = decide({ ...SKILLS, required: false, currentValue: "Zorblang" });
+    expect(shown?.action).not.toBe("choose");
+    expect(shown?.action === "skip" && shown.reason === TYPED_MULTI_SELECT_OPTIONAL_REASON).toBe(false);
+  });
+
+  it("pauses on an answer that is not a list, without echoing it", () => {
+    const decision = decide(SKILLS, "None");
+    expect(decision?.action).toBe("pause");
+    expect(decision?.pause?.question).not.toContain("None");
+  });
+
+  it("keeps today's path for a prompt not read as multi-select, and for another site's list", () => {
+    const { multiple: _flag, ...single } = SKILLS;
+    expect(decide(single)?.action).toBe("pause");
+    const other = decide({ ...SKILLS, id: "question_123" });
+    expect(other?.action === "choose" && other.values !== undefined).toBe(false);
+    expect(other?.action).toBe("pause");
   });
 });

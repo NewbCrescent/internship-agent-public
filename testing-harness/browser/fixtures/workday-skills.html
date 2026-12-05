@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture Corp Careers</title></head>
+<body>
+  <!--
+    A fictional Workday-style application (Track 174). Markers mirror Workday's data-automation-id attributes.
+    fixture: modelled. No DOM was captured: the markup is modelled from the 2026-12-05 run trace screencast of
+    arkbluecross.wd1 run <run id> (a required "Type to Add Skills*" search-and-pick prompt with the list icon on My
+    Experience) and the Workday prompt markup the existing fixtures use (multiselectInputContainer, selectedItemList,
+    selectedItem chips carrying promptOption, results as promptOption in a popup outside the field). The skill names
+    are a fictional catalogue.
+    Steps: My Experience, Review.
+    - My Experience: "Type to Add Skills" (required; `&optional=1` drops the "*"). Clicking the input clears any popup;
+      Enter in the input draws, 300 ms later, a popup of promptOption results: the catalogue entries containing every
+      typed word (case-insensitive; "+" kept as a word character). Clicking a result adds its chip and empties the
+      input, or, when that item is already a chip, removes it (Workday's list toggles a shown item off; counted in
+      toggledOff). The popup stays open until Escape. `&preset=<name>` starts with that chip shown.
+    - Save and Continue on a required field with no chip shows an inline errorMessage inside the field and stays;
+      otherwise it records the chip texts in `skills` and moves to Review.
+    window.fixture: { step, saves (Save and Continue clicks), skills (chip texts recorded on each Save), toggledOff,
+    searches (Enter presses in the input) }.
+  -->
+  <main id="app"></main>
+  <div id="popup"></div>
+  <script>
+    const query = new URLSearchParams(location.search);
+    const OPTIONAL = query.has("optional");
+    const CATALOGUE = ["Python", "Python (Programming Language)", "Java", "JavaScript", "React (JavaScript Library)", "React Native", "SQL", "Git"];
+    const steps = ["My Experience", "Review"];
+    const chips = query.get("preset") ? [query.get("preset")] : [];
+    const state = { step: 0, saves: 0, skills: [], toggledOff: 0, searches: 0 };
+    window.fixture = state;
+    const escape = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const progressItems = () => steps.map((name, index) => index === state.step
+      ? `<li data-automation-id="progressBarActiveStep">current step ${index + 1} of ${steps.length}${name}</li>`
+      : `<li data-automation-id="progressBarInactiveStep">step ${index + 1} of ${steps.length}${name}</li>`).join("");
+    const chipList = () => chips.map((text) => `<li data-automation-id="selectedItem"><span data-automation-id="promptOption">${escape(text)}</span></li>`).join("");
+    const pages = [
+      () => `
+        <div data-automation-id="formField-skills">
+          <label for="skills-input">Type to Add Skills${OPTIONAL ? "" : "*"}</label>
+          <div data-automation-id="multiSelectContainer">
+            <div data-automation-id="multiselectInputContainer"><input id="skills-input"></div>
+            <ul data-automation-id="selectedItemList" id="skills-chips">${chipList()}</ul>
+          </div>
+        </div>`,
+      () => `<p>Review your application</p>`
+    ];
+    const render = () => {
+      document.getElementById("popup").innerHTML = "";
+      document.getElementById("app").innerHTML = `
+        <div data-automation-id="applyFlowPage">
+          <ol data-automation-id="progressBar">${progressItems()}</ol>
+          <div id="fields">${pages[state.step]()}</div>
+          <div data-automation-id="pageFooter"><button type="button" data-automation-id="pageFooterNextButton">${state.step === steps.length - 1 ? "Submit" : "Save and Continue"}</button></div>
+        </div>`;
+    };
+    const drawChips = () => {
+      const list = document.getElementById("skills-chips");
+      if (list) list.innerHTML = chipList();
+    };
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        document.getElementById("popup").innerHTML = "";
+        return;
+      }
+      if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement) || event.target.id !== "skills-input") return;
+      event.preventDefault();
+      state.searches += 1;
+      const words = event.target.value.toLowerCase().split(/[^a-z0-9+]+/).filter(Boolean);
+      setTimeout(() => {
+        const found = words.length ? CATALOGUE.filter((entry) => words.every((word) => entry.toLowerCase().includes(word))) : [];
+        document.getElementById("popup").innerHTML = `<div data-prompt-popup="skills">${found.map((entry) => `<div data-automation-id="promptOption">${escape(entry)}</div>`).join("")}</div>`;
+      }, 300);
+    });
+    document.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (target.id === "skills-input") {
+        document.getElementById("popup").innerHTML = "";
+        return;
+      }
+      if (target.matches('#popup [data-automation-id="promptOption"]')) {
+        const text = target.textContent;
+        const at = chips.indexOf(text);
+        if (at >= 0) {
+          chips.splice(at, 1);
+          state.toggledOff += 1;
+        } else {
+          chips.push(text);
+        }
+        const input = document.getElementById("skills-input");
+        if (input) input.value = "";
+        drawChips();
+        return;
+      }
+      if (!target.matches('[data-automation-id="pageFooterNextButton"]')) return;
+      if (state.step === steps.length - 1) return;
+      state.saves += 1;
+      for (const earlier of document.querySelectorAll("[data-fixture-error]")) earlier.remove();
+      if (!OPTIONAL && chips.length === 0) {
+        document.querySelector('[data-automation-id="formField-skills"]').insertAdjacentHTML("beforeend",
+          `<div data-automation-id="errorMessage" role="alert" data-fixture-error><p>Error: The field Type to Add Skills is required and must have a value.</p></div>`);
+        return;
+      }
+      state.skills = [...chips];
+      state.step += 1;
+      render();
+    });
+    render();
+  </script>
+</body>
+</html>

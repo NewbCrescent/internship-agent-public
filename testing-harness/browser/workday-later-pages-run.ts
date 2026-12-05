@@ -52,6 +52,19 @@
  *       Identify saves on the first Save and Continue; the walk reaches Review;
  *   (l) a submit walk on a box already showing the date (with no value in
  *       Workday's model) empties it, retypes it, saves once, and submits.
+ * And (Track 174), on fixtures/workday-skills.html (fixture: modelled from
+ * arkbluecross.wd1 run <run id>'s 2026-12-05 trace screencast and the existing
+ * prompt markup; no DOM was captured), Workday's "Type to Add Skills" prompt:
+ *   (m) read as a multi-select, a required prompt showing one chip takes a
+ *       fictional saved answer's items, each searched and picked ("React"
+ *       picks "React (JavaScript Library)", never "React Native"); the shown
+ *       chip is never clicked (nothing toggled off), the item the list does
+ *       not offer is left out, and the step saves once and reaches Review;
+ *   (n) with no saved answer, the required prompt pauses before any save;
+ *   (o) when the list offers none of the saved items, it pauses with
+ *       WORKDAY_PROMPT_NONE_OFFERED_REASON, adds no chip, and saves nothing;
+ *   (p) an optional prompt stays untouched (no search, no chip) and the step
+ *       saves.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -66,6 +79,7 @@ import {
   matchSelfIdentificationOption,
   planAutofill,
   walkWorkdayApplication,
+  WORKDAY_PROMPT_NONE_OFFERED_REASON,
   WORKDAY_TEXT_NOT_KEPT_REASON,
   type FieldResolution,
   type StandingInputs
@@ -106,6 +120,12 @@ const NO_DISABILITY = "No, I do not have a disability and have not had one in th
 /** The salary rule's fictional text answer, which a numbers-only box drops. */
 const SALARY: FieldResolution = { status: "RESOLVED", key: "salary_expectation", scope: "global", display: "Open to discussion", value: "Open to discussion" };
 const ERRORS_PROFILE = { ...PROFILE, fullName: "Jordan Rivera" };
+// (Track 174) Workday's skills prompt fixture, on its own fictional posting.
+const SKILLS_HOST_PATH = "fixturecorp.wd1.myworkdayjobs.com/External/job/US-Remote/Fixture-Skills_R0002/apply/applyManually";
+const SKILLS_URL = `https://${SKILLS_HOST_PATH}`;
+const SKILLS_ID = "formField-skills";
+const SKILLS_ANSWER_ID = "00000000-0000-4000-8000-000000000174";
+type SkillsState = { step: number; saves: number; skills: string[]; toggledOff: number; searches: number };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -114,6 +134,7 @@ async function main(): Promise<void> {
   const browser = await chromium.launch({ args: ["--host-resolver-rules=MAP * ~NOTFOUND"] });
   try {
     const html = readFileSync(join(process.cwd(), "testing-harness/browser/fixtures", "workday-later-pages.html"), "utf8");
+    const skillsHtml = readFileSync(join(process.cwd(), "testing-harness/browser/fixtures", "workday-skills.html"), "utf8");
     const context = await browser.newContext();
     await context.route("**/*", async (route) => {
       const request = route.request();
@@ -121,6 +142,8 @@ async function main(): Promise<void> {
       try { url = new URL(request.url()); } catch { /* not a URL */ }
       if (url && request.resourceType() === "document" && `${url.hostname}${url.pathname}` === HOST_PATH) {
         await route.fulfill({ status: 200, contentType: "text/html", body: html });
+      } else if (url && request.resourceType() === "document" && `${url.hostname}${url.pathname}` === SKILLS_HOST_PATH) {
+        await route.fulfill({ status: 200, contentType: "text/html", body: skillsHtml });
       } else {
         await route.abort();
       }
@@ -375,6 +398,88 @@ async function main(): Promise<void> {
       check(afterL.submits === 1, `(l) Submit clicks: ${afterL.submits}`);
       await tab.close();
     }
+    // (Track 174) Workday's skills prompt: a planner stub whose resolutions give the prompt the scenario's fictional saved answer.
+    const skillsWalk = async (query: string, saved: string | null) => {
+      const tab = await context.newPage();
+      await tab.goto(`${SKILLS_URL}${query}`);
+      let field: BrowserField | undefined;
+      const planSkills = async (_step: unknown, form: RecognizedForm) => {
+        const resolutions = new Map<string, FieldResolution>();
+        for (const entry of form.fields) {
+          if (entry.id !== SKILLS_ID) continue;
+          field = entry;
+          if (saved !== null) {
+            resolutions.set(entry.id, { status: "REMEMBERED_ANSWER", answerId: SKILLS_ANSWER_ID, answer: saved, answerKey: saved.toLowerCase(), answerKind: "option" });
+          }
+        }
+        const planned = planAutofill(form, { profile: PROFILE, resolutions, packageAnswers: [], variantId: null });
+        return { decisions: planned.decisions, pauses: planned.pauses, safeguardHalt: planned.safeguardHalt };
+      };
+      const walk = await walkWorkdayApplication(createWorkdayPage(tab), planSkills, { mode: "fill" }).catch((error: unknown) => error);
+      const after = await tab.evaluate(() => (window as unknown as { fixture: SkillsState }).fixture);
+      await tab.close();
+      return { walk, after, field };
+    };
+    const skillsDecision = (walk: Awaited<ReturnType<typeof walkWorkdayApplication>>) =>
+      walk.decisions.find((decision) => decision.fieldId === `My Experience::${SKILLS_ID}`);
+    {
+      // (m) A required prompt showing a chip: each saved item is searched and picked, the shown one never clicked, the unoffered one left out.
+      const { walk, after, field } = await skillsWalk("?preset=Java", "Python; JavaScript; React; Fortran; Java");
+      if (walk instanceof Error) {
+        check(false, `(m) the walk threw: ${walk.message}`);
+      } else {
+        const result = walk as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(result.outcome === "review", `(m) outcome: ${result.outcome} (${result.errors.join(" | ")} ${openIds(result).join(" | ")})`);
+        check(openIds(result).length === 0, `(m) open pauses: ${openIds(result).join(" | ")}`);
+        const decision = skillsDecision(result);
+        check(decision?.action === "choose" && JSON.stringify(decision.values) === JSON.stringify(["Python", "JavaScript", "React", "Fortran", "Java"]) &&
+          decision.basis?.kind === "question_answer", `(m) the skills decision: ${decision?.action} ${decision?.values?.length ?? 0} ${decision?.basis?.kind}`);
+      }
+      check(field?.multiple === true, `(m) the prompt was read with multiple: ${String(field?.multiple)}`);
+      const expected = ["Java", "Python", "JavaScript", "React (JavaScript Library)"];
+      check(after.skills.length === expected.length && expected.every((item) => after.skills.includes(item)), `(m) chips saved: ${JSON.stringify(after.skills)}`);
+      check(after.toggledOff === 0, `(m) chips toggled off: ${after.toggledOff}`);
+      check(after.saves === 1, `(m) Save and Continue clicked ${after.saves} time(s)`);
+    }
+    {
+      // (n) A required prompt with no saved answer pauses on the field before any save.
+      const { walk, after } = await skillsWalk("", null);
+      if (walk instanceof Error) {
+        check(false, `(n) the walk threw: ${walk.message}`);
+      } else {
+        const result = walk as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(result.outcome === "paused", `(n) outcome: ${result.outcome} (${result.errors.join(" | ")})`);
+        check(JSON.stringify(openIds(result)) === JSON.stringify([`My Experience::${SKILLS_ID}`]), `(n) open pauses: ${openIds(result).join(" | ")}`);
+      }
+      check(after.saves === 0, `(n) Save and Continue clicked ${after.saves} time(s)`);
+    }
+    {
+      // (o) A required prompt whose saved items the list never offers pauses with the fixed reason; no chip is added.
+      const { walk, after } = await skillsWalk("", "Fortran; COBOL");
+      if (walk instanceof Error) {
+        check(false, `(o) the walk threw: ${walk.message}`);
+      } else {
+        const result = walk as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(result.outcome === "paused", `(o) outcome: ${result.outcome} (${result.errors.join(" | ")})`);
+        const pause = result.pauses.find((entry) => entry.status === "open" && entry.fieldId === `My Experience::${SKILLS_ID}`);
+        check(pause?.question.includes(WORKDAY_PROMPT_NONE_OFFERED_REASON) === true, `(o) the skills pause: ${pause?.question}`);
+      }
+      check(after.saves === 0, `(o) Save and Continue clicked ${after.saves} time(s)`);
+      check(after.skills.length === 0, `(o) chips saved: ${after.skills.length}`);
+    }
+    {
+      // (p) An optional prompt stays untouched: no search, no chip, and the step saves.
+      const { walk, after } = await skillsWalk("?optional=1", "Python; Java");
+      if (walk instanceof Error) {
+        check(false, `(p) the walk threw: ${walk.message}`);
+      } else {
+        const result = walk as Awaited<ReturnType<typeof walkWorkdayApplication>>;
+        check(result.outcome === "review", `(p) outcome: ${result.outcome} (${result.errors.join(" | ")} ${openIds(result).join(" | ")})`);
+        check(skillsDecision(result)?.action === "skip", `(p) the skills decision: ${skillsDecision(result)?.action}`);
+      }
+      check(after.searches === 0, `(p) searches: ${after.searches}`);
+      check(after.skills.length === 0, `(p) chips saved: ${after.skills.length}`);
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -384,7 +489,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":12}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":16}`);
 }
 
 main().catch((error) => {

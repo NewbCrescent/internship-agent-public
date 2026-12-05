@@ -174,3 +174,27 @@ describe("check-all-that-apply answers (Track 111)", () => {
     await expect(planPauseMemory(pause(LABEL), { companyName: "Fixture Amplify", context: {}, answer: "None of the Above" })).resolves.toEqual({ path: "once", reason: "skill_set_none" });
   });
 });
+
+describe("(Track 174) an answered Workday skills prompt", () => {
+  const skills: BrowserField = { id: "My Experience::formField-skills", label: "Type to Add Skills", kind: "select", required: true, multiple: true, options: [] };
+
+  it("chooses the answer's items to search", () => {
+    expect(answeredPauseDecision(skills, "Python; JavaScript; python", null)).toMatchObject({
+      action: "choose",
+      value: "Python; JavaScript",
+      values: ["Python", "JavaScript"],
+      basis: null
+    });
+  });
+
+  it("is never answered by the AI review, nor by an answer that is not a list", () => {
+    expect(answeredPauseDecision(skills, "Python; JavaScript", null, { allowSet: false })).toBeNull();
+    expect(answeredPauseDecision(skills, "None", null)).toBeNull();
+  });
+
+  it("keeps today's path for a prompt not read as multi-select, and for another site's list", () => {
+    const { multiple: _flag, ...single } = skills;
+    expect(answeredPauseDecision(single, "Python; JavaScript", null)).toBeNull();
+    expect(answeredPauseDecision({ ...skills, id: "question_123" }, "Python; JavaScript", null)).toBeNull();
+  });
+});

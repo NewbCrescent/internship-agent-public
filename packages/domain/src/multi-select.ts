@@ -174,3 +174,70 @@ export function mergeSkillSet(saved: readonly string[], chosen: readonly string[
   }
   return merged;
 }
+
+/** (Track 174) The id of Workday's "Type to Add Skills" prompt on My Experience. */
+export const WORKDAY_SKILLS_FIELD_ID = "formField-skills";
+
+/** (Track 174) True for Workday's skills prompt id, planned ("formField-skills") or page-prefixed ("My Experience::formField-skills"). */
+export function isWorkdaySkillsFieldId(id: string): boolean {
+  return id === WORKDAY_SKILLS_FIELD_ID || id.endsWith("::" + WORKDAY_SKILLS_FIELD_ID);
+}
+
+/**
+ * (Track 174) A typed multi-select: Workday's "Type to Add Skills" prompt only,
+ * read as a multi-select list with no offered options, where each item is
+ * searched and picked. Other typed multi-select widgets (a react-select isMulti
+ * list read with no options) are out of scope and keep their own path.
+ */
+export function isTypedMultiSelectField(field: Pick<BrowserField, "id" | "kind" | "options" | "multiple" | "widget">): boolean {
+  return (
+    isWorkdaySkillsFieldId(field.id) &&
+    field.kind === "select" &&
+    field.multiple === true &&
+    (field.options?.length ?? 0) === 0 &&
+    field.widget !== "autocomplete"
+  );
+}
+
+/**
+ * (Track 174) The items a typed multi-select searches for: the answer split on
+ * ";" (on "," when it has no ";"), trimmed, empty parts and later duplicates
+ * (normalized) dropped, first spelling kept in order. Null when nothing is
+ * left, more than 100 items, an item over 200 characters, an exclusive or
+ * "Other…" item, or the joined list is over MULTI_SELECT_VALUE_MAX.
+ */
+export function typedMultiSelectTerms(answer: string): string[] | null {
+  const raw = answer.includes(";") ? answer.split(";") : answer.split(",");
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const piece of raw) {
+    const text = piece.trim();
+    if (text === "") continue;
+    const key = normalizeAnswerText(text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(text);
+  }
+  if (parts.length === 0 || parts.length > 100) return null;
+  if (parts.some((part) => part.length > 200 || isExclusiveOption(part) || OTHER_OPTION.test(part))) return null;
+  if (formatMultiSelectAnswer(parts).length > MULTI_SELECT_VALUE_MAX) return null;
+  return parts;
+}
+
+/**
+ * (Track 174) The search result that names a typed item: the first offered
+ * option whose text equals the item (normalized); otherwise the single option
+ * that equals it once parenthesized text is removed. "Python (Programming
+ * Language)" answers "Python" only when no plain "Python" is offered; "React
+ * Native" never answers "React". Exclusive and "Other…" options are never
+ * picked.
+ */
+export function typedSearchPick(options: readonly string[], item: string): string | null {
+  const key = normalizeAnswerText(item);
+  if (key === "") return null;
+  const usable = options.filter(pickable);
+  const exact = usable.find((option) => normalizeAnswerText(option) === key);
+  if (exact !== undefined) return exact;
+  const loose = usable.filter((option) => normalizeAnswerText(option.replace(/\([^)]*\)/g, " ")) === key);
+  return loose.length === 1 ? (loose[0] ?? null) : null;
+}

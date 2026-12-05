@@ -12,6 +12,7 @@ import {
   isExclusiveOption,
   isMultiSelectField,
   isMultiSelectPause,
+  isTypedMultiSelectField,
   matchOfferedOption,
   normalizeQuestionText,
   notSavedReasonText,
@@ -19,6 +20,7 @@ import {
   questionReuseBlocked,
   questionTextOf,
   skillSetKeysFor,
+  typedMultiSelectTerms,
   type BrowserField,
   type CandidateFactKey,
   type FillDecision,
@@ -172,7 +174,9 @@ export function rememberedAnswerFor(
  * a list or radio set chooses one exactly matching offered option and is never
  * typed into; a single checkbox is checked by a yes and left unchecked by a
  * no; a number box takes only a number; an upload is never answered here; any
- * other field is filled with the answer.
+ * other field is filled with the answer. (Track 174) Workday's skills prompt (a
+ * typed multi-select) takes the answer's items to search (`values`), never
+ * with `allowSet: false` (the AI pause review).
  */
 export function answeredPauseDecision(
   field: BrowserField,
@@ -184,6 +188,12 @@ export function answeredPauseDecision(
   const trimmed = answer.trim();
   if (trimmed === "") return null;
   const choose = (value: string): FillDecision => ({ fieldId: field.id, action: "choose", value, basis, reason, pause: null });
+  // (Track 174) Workday's skills prompt: each item of the answer is searched and picked by the filler.
+  if (isTypedMultiSelectField(field)) {
+    if (options.allowSet === false) return null;
+    const terms = typedMultiSelectTerms(answer);
+    return terms ? { fieldId: field.id, action: "choose", value: formatMultiSelectAnswer(terms), values: terms, basis, reason, pause: null } : null;
+  }
   if (field.widget === "autocomplete") {
     const option = field.options?.length ? matchOfferedOption(field.options, answer) : null;
     return choose(option ?? trimmed);

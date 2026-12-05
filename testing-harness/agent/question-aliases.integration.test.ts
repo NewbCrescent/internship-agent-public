@@ -1116,3 +1116,48 @@ describe("(Track 165) the stop re-check settles held government-owned and work-h
     ws.database.close();
   });
 });
+
+describe("(Track 174) the stop re-check answers a Workday skills stop from the saved answer", () => {
+  const SKILLS = "Type to Add Skills";
+  const SAVED = "Python; JavaScript; Fortran";
+  const WORKDAY_URL = "https://fixturecorp.wd1.myworkdayjobs.com/External/job/US-Remote/Fixture-Intern_R0001";
+
+  it("matches a skills stop recorded before Track 174 on a dry run and answers it with --apply", async () => {
+    for (const options of [undefined, [] as string[]]) {
+      const ws = workspace();
+      const like = await start(ws, [pythonSelect(), submitButton]);
+      // The stop's old shape: a select with no options and no multiple flag.
+      const pause = questionPause(SKILLS, "My Experience::formField-skills", { options });
+      expect(pause.multiple).toBeUndefined();
+      const held = heldRun(ws, { ...like, atsKind: "workday", applicationUrl: WORKDAY_URL }, [pause]);
+      saveQuestionAnswer(ws.database, { candidateId: LOCAL_CANDIDATE_ID, question: SKILLS, answerKind: "option", answer: SAVED, sourceRunId: null });
+
+      const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+      expect(dry.matches.map((match) => [match.fieldId, match.label, match.kind])).toEqual([["My Experience::formField-skills", SKILLS, "question_memory_exact"]]);
+      expect(getBrowserRun(ws.database, held.id)!.pauses[0]?.status).toBe("open");
+
+      const applied = await recheckRunPauses(ws.database, held.id, { apply: true });
+      expect(applied.matches).toHaveLength(1);
+      expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "answered", answer: SAVED });
+      const lines = eventDetails(ws).filter((detail) => detail.includes("found in your saved answers"));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain(`"${SKILLS}"`);
+      ws.database.close();
+    }
+  });
+
+  it("leaves the same stop open on a non-Workday run", async () => {
+    for (const fieldId of ["skills", "My Experience::formField-skills"]) {
+      const ws = workspace();
+      const like = await start(ws, [pythonSelect(), submitButton]);
+      const held = heldRun(ws, like, [questionPause(SKILLS, fieldId, { options: undefined })]);
+      saveQuestionAnswer(ws.database, { candidateId: LOCAL_CANDIDATE_ID, question: SKILLS, answerKind: "option", answer: SAVED, sourceRunId: null });
+
+      const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+      expect(dry.matches, fieldId).toEqual([]);
+      await recheckRunPauses(ws.database, held.id, { apply: true });
+      expect(getBrowserRun(ws.database, held.id)!.pauses[0]?.status, fieldId).toBe("open");
+      ws.database.close();
+    }
+  });
+});

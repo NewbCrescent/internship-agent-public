@@ -9,6 +9,7 @@ import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardize
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace, type WorkHistoryRow } from "@internship-agent/domain";
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
+import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
@@ -829,6 +830,8 @@ function rememberedAnswerDecision(
   resolution: Extract<FieldResolution, { status: "REMEMBERED_ANSWER" }>
 ): FillDecision | null {
   const basis = { kind: "question_answer" as const, answerId: resolution.answerId };
+  // (Track 174) Workday's skills prompt searches each item of the saved answer.
+  if (isTypedMultiSelectField(field)) return typedMultiSelectDecision(field, resolution);
   // A type-ahead (also a react-select list, whose answer is stored as an option) takes the saved answer typed into its suggestions.
   if (field.widget === "autocomplete") return rememberedSuggestion(field, resolution);
   if (field.kind === "select" || field.kind === "radio") {
@@ -856,6 +859,41 @@ function rememberedAnswerDecision(
     return fill(field, resolution.answer, basis, "Your saved answer to this question.");
   }
   return null;
+}
+
+/** (Track 174) Why a typed multi-select takes, or leaves alone, the saved answer's items. */
+export const TYPED_MULTI_SELECT_REASON = "Your saved answer's items, each searched in the site's list; an item the list does not offer is left out.";
+export const TYPED_MULTI_SELECT_OPTIONAL_REASON = "Optional search list: your saved answer is entered only where the site requires this field.";
+
+/**
+ * (Track 174) Workday's required skills prompt takes the saved question-memory
+ * answer's items (typedMultiSelectTerms), each searched and picked by the
+ * filler; an optional one stays untouched (one already showing items keeps
+ * today's path). An answer that is not a list pauses without echoing it.
+ */
+function typedMultiSelectDecision(
+  field: BrowserField,
+  resolution: Extract<FieldResolution, { status: "REMEMBERED_ANSWER" }>
+): FillDecision | null {
+  if (!field.required) return field.currentValue ? null : skip(field, TYPED_MULTI_SELECT_OPTIONAL_REASON);
+  const terms = typedMultiSelectTerms(resolution.answer);
+  if (!terms) {
+    return pauseDecision(field, {
+      question: `Your saved answer to "${field.label}" is not a list of items to search for. How should it be answered?`,
+      key: null,
+      scope: null,
+      safeguard: false
+    });
+  }
+  return {
+    fieldId: field.id,
+    action: "choose",
+    value: formatMultiSelectAnswer(terms),
+    values: terms,
+    basis: { kind: "question_answer", answerId: resolution.answerId },
+    reason: TYPED_MULTI_SELECT_REASON,
+    pause: null
+  };
 }
 
 /** A saved question-memory answer typed into a type-ahead; the executor picks the matching suggestion (matchSuggestion). */

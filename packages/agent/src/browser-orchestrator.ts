@@ -146,6 +146,7 @@ import {
   isSteppedRun,
   isWorkdayErrorPauseId,
   isWorkdaySignatureDateErrorPause,
+  isWorkdaySkillsFieldId,
   manualOnly,
   normalizeQuestionText,
   parseWorkdayUrl,
@@ -1736,13 +1737,16 @@ export async function recheckRunPauses(
     const plannedId = workdayError
       ? stored.fieldId.replace("::workday-error::", "::").replace(/::workday-error-(\d+)$/, "::workday-required-$1")
       : stored.fieldId;
+    // (Track 174) A Workday skills stop recorded before Track 174 (a select with no options or multiple flag) is
+    // planned as Workday's typed multi-select, so its saved answer's items are searched on continue.
+    const typedSkills = (workday !== null || run.atsKind === "workday") && stored.fieldKind === "select" && !(pause.options?.length) && isWorkdaySkillsFieldId(plannedId);
     // Planned as required: a pause record does not keep whether the field was optional.
     const field: BrowserField = {
       id: plannedId, label: pause.label, kind: stored.fieldKind, required: true,
       // (Track 152) The whole question text the run kept, never for a Workday error pause (planned by the field's own label).
       ...(!workdayError && stored.fullLabel ? { fullLabel: stored.fullLabel } : {}),
       ...(pause.options?.length ? { options: pause.options } : {}),
-      ...(pause.multiple ? { multiple: true } : {})
+      ...(pause.multiple || typedSkills ? { multiple: true } : {})
     };
     const sensitiveRole = isSensitiveRole(classifyFieldRole(field));
     // (Track 141) A sensitive field is never settled from a timed-out fill.
