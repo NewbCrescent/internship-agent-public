@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  createResumeEntry,
   getBrowserRun,
   getCurrentFact,
   getJobPosting,
@@ -14,6 +15,7 @@ import {
   saveCandidate,
   saveCandidateFact,
   saveQuestionAnswer,
+  setResumeEntryInWorkHistory,
   type SaveCandidateFactInput
 } from "@internship-agent/db";
 import type { FieldResolution, RawControl } from "@internship-agent/browser";
@@ -306,6 +308,69 @@ describe("re-checking held stops after a saved answer", () => {
     const decision = (fieldId: string) => continued.run.decisions.find((entry) => entry.fieldId === fieldId);
     expect(decision("linkedin")?.basis).toEqual({ kind: "profile", field: "linkedinUrl" });
     expect(decision("cs-major")?.basis).toEqual({ kind: "profile", field: "fieldOfStudy" });
+    ws.database.close();
+  });
+
+  it("answers a held Greenhouse employment block from the saved work history, names it without its values, and continue fills it (Track 158)", async () => {
+    const ws = workspace();
+    const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    // The captured Greenhouse employment row (2026-12-04): all six required, Current role optional.
+    const controls: RawControl[] = [
+      { tag: "input", type: "text", id: "company-name-0", label: "Company name", required: true },
+      { tag: "input", type: "text", id: "title-0", label: "Title", required: true },
+      { tag: "select", id: "start-date-month-0", label: "Start date month", required: true, options: MONTHS },
+      { tag: "input", type: "text", id: "start-date-year-0", label: "Start date year", required: true },
+      { tag: "select", id: "end-date-month-0", label: "End date month", required: true, options: MONTHS },
+      { tag: "input", type: "text", id: "end-date-year-0", label: "End date year", required: true },
+      { tag: "input", type: "checkbox", id: "current-role-0_1", label: "Current role", required: false },
+      submitButton
+    ];
+    const EMPLOYMENT_IDS = ["company-name-0", "title-0", "start-date-month-0", "start-date-year-0", "end-date-month-0", "end-date-year-0"];
+    const run = await start(ws, controls);
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.pauses.map((pause) => [pause.fieldId, pause.status])).toEqual(EMPLOYMENT_IDS.map((id) => [id, "open"]));
+
+    // The candidate saves two experience entries after the run paused; only the second is added to work history.
+    const entryContent = { linkLabel: null, linkUrl: null, location: null, dateText: null, bullets: [], isCurrent: false };
+    createResumeEntry(ws.database, {
+      candidateId: LOCAL_CANDIDATE_ID, section: "experience", source: { kind: "user" }, reviewStatus: "APPROVED",
+      content: { ...entryContent, title: "Other Fixture Co", role: "Barista", startMonth: "2023-01", endMonth: "2023-12" }
+    });
+    const entry = createResumeEntry(ws.database, {
+      candidateId: LOCAL_CANDIDATE_ID, section: "experience", source: { kind: "user" }, reviewStatus: "APPROVED",
+      content: { ...entryContent, title: "Fixture Robotics", role: "Software Intern", startMonth: "2025-06", endMonth: "2025-08" }
+    });
+    expect(setResumeEntryInWorkHistory(ws.database, entry.id, LOCAL_CANDIDATE_ID, true)).toBe(true);
+
+    const result = await recheckRunPauses(ws.database, run.id, { apply: true });
+    expect(result.matches.map((match) => [match.fieldId, match.kind])).toEqual(EMPLOYMENT_IDS.map((id) => [id, "profile_field"]));
+    const held = getBrowserRun(ws.database, run.id)!;
+    expect(held.status).toBe("paused-needs-input");
+    expect(held.pauses.map((pause) => [pause.fieldId, pause.status, pause.answer])).toEqual([
+      ["company-name-0", "answered", "Fixture Robotics"],
+      ["title-0", "answered", "Software Intern"],
+      ["start-date-month-0", "answered", "June"],
+      ["start-date-year-0", "answered", "2025"],
+      ["end-date-month-0", "answered", "August"],
+      ["end-date-year-0", "answered", "2025"]
+    ]);
+    const details = eventDetails(ws);
+    expect(details).toContain('Answer to "Company name" found in your saved answers (your profile): your profile\'s work history; it no longer waits for you.');
+    expect(details.some((detail) => detail.includes("Fixture Robotics") || detail.includes("Other Fixture Co"))).toBe(false);
+    // A profile match records no wording: the planner reads the work history on every run.
+    expect(aliasRows(ws.database)).toEqual([]);
+
+    const page = fakePage({ controls });
+    const continued = await continueBrowserRun(run.id, { database: ws.database, dataDir: ws.dataDir, openPage: async () => page, pauseReviewer: null });
+    expect(EMPLOYMENT_IDS.map((id) => [id, page.filled.get(id)])).toEqual([
+      ["company-name-0", "Fixture Robotics"], ["title-0", "Software Intern"], ["start-date-month-0", "June"],
+      ["start-date-year-0", "2025"], ["end-date-month-0", "August"], ["end-date-year-0", "2025"]
+    ]);
+    expect([...page.filled.values()]).not.toContain("Other Fixture Co");
+    expect([...page.filled.values()]).not.toContain("Barista");
+    for (const id of EMPLOYMENT_IDS) {
+      expect(continued.run.decisions.find((decision) => decision.fieldId === id)?.basis).toEqual({ kind: "profile", field: "workHistory" });
+    }
     ws.database.close();
   });
 

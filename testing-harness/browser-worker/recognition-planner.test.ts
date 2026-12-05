@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision, type PauseRecord, type RecognizedForm } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision, type PauseRecord, type RecognizedForm, type WorkHistoryRow } from "@internship-agent/domain";
 
 import {
   absentDecisionFields,
@@ -985,9 +985,9 @@ describe("real-form question coverage (education block, country, city, preferred
     control({ tag: "select", id: "country", label: "Country*", required: true, options: ["Canada +1", "United States +1"] })
   ];
   type Inputs = Parameters<typeof planAutofill>[1];
-  const plan = (controls: RawControl[], education: Inputs["education"], profile: Inputs["profile"] = { addressCountry: "USA" }) =>
+  const plan = (controls: RawControl[], education: Inputs["education"], profile: Inputs["profile"] = { addressCountry: "USA" }, extra: Partial<Inputs> = {}) =>
     planAutofill(recognizeForm("https://job-boards.greenhouse.io/fixture/jobs/1", "Apply", controls), {
-      profile, resolutions: new Map(), packageAnswers: [], variantId: null, education
+      profile, resolutions: new Map(), packageAnswers: [], variantId: null, education, ...extra
     });
   const actions = (result: ReturnType<typeof planAutofill>) =>
     Object.fromEntries(result.decisions.map((decision) => [decision.fieldId, [decision.action, decision.value]]));
@@ -1037,6 +1037,94 @@ describe("real-form question coverage (education block, country, city, preferred
       expect(required[id]![0]).toBe("pause");
     }
     expect(required["end-year--0"]).toEqual(["fill", "2028"]);
+  });
+
+  it("fills Greenhouse's employment block row by row from the saved work history, never inventing a value (captured ids, Track 158)", () => {
+    const WORK_HISTORY_BASIS = { kind: "profile", field: "workHistory" };
+    const rowA: WorkHistoryRow = {
+      entryId: "11111111-1111-4111-8111-111111111111", company: "Fixture Robotics", title: "Software Intern", location: null,
+      start: { year: 2025, month: 6 }, end: { year: 2025, month: 8 }, current: false, description: ""
+    };
+    const rowB: WorkHistoryRow = {
+      entryId: "22222222-2222-4222-8222-222222222222", company: "Example Fixture Labs", title: "Data Intern", location: null,
+      start: { year: 2024, month: 1 }, end: { year: 2024, month: 5 }, current: false, description: ""
+    };
+    const rowC: WorkHistoryRow = {
+      entryId: "33333333-3333-4333-8333-333333333333", company: "Ongoing Fixture Co", title: "Research Assistant", location: null,
+      start: { year: 2026, month: 9 }, end: null, current: true, description: ""
+    };
+    // The captured Greenhouse employment row (2026-12-04): single dash before the index, all six required, Current role optional.
+    const employment = (endRequired = true, dash = "-"): RawControl[] => [
+      control({ tag: "input", type: "text", id: `company-name${dash}0`, label: "Company name", required: true }),
+      control({ tag: "input", type: "text", id: `title${dash}0`, label: "Title", required: true }),
+      control({ tag: "select", id: `start-date-month${dash}0`, label: "Start date month", required: true, options: MONTHS }),
+      control({ tag: "input", type: "text", id: `start-date-year${dash}0`, label: "Start date year", required: true }),
+      control({ tag: "select", id: `end-date-month${dash}0`, label: "End date month", required: endRequired, options: MONTHS }),
+      control({ tag: "input", type: "text", id: `end-date-year${dash}0`, label: "End date year", required: endRequired }),
+      control({ tag: "input", type: "checkbox", id: `current-role${dash}0_1`, label: "Current role", required: false })
+    ];
+    const REQUIRED_IDS = ["company-name-0", "title-0", "start-date-month-0", "start-date-year-0", "end-date-month-0", "end-date-year-0"];
+
+    const filled = plan(employment(), undefined, undefined, { workHistory: [rowA, rowB] });
+    expect(actions(filled)).toEqual({
+      "company-name-0": ["fill", "Fixture Robotics"], "title-0": ["fill", "Software Intern"],
+      "start-date-month-0": ["choose", "June"], "start-date-year-0": ["fill", "2025"],
+      "end-date-month-0": ["choose", "August"], "end-date-year-0": ["fill", "2025"],
+      "current-role-0_1": ["skip", null]
+    });
+    expect(filled.pauses).toEqual([]);
+    for (const id of REQUIRED_IDS) {
+      expect(filled.decisions.find((decision) => decision.fieldId === id)!.basis).toEqual(WORK_HISTORY_BASIS);
+    }
+    for (const decision of filled.decisions) expect(decision.reason).not.toContain("Fixture Robotics");
+
+    // No saved work history: the old behaviour, every required field waits for the candidate.
+    for (const workHistory of [undefined, []]) {
+      const held = actions(plan(employment(), undefined, undefined, workHistory === undefined ? {} : { workHistory }));
+      for (const id of REQUIRED_IDS) expect(held[id]![0]).toBe("pause");
+    }
+
+    // Row N takes the N-th saved row; a form row with no saved entry is left to the usual rules.
+    const secondRow: RawControl[] = [
+      control({ tag: "input", type: "text", id: "company-name-1", label: "Company name", required: true }),
+      control({ tag: "input", type: "text", id: "title-1", label: "Title", required: true })
+    ];
+    const missing = actions(plan(secondRow, undefined, undefined, { workHistory: [rowA] }));
+    expect(missing["company-name-1"]![0]).toBe("pause");
+    expect(missing["title-1"]![0]).toBe("pause");
+    expect(actions(plan(secondRow, undefined, undefined, { workHistory: [rowA, rowB] }))).toEqual({
+      "company-name-1": ["fill", "Example Fixture Labs"], "title-1": ["fill", "Data Intern"]
+    });
+
+    // A current role: Current role is ticked and its end date is never invented.
+    const current = actions(plan(employment(), undefined, undefined, { workHistory: [rowC] }));
+    expect(current["current-role-0_1"]).toEqual(["check", "true"]);
+    expect(current["start-date-month-0"]).toEqual(["choose", "September"]);
+    expect(current["end-date-month-0"]![0]).toBe("pause");
+    expect(current["end-date-year-0"]![0]).toBe("pause");
+    const currentOptional = actions(plan(employment(false), undefined, undefined, { workHistory: [rowC] }));
+    expect(currentOptional["end-date-month-0"]).toEqual(["skip", null]);
+    expect(currentOptional["end-date-year-0"]).toEqual(["skip", null]);
+
+    // Guards: another id, a salutation list, or another label is never filled from the work history.
+    const guarded = plan([
+      control({ tag: "input", type: "text", id: "title", label: "Title", required: true }),
+      control({ tag: "input", type: "text", id: "job-title", label: "Title", required: true }),
+      control({ tag: "select", id: "title-0", label: "Title", required: true, options: ["Mr", "Ms"] }),
+      control({ tag: "input", type: "text", id: "company-name-0", label: "Preferred name", required: true })
+    ], undefined, undefined, { workHistory: [rowA] });
+    for (const decision of guarded.decisions) {
+      expect(decision.basis).not.toEqual(WORK_HISTORY_BASIS);
+      expect([rowA.company, rowA.title]).not.toContain(decision.value);
+    }
+
+    // The modelled fixture's "--0" spelling is read too.
+    expect(actions(plan(employment(true, "--"), undefined, undefined, { workHistory: [rowA] }))).toEqual({
+      "company-name--0": ["fill", "Fixture Robotics"], "title--0": ["fill", "Software Intern"],
+      "start-date-month--0": ["choose", "June"], "start-date-year--0": ["fill", "2025"],
+      "end-date-month--0": ["choose", "August"], "end-date-year--0": ["fill", "2025"],
+      "current-role--0_1": ["skip", null]
+    });
   });
 
   it("pauses the degree when it is missing or no option fits, and never picks a B.S. for a B.A.", () => {

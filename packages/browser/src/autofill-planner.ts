@@ -6,7 +6,7 @@ import type {
   RecognizedForm
 } from "@internship-agent/domain";
 import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
-import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace } from "@internship-agent/domain";
+import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace, type WorkHistoryRow } from "@internship-agent/domain";
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
@@ -80,6 +80,8 @@ export type PlannerInputs = {
   postingLocations?: string[];
   /** The candidate's schools, for questions that name high school or ask for every school attended (the candidate's rule, 2026-11-26). */
   schools?: SchoolInputs;
+  /** (Track 158) The candidate's work-history rows (planApplicationHistory().work: approved experience entries added to work history, in resume order), for Greenhouse's employment block. */
+  workHistory?: WorkHistoryRow[];
   /** (Track 83, set by planAutofill) Another field on the form asks the city or ZIP/postal code. */
   addressSplit?: boolean;
   /** (Track 89) The saved internship availability window (user-saved start and end dates), for term and availability questions. */
@@ -318,6 +320,9 @@ function addressDecision(field: BrowserField, inputs: PlannerInputs): FillDecisi
 
 function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   const resolution = ownPronounsOnly(field, inputs.resolutions.get(field.id));
+  // (Track 158) Greenhouse's employment block is answered from the saved work history before any saved-answer rule reads its labels.
+  const employment = employmentDecision(field, inputs.workHistory);
+  if (employment) return employment;
   // (Track 152) The statement-of-fact rules read the whole question when recognition kept one; pauses still show the label.
   const question = questionTextOf(field);
   const choiceKey = applicationChoiceFactKey(question, field.kind, field.options);
@@ -1432,6 +1437,67 @@ function monthOption(month: number, options: string[]): string | null {
   const accepted = new Set([name, name.slice(0, 3), String(month), String(month).padStart(2, "0")]);
   const matches = options.filter((option) => accepted.has(option.toLocaleLowerCase("en-US").trim().replace(/\.$/, "")));
   return matches.length === 1 ? matches[0]! : null;
+}
+
+/**
+ * (Track 158) Greenhouse's employment block: "company-name-0", "title-0", "start-date-month-0", "start-date-year-0",
+ * "end-date-month-0", "end-date-year-0", and the "current-role-0_1" box (ids and labels captured 2026-12-04 on two
+ * job-boards.greenhouse.io postings; the modelled fixture's "company-name--0" spelling is read too). Row N takes the
+ * N-th saved work-history row; the id and the exact English label must both match.
+ */
+const EMPLOYMENT_FIELD_ID = /^(company-name|title|start-date-month|start-date-year|end-date-month|end-date-year)--?(\d+)$/;
+const EMPLOYMENT_CURRENT_ID = /^current-role--?(\d+)_1$/;
+const EMPLOYMENT_LABELS: Readonly<Record<string, string>> = {
+  "company-name": "company name", title: "title", "start-date-month": "start date month", "start-date-year": "start date year",
+  "end-date-month": "end date month", "end-date-year": "end date year"
+};
+const WORK_HISTORY_BASIS = { kind: "profile" as const, field: "workHistory" };
+
+/** (Track 158) A Greenhouse employment field answered from the saved work history; null leaves it to the usual rules. */
+function employmentDecision(field: BrowserField, rows: WorkHistoryRow[] | undefined): FillDecision | null {
+  if (!rows?.length) return null;
+  const reasonFor = (index: number): string => `Your saved work history (row ${index + 1}: an experience entry you added to work history).`;
+  const current = EMPLOYMENT_CURRENT_ID.exec(field.id);
+  if (current) {
+    if (field.kind !== "checkbox" || (field.options?.length ?? 0) > 1 || normalizedLabel(field.label) !== "current role") return null;
+    const index = Number(current[1]);
+    const row = rows[index];
+    if (!row) return null;
+    if (row.current) {
+      return { fieldId: field.id, action: "check", value: "true", basis: WORK_HISTORY_BASIS, reason: reasonFor(index), pause: null };
+    }
+    return skip(field, "This saved work-history role has ended, so Current role stays empty.");
+  }
+  const match = EMPLOYMENT_FIELD_ID.exec(field.id);
+  if (!match) return null;
+  const part = match[1]!;
+  if (EMPLOYMENT_LABELS[part] !== normalizedLabel(field.label)) return null;
+  const index = Number(match[2]);
+  const row = rows[index];
+  if (!row) return null;
+  const reason = reasonFor(index);
+  if (part === "company-name" || part === "title") {
+    const value = (part === "company-name" ? row.company : row.title).trim();
+    if (!value || !TEXT_KINDS.has(field.kind) || field.widget === "autocomplete") return null;
+    return fill(field, value, WORK_HISTORY_BASIS, reason);
+  }
+  // A current role's end date is never invented.
+  const date = part.startsWith("start") ? row.start : (row.current ? null : row.end);
+  if (!date) return null;
+  if (part.endsWith("month")) {
+    if (field.kind !== "select" && field.kind !== "radio") return null;
+    const option = monthOption(date.month, field.options ?? []);
+    return option ? { fieldId: field.id, action: "choose", value: option, basis: WORK_HISTORY_BASIS, reason, pause: null } : null;
+  }
+  const year = String(date.year);
+  if ((field.kind === "number" || TEXT_KINDS.has(field.kind)) && field.widget !== "autocomplete") {
+    return fill(field, year, WORK_HISTORY_BASIS, reason);
+  }
+  if (field.kind === "select" || field.kind === "radio") {
+    const options = (field.options ?? []).filter((option) => option.trim() === year);
+    return options.length === 1 ? { fieldId: field.id, action: "choose", value: options[0]!, basis: WORK_HISTORY_BASIS, reason, pause: null } : null;
+  }
+  return null;
 }
 
 /**

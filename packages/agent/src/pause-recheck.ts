@@ -239,7 +239,8 @@ const PROFILE_FIELD_TEXT: Record<string, string> = {
   degree: "degree",
   educationStartMonth: "education start month",
   graduationDate: "graduation date",
-  education: "schools"
+  education: "schools",
+  workHistory: "work history"
 };
 
 function clip(text: string, max: number): string {

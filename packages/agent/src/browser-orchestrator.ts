@@ -933,7 +933,9 @@ function plannerInputsFor(database: DatabaseSync, candidateId: string, candidate
       rows: planApplicationHistory({ entries: [], candidate, graduationDate: graduation?.date ?? null }).education
         .map((row) => (row.key === "college" && !graduation ? { ...row, endYear: null } : row)),
       highSchoolPlace: highSchoolPlaceOf(candidate)
-    }
+    },
+    // (Track 158) Greenhouse's employment block: the approved experience entries the candidate added to work history, in resume order.
+    workHistory: planApplicationHistory({ entries: listResumeEntries(database, candidateId), candidate, graduationDate: null }).work
   };
 }
 
