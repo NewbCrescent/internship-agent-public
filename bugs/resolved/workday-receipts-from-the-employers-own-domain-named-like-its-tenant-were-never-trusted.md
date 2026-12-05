@@ -15,6 +15,7 @@ Details: `docs/technical/06-job-posting-model/435-receipt-confirmed-submissions.
 Regressions: the Track 163 cases in `pnpm test:agent:mail:local` (`testing-harness/agent/mail-watch.integration.test.ts`); the confirming case fails on the old code, and the pre-attempt, lookalike, short-tenant, and non-Workday-host cases guard the widening.
 
 fixture: modelled (the sender and subject shape seen in the candidate's inbox on 2026-12-04; fictional company "FDC" at tenant "fixturedatacenters")
+Live confirmation (2026-12-05): after the Track 163 merge, the real receipt check for the QTS Workday run (<run id>) read "confirmed"; before the fix the same check read "absent".
 
 Not resolved until a live `pnpm mail:scan --profile real --receipt <run>` confirms the real receipt.
 Not covered: Workday sites on `myworkdaysite.com`, whose tenant is in the path and for which `atsTenant` returns null.
