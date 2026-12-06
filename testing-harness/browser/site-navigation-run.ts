@@ -52,7 +52,13 @@
  * and another host's frame is never read. (vii) Ashby's not-found page on
  * jobs.ashbyhq.com is read as closed. (viii) Rippling's job board shown for a
  * removed posting (?rr_message=job_not_found) is read as closed by its address
- * although it shows fields. No followed page reaches another site.
+ * although it shows fields. (ix) (Track 184) Paylocity's address type-aheads
+ * (react-select drawn without a classNamePrefix inside wrapping labels) read
+ * "Country" and "State", not their shown value or placeholder; a Country
+ * already showing the profile country is kept, never retyped; State picks the
+ * one suggestion matching the profile region; and with that state not offered
+ * State is left unfilled ("no suggestion matched"), never guessed. No followed
+ * page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
  */
@@ -85,6 +91,8 @@ const GUEST_POSTING = "https://careers.fixturerobotics.example/jobs/2001";
 const MULTISTEP = "https://careers.fixturerobotics.example/jobs/4001/apply";
 const PAYLOCITY_POSTING = "https://recruiting.paylocity.com/Recruiting/Jobs/Details/1000001";
 const PAYLOCITY_APPLY = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000001";
+/** (Track 184) Paylocity's address block with react-select Country and State type-aheads (`?states=short` drops the wanted state). */
+const PAYLOCITY_TYPE_AHEADS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003";
 const SMARTRECRUITERS_POSTING = "https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern";
 const ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001";
 const LATE_ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10002";
@@ -144,6 +152,7 @@ async function main(): Promise<void> {
       "careers.fixturerobotics.example/jobs/4001/apply": fixture("multistep-application.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Details/1000001": fixture("paylocity-posting.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000001": fixture("paylocity-application.html"),
+      "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003": fixture("paylocity-address-type-aheads.html"),
       "jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern": fixture("smartrecruiters-share-posting.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001": fixture("oracle-candidate-experience.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email": fixture("oracle-apply-email.html"),
@@ -494,6 +503,45 @@ async function main(): Promise<void> {
       await tab.close();
     }
 
+    // (ix) (Track 184) Paylocity's react-select address type-aheads: labels without the shown value, Country kept, State picked strictly.
+    {
+      type TypeAheadState = { values: { country: string | null; state: string | null }; keys: { country: number; state: number } };
+      const addressProfile = { ...PROFILE, addressCity: "Fixtureville", addressRegion: "OR", addressCountry: "United States" };
+      const tab = await open(PAYLOCITY_TYPE_AHEADS);
+      const page = createApplicationPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = (id: string) => form.fields.find((candidate) => candidate.id === id);
+      const country = field("public-site-address-country");
+      const state = field("public-site-address-us-state");
+      check(country?.label === "Country" && country.currentValue === "United States", `Paylocity Country read: ${JSON.stringify(country)}`);
+      check(state?.label === "State" && !state.currentValue, `Paylocity State read: ${JSON.stringify(state)}`);
+      check(field("public-site-address-city")?.label === "City", `Paylocity City read: ${JSON.stringify(field("public-site-address-city"))}`);
+      const plan = planAutofill(form, { profile: addressProfile, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID });
+      const byId = (id: string) => plan.decisions.find((decision) => decision.fieldId === id);
+      check(byId("public-site-address-country")?.action === "keep", `Paylocity Country decision: ${JSON.stringify(byId("public-site-address-country"))}`);
+      check(byId("public-site-address-us-state")?.action === "choose" && byId("public-site-address-us-state")?.value === "Oregon",
+        `Paylocity State decision: ${JSON.stringify(byId("public-site-address-us-state"))}`);
+      const applied = await applyDecisions(page, form, plan.decisions, () => null);
+      const addressUnfilled = applied.unfilled.filter((entry) => /^public-site-address-(?:country|us-state)$/.test(entry.fieldId));
+      check(addressUnfilled.length === 0, `Paylocity address unfilled: ${JSON.stringify(addressUnfilled)}`);
+      const picked = await tab.evaluate(() => (window as unknown as { fixture: TypeAheadState }).fixture);
+      check(picked.values.state === "Oregon" && picked.values.country === "United States" && picked.keys.country === 0,
+        `Paylocity type-ahead state: ${JSON.stringify(picked)}`);
+      await tab.close();
+
+      // Strictness: with the wanted state not offered, State is left unfilled, never guessed.
+      const shortTab = await open(`${PAYLOCITY_TYPE_AHEADS}?states=short`);
+      const shortPage = createApplicationPage(shortTab);
+      const shortForm = await recognizeCurrentForm(shortPage);
+      const shortPlan = planAutofill(shortForm, { profile: addressProfile, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID });
+      const shortApplied = await applyDecisions(shortPage, shortForm, shortPlan.decisions, () => null);
+      const stateUnfilled = shortApplied.unfilled.find((entry) => entry.fieldId === "public-site-address-us-state");
+      check(stateUnfilled !== undefined && /no suggestion matched/.test(stateUnfilled.reason), `Paylocity short State unfilled: ${JSON.stringify(shortApplied.unfilled)}`);
+      const shortState = await shortTab.evaluate(() => (window as unknown as { fixture: TypeAheadState }).fixture);
+      check(shortState.values.state === null, `Paylocity short State picked: ${JSON.stringify(shortState)}`);
+      await shortTab.close();
+    }
+
     const thirdParty = documentRequests.filter((href) => {
       const host = new URL(href).hostname;
       return ![
@@ -512,7 +560,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":14}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":15}`);
 }
 
 main().catch((error) => {

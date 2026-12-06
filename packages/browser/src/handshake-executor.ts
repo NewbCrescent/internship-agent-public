@@ -2138,7 +2138,8 @@ function idSelector(id: string): string {
 /**
  * The suggestions a type-ahead input shows, in order: the listbox its
  * aria-controls/aria-owns names (its `role="option"` items, then its
- * `role="gridcell"` items: Oracle's grid release, Track 103), react-select's options for its id, Ashby's
+ * `role="gridcell"` items: Oracle's grid release, Track 103), react-select's options for its id, (Track 184)
+ * react-select options (`react-select-<instance>-option-<n>`) within six ancestors of the input, Ashby's
  * location suggestion rows, Lever's `.dropdown-results` entries in its
  * question, then options near it.
  */
@@ -2153,6 +2154,8 @@ async function suggestionsFor(page: Page, input: Locator): Promise<Locator[]> {
     sources.push(page.locator(`[id="${cssValue(id)}"] [role="gridcell"]`));
   }
   if (attributes.id) sources.push(page.locator(`[id^="react-select-${cssValue(attributes.id)}-option-"]`));
+  // (Track 184) react-select names its options by its instance id, not the input's (Paylocity's inline menu): its options near the input.
+  sources.push(input.locator("xpath=ancestor::*[position() <= 6]").locator('[id^="react-select-"][id*="-option-"]'));
   sources.push(page.locator('[class*="select__menu"] [role="option"], [role="listbox"] [role="option"]'));
   sources.push(page.locator(".ashby-application-form-input-autocomplete-popup-result"));
   sources.push(input.locator("xpath=ancestor::*[self::li or self::label][1]").locator(".dropdown-results > *"));
@@ -2208,7 +2211,9 @@ function streetLabelOf(label: string): string {
  * debounce) and waited for while the list shows it is loading (up to 20 s),
  * the whole value is matched first and the typed piece alone second, and after
  * a pick the lists Oracle fills from the row are waited out
- * (settleOracleGeography).
+ * (settleOracleGeography). (Track 184) A react-select drawn without a
+ * classNamePrefix (Paylocity) counts a pick as kept once its single value
+ * shows beside the input, which react-select leaves empty.
  */
 async function chooseSuggestion(page: Page, input: Locator, field: BrowserField, value: string): Promise<void> {
   await settleOpenMenus(page);
@@ -2335,6 +2340,14 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     const kept = await input.evaluate((element) => {
       const single = element.closest('[class*="select__control"]')?.querySelector('[class*="single-value"]');
       if (single) return (single.textContent ?? "").trim() !== "";
+      // (Track 184) react-select without a classNamePrefix (Paylocity) shows a pick as a `css-…-singleValue` element beside
+      // its input, which stays empty: the first single value within four ancestors, stopping at another input, list, or text area.
+      let node: Element | null = element.parentElement;
+      for (let depth = 0; node && depth < 4 && node !== document.body; depth += 1, node = node.parentElement) {
+        if (Array.from(node.querySelectorAll('input:not([type="hidden"]), select, textarea')).some((other) => other !== element)) break;
+        const shown = node.querySelector('[class*="single-value"], [class*="singleValue"]');
+        if (shown) return (shown.textContent ?? "").trim() !== "";
+      }
       return (element as HTMLInputElement).value.trim() !== "";
     }).catch(() => false);
     if (kept) {
@@ -3023,6 +3036,16 @@ export function collectControlsIn(root: Element): RawControl[] {
   };
   const byIds = (ids: string | null): string => collapse((ids ?? "").split(/\s+/).filter(Boolean)
     .map((id) => textOf(document.getElementById(id))).join(" "));
+  /**
+   * (Track 184) The text of a label that holds its own control (Paylocity's `label[for]` wraps a react-select whose shown
+   * value "United States" or placeholder "Select a state" sits inside the label): the label's text outside the branch
+   * that holds the control, else (nothing outside it) its whole text. A label that does not hold the control reads as before.
+   */
+  const labelTextAround = (label: Element | null, element: Element): string => {
+    if (!label) return "";
+    if (!label.contains(element)) return textOf(label);
+    return textOf(label, (child) => child.contains(element)) || textOf(label);
+  };
   /** A control that is a question of its own (buttons, hidden inputs, and the token field are not). */
   const isQuestion = (element: Element): boolean => {
     if (element instanceof HTMLButtonElement) return false;
@@ -3190,7 +3213,7 @@ export function collectControlsIn(root: Element): RawControl[] {
     const id = element.id;
     if (id) {
       const owner = document.querySelector(`label[for="${CSS.escape(id)}"]`);
-      const text = textOf(owner);
+      const text = labelTextAround(owner, element);
       if (text) return text;
     }
     const wrapping = element.closest("label");
@@ -3201,7 +3224,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       if (named) return named.slice(0, max);
       // Lever wraps the whole question in a label: its own label element holds the question.
       const own = Array.from(wrapping.querySelectorAll('[class*="label"]')).find((candidate) => !candidate.querySelector(CONTROL) && textOf(candidate));
-      const wrapped = textOf(own) || textOf(wrapping);
+      const wrapped = textOf(own) || labelTextAround(wrapping, element);
       if (wrapped) return wrapped.slice(0, max);
     }
     const near = questionLabelNear(element, max);
@@ -3448,6 +3471,20 @@ export function collectControlsIn(root: Element): RawControl[] {
       || /(?:^|\s)location-input(?:\s|$)/.test(input.className)
       || input.getAttribute("data-qa") === "location-input"
       || /^start typing/i.test(input.getAttribute("placeholder") ?? ""));
+  /**
+   * (Track 184) The value a react-select type-ahead shows beside its input: the text of the first `single-value` /
+   * `singleValue` element (react-select with a classNamePrefix, or emotion classes without one, as Paylocity) within four
+   * ancestors of the input, stopping at an ancestor that holds another input (not type=hidden), list, or text area. Empty otherwise.
+   */
+  const reactSelectShown = (input: Element): string => {
+    let node: Element | null = input.parentElement;
+    for (let depth = 0; node && depth < 4 && node !== document.body; depth += 1, node = node.parentElement) {
+      if (Array.from(node.querySelectorAll('input:not([type="hidden"]), select, textarea')).some((other) => other !== input)) return "";
+      const single = node.querySelector('[class*="single-value"], [class*="singleValue"]');
+      if (single) return collapse(single.textContent);
+    }
+    return "";
+  };
   /** A fieldset (or labelled group) holding only checkboxes, two or more: one question. */
   const checkboxGroupOf = (box: HTMLInputElement): Element | null => {
     const group = box.closest('fieldset, [role="group"][aria-labelledby], [role="group"][aria-label]');
@@ -3797,8 +3834,10 @@ export function collectControlsIn(root: Element): RawControl[] {
       placeholder: collapse(input.getAttribute("placeholder")) || undefined,
       required,
       options,
-      // Only a bare ARIA list reads the choice it shows ("+1" on a phone-country picker).
-      value: listbox ? collapse(input.value) || undefined : undefined,
+      // Only a bare ARIA list reads the choice it shows ("+1" on a phone-country picker); (Track 184) a react-select
+      // type-ahead reads its shown single value.
+      value: listbox ? collapse(input.value) || undefined
+        : input instanceof HTMLInputElement && typeAhead(input) ? reactSelectShown(input) || undefined : undefined,
       widget: input instanceof HTMLInputElement && typeAhead(input) ? "autocomplete" : undefined,
       ref: input.id || input.name ? undefined : refOf(input),
       listbox,

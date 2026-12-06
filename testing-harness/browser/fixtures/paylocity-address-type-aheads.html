@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Robotics Software Intern - Fixture Pay Robotics</title>
+<style>
+  .css-fx-container { position: relative; width: 320px; }
+  .css-fx-control { display: flex; border: 1px solid #999; min-height: 32px; }
+  .css-fx-ValueContainer { flex: 1; position: relative; padding: 2px 8px; }
+  .css-fx-singleValue, .css-fx-placeholder { position: absolute; top: 6px; left: 8px; pointer-events: none; }
+  .css-fx-placeholder { color: #888; }
+  .css-fx-menu { position: absolute; bottom: 100%; left: 0; right: 0; background: #fff; border: 1px solid #999; z-index: 5; }
+  .css-fx-option { padding: 4px 8px; cursor: pointer; }
+  .form-group { margin: 48px 0 12px; }
+</style>
+</head>
+<body>
+  <!--
+    (Track 184) A synthetic Paylocity address block ("Fixture Pay Robotics", job 1000003), modelled on Paylocity run <run id>
+    (2026-12-05 trace: the Country and State input attributes, the typed searches, a screencast of the open country menu drawn
+    right above the control) and the captured Address Line 1 region (a `label[for]` wrapping its control). No menu DOM was
+    captured: the react-select markup and behaviour are reconstructed. Every name, host, and value is fictional.
+    Country and State are react-select type-aheads drawn without a classNamePrefix (emotion classes, no role on the input or
+    the options, no aria-controls); their option ids use react-select's instance id (3 and 4), not the input id. Country
+    already shows "United States"; State shows the placeholder "Select a state". `?states=short` drops the wanted state.
+  -->
+  <h1>Robotics Software Intern</h1>
+  <div class="form-group">
+    <label for="public-site-address-city" data-automation-id="public-site-address-city-label"><span>City</span><div><input id="public-site-address-city" type="text" required></div></label>
+  </div>
+  <div class="form-group">
+    <label for="public-site-address-country"><span>Country</span><div class="css-fx-container" data-field="country" data-instance="3"><div class="css-fx-control"><div class="css-fx-ValueContainer"><div class="css-fx-singleValue">United States</div><div class="css-fx-Input"><div><input id="public-site-address-country" type="text" aria-autocomplete="list" autocorrect="off" spellcheck="false" autocapitalize="none" class="css-8nrzws" value=""></div></div></div><div class="css-fx-IndicatorsContainer"><span>▾</span></div></div><div class="css-fx-menu" hidden></div><input type="hidden" name="country" value="United States"></div></label>
+  </div>
+  <div class="form-group">
+    <label for="public-site-address-us-state"><span>State</span><div class="css-fx-container" data-field="state" data-instance="4"><div class="css-fx-control"><div class="css-fx-ValueContainer"><div class="css-fx-placeholder">Select a state</div><div class="css-fx-Input"><div><input id="public-site-address-us-state" type="text" aria-autocomplete="list" autocorrect="off" spellcheck="false" autocapitalize="none" class="css-8nrzws" value=""></div></div></div><div class="css-fx-IndicatorsContainer"><span>▾</span></div></div><div class="css-fx-menu" hidden></div><input type="hidden" name="state" value=""></div></label>
+  </div>
+  <script>
+    (() => {
+      const short = new URLSearchParams(location.search).get("states") === "short";
+      const OPTIONS = {
+        country: ["Canada", "Mexico", "United States"],
+        state: short ? ["Nevada", "Washington"] : ["Nevada", "Oregon", "Washington"]
+      };
+      window.fixture = { values: { country: "United States", state: null }, keys: { country: 0, state: 0 } };
+      for (const container of document.querySelectorAll(".css-fx-container")) {
+        const field = container.dataset.field;
+        const instance = container.dataset.instance;
+        const input = container.querySelector('input[type="text"]');
+        const menu = container.querySelector(".css-fx-menu");
+        const values = container.querySelector(".css-fx-ValueContainer");
+        const hidden = container.querySelector('input[type="hidden"]');
+        const close = () => { menu.hidden = true; menu.replaceChildren(); };
+        const render = () => {
+          const typed = input.value.trim().toLowerCase();
+          const shown = OPTIONS[field].filter((text) => text.toLowerCase().includes(typed));
+          menu.replaceChildren(...shown.map((text, index) => {
+            const option = document.createElement("div");
+            option.id = `react-select-${instance}-option-${index}`;
+            option.className = "css-fx-option";
+            option.tabIndex = -1;
+            option.textContent = text;
+            option.addEventListener("click", () => {
+              window.fixture.values[field] = text;
+              hidden.value = text;
+              values.querySelector(".css-fx-singleValue, .css-fx-placeholder")?.remove();
+              const single = document.createElement("div");
+              single.className = "css-fx-singleValue";
+              single.textContent = text;
+              values.insertBefore(single, values.firstChild);
+              input.value = "";
+              close();
+            });
+            return option;
+          }));
+          menu.hidden = false;
+        };
+        input.addEventListener("input", render);
+        input.addEventListener("keydown", () => { window.fixture.keys[field] += 1; });
+        input.addEventListener("blur", () => { close(); input.value = ""; });
+        menu.addEventListener("mousedown", (event) => event.preventDefault());
+      }
+    })();
+  </script>
+</body>
+</html>

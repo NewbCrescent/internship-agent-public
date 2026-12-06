@@ -140,6 +140,9 @@
     // visually hidden section text, each row is a role="group" labelled "<Name>-<n>-panel", and a Websites section
     // with a plain "Add" follows the resume; state.websites counts its rows.
     const ariaSections = params.get("sections") === "aria";
+    // (Track 184) ?education=schools, modelled on NCR Voyix run <run id>'s screencast, 2026-12-05 (no DOM captured): the
+    // Education section is titled "Schools Attended" and its rows "Schools Attended <n>".
+    const educationTitle = params.get("education") === "schools" ? "Schools Attended" : "Education";
     // (Track 157) ?source=same-name: modelled on swib.wd12 (its five captured source categories) and the eversource.wd1 /
     // generalmotors.wd5 pauses of 2026-12-01/02: each category opens a sub-list whose only option carries the category's
     // own name (assumed: no capture of a sub-list survived). ?source=empty: a category that opens nothing and keeps no choice.
@@ -260,7 +263,7 @@
           <button type="button" data-add="work">Add</button>
         </div>
         <section>
-          <h3>Education</h3>
+          <h3>${educationTitle}</h3>
           ${state.education.map(educationPanel).join("")}
           <button type="button" data-add="education">Add Another</button>
         </section>
@@ -307,9 +310,9 @@
       </div>`;
     const educationPanel = (row, index) => `
       ${ariaSections
-        ? `<div role="group" aria-labelledby="Education-${index + 1}-panel"><h4 id="Education-${index + 1}-panel">Education ${index + 1}</h4>`
-        : `<div role="group" aria-label="Education ${index + 1}">
-        <h4>Education ${index + 1}</h4>`}
+        ? `<div role="group" aria-labelledby="${educationTitle.replace(/ /g, "-")}-${index + 1}-panel"><h4 id="${educationTitle.replace(/ /g, "-")}-${index + 1}-panel">${educationTitle} ${index + 1}</h4>`
+        : `<div role="group" aria-label="${educationTitle} ${index + 1}">
+        <h4>${educationTitle} ${index + 1}</h4>`}
         <button type="button" data-delete="education" data-index="${index}">Delete</button>
         ${schoolText
           ? `<div data-automation-id="formField-school" style="position:relative"><label for="e${index}s">School or University*</label><input id="e${index}s" ${historyInput("education", index, "school")} data-suggest="1" value="${row.school || ""}"></div>`
@@ -333,10 +336,10 @@
           ${state.work.map(workPanel).join("")}
           <button type="button" data-automation-id="add-button" data-add="work">${state.work.length ? "Add Another" : "Add"}${hiddenText("Work Experience")}</button>
         </div>
-        <div role="group" aria-labelledby="Education-section">
-          <h3 id="Education-section">Education</h3>
+        <div role="group" aria-labelledby="${educationTitle.replace(/ /g, "-")}-section">
+          <h3 id="${educationTitle.replace(/ /g, "-")}-section">${educationTitle}</h3>
           ${state.education.map(educationPanel).join("")}
-          <button type="button" data-automation-id="add-button" data-add="education">${state.education.length ? "Add Another" : "Add"}${hiddenText("Education")}</button>
+          <button type="button" data-automation-id="add-button" data-add="education">${state.education.length ? "Add Another" : "Add"}${hiddenText(educationTitle)}</button>
         </div>
         <h3>Resume/CV</h3>
         <input type="file" data-automation-id="file-upload-input-ref" style="display:none">

@@ -598,6 +598,25 @@ async function main(): Promise<void> {
     }
   }
 
+  // (Track 184) Modelled on NCR Voyix run <run id>'s screencast (2026-12-05; no DOM captured): the Education section is
+  // titled "Schools Attended" (plain heading, and as an aria-labelled group). It is found and its one college row filled
+  // from the saved history with the strict matchers; the high school stays out.
+  for (const variant of ["education=schools", "sections=aria&education=schools"]) {
+    const schoolsTab = await launched.newPage();
+    await schoolsTab.goto(`${workdayUrl}?${variant}`);
+    const schoolsWorkday = createWorkdayPage(schoolsTab);
+    await schoolsWorkday.enterApplication();
+    const schoolsWalk = await walkWorkdayApplication(schoolsWorkday, planWorkday, { mode: "fill", history: historyOptions }).catch(threw(`schools attended (${variant})`));
+    if (!schoolsWalk) continue;
+    const schoolsState = await fixtureState(schoolsTab);
+    const [schoolsRow] = schoolsState.education;
+    const educationPauses = schoolsWalk.pauses.filter((pause) => /formField-(?:school|degree|fieldOfStudy)/.test(pause.fieldId));
+    if (schoolsWalk.outcome !== "review" || schoolsState.education.length !== 1 || !schoolsRow?.school || !schoolsRow.degree ||
+      schoolsRow.field !== "Computer Science" || highSchoolRows(schoolsState.education).length || educationPauses.length) {
+      failures.push(`workday schools attended (${variant}): expected Review with the college row filled, got ${schoolsWalk.outcome} (education ${JSON.stringify(schoolsState.education)}; ${schoolsWalk.errors.join(" ")} ${openPauses(schoolsWalk)})`);
+    }
+  }
+
   // Synthetic copy of the lists micron.wd1 offered on 2026-11-25 (run <run id>): a B.A. takes the one general
   // "Bachelor's Level Degree", and "Computer Science" the one field differing only by a plural ending.
   const micronTab = await launched.newPage();
