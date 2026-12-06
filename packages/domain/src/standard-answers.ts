@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { BrowserFieldKind } from "./browser";
 import type { CandidateFactKey } from "./candidate-facts";
+import { isDeclineOption } from "./decline-option";
 import {
   exportControlCategoriesOf,
   exportControlCategory,
@@ -160,12 +161,16 @@ export function booleanOption(value: boolean, options: readonly string[]): strin
   return prefixed.length === 1 ? prefixed[0]! : null;
 }
 
-/** The option a saved standard answer picks, or null (the field then pauses without echoing the value). */
-export function standardAnswerOption(key: string, value: boolean | string, options: readonly string[]): string | null {
+/**
+ * The option a saved standard answer picks, or null (the field then pauses without echoing the value). A saved Yes or
+ * No never picks a decline option ("Prefer not to say", "Decline to answer"; isDeclineOption).
+ */
+export function standardAnswerOption(key: string, value: boolean | string, given: readonly string[]): string | null {
   if (!isStandardAnswerKey(key)) return null;
-  if (key === "us_person_export_controls" && typeof value === "string") return matchExportControlOption(value, options) ?? usPersonOption(value, options);
-  if (key === "term_class_standing" && typeof value === "string") return termStandingOption(value, options);
+  if (key === "us_person_export_controls" && typeof value === "string") return matchExportControlOption(value, given) ?? usPersonOption(value, given);
+  if (key === "term_class_standing" && typeof value === "string") return termStandingOption(value, given);
   if (typeof value === "boolean") {
+    const options = given.filter((option) => !isDeclineOption(option));
     const option = booleanOption(value, options);
     if (option) return option;
     if (key === "relative_government_employee" && value) return relativeGovernmentYesOption(options);

@@ -1,3 +1,4 @@
+import { isDeclineOption } from "./decline-option";
 import { booleanOption } from "./standard-answers";
 import { startDateSessionOption, type AvailabilityWindow } from "./term-availability";
 
@@ -192,10 +193,13 @@ const BEYOND_RELOCATION = /\b(?:own|expenses?|costs?|assist\w*|support\w*|reimbu
  * relocating and says nothing more ("Yes: I am willing to relocate" beside "Yes: I live nearby or the role is
  * remote"; Track 62); otherwise null. (Track 79) A saved age, sponsorship, previous-employment, relatives,
  * full-time-enrollment, or on-site answer picks its sentence option by sentenceYesNoOption, and (Track 87) so does a
- * saved outstanding-offers answer, and (Track 162) a saved referral answer. Other keys return null.
+ * saved outstanding-offers answer, and (Track 162) a saved referral answer. Other keys return null. A decline option
+ * ("Prefer not to say", "Decline to answer"; isDeclineOption) is never the saved Yes or No: it is left out before any
+ * rule reads the list, so a list whose only No-like option is a decline returns null.
  */
-export function savedYesNoOption(key: string, value: boolean | string, options: readonly string[]): string | null {
+export function savedYesNoOption(key: string, value: boolean | string, given: readonly string[]): string | null {
   if (typeof value !== "boolean") return null;
+  const options = given.filter((option) => !isDeclineOption(option));
   if (Object.hasOwn(SENTENCE_VETOES, key)) return sentenceYesNoOption(key, value, options);
   const beyond = key === "authorized_to_work" ? BEYOND_AUTHORIZATION : key === "willing_to_relocate" ? BEYOND_RELOCATION : null;
   if (!beyond) return null;
@@ -241,7 +245,7 @@ const NO_VISA = new Set(["none", "none needed", "none required", "no sponsorship
  * "Neither"/"None of the above" option of a list whose other options name only a current or former employment relation
  * ("Current Employee | Current Contractor | Neither"; employmentNeitherOption).
  * (Track 180) A saved No to relatives also picks the one "None of the above" option of a list whose other options name only family relationships (familyNoneOption).
- * Null otherwise.
+ * Null otherwise. Its caller, savedYesNoOption, has already left out decline options, so "Prefer not to say" never counts as the negated statement.
  */
 function sentenceYesNoOption(key: string, value: boolean, options: readonly string[]): string | null {
   const veto = SENTENCE_VETOES[key] ?? null;
@@ -366,7 +370,8 @@ export function citizenAuthorizationOption(options: readonly string[]): string |
  * preserved. An option that also affirms U.S. citizenship or authorization ("I am authorized … no sponsorship
  * required", "US citizen — no sponsorship") counts only when `citizen` is true and `citizenSettles` holds it in full;
  * otherwise it stays a pause. A pure denial with a qualified or changing claim ("but", "until") or a need stated for
- * later never counts. For a saved `true` the caller returns null (the sentence fallback is unchanged).
+ * later never counts. A decline option (isDeclineOption) never counts. For a saved `true` the caller returns null (the
+ * sentence fallback is unchanged).
  */
 export function sponsorshipDenialOption(options: readonly string[], citizen: boolean): string | null {
   const keys = options.map(optionKey);
@@ -374,6 +379,8 @@ export function sponsorshipDenialOption(options: readonly string[], citizen: boo
   const hits: string[] = [];
   for (let index = 0; index < options.length; index++) {
     const key = keys[index]!;
+    // A decline ("I do not wish to answer about visa sponsorship") is never the saved No.
+    if (isDeclineOption(options[index]!)) continue;
     const visaNone = NO_VISA.has(key.replace(/[.!]$/, "")) && visaCount >= 2;
     const denial = NO_SPONSORSHIP.test(key);
     if (!visaNone && !denial) continue;
