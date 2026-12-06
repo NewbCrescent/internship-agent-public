@@ -227,6 +227,21 @@ describe("pipeline watcher pass", () => {
     expect(lines).toContain(`  not started ${jobId}: Fixture reason.`);
   });
 
+  it("logs newly noted needs-review postings not pursued on AI fit, at most 20 (Track 190)", async () => {
+    const jobIds = Array.from({ length: 21 }, () => randomUUID());
+    const advance = async (): Promise<PipelineReport> => ({
+      analyzed: [], prepared: [], started: [], stopped: [], waiting: [], held: [], skipped: [], submitted: [], errors: [],
+      notPursued: jobIds.map((jobId) => ({ jobId, reason: "Fixture reason." }))
+    });
+    const receipts = async () => ({ pending: 0, mailbox: "none-pending" as const, confirmed: [] });
+    const lines: string[] = [];
+    await runPipelinePass({ profile: "real", sourceIds: [], log: (line) => lines.push(line), advance, receipts });
+    expect(lines).toContain(`  not pursued on AI fit ${jobIds[0]}: Fixture reason.`);
+    expect(lines).toContain(`  not pursued on AI fit ${jobIds[19]}: Fixture reason.`);
+    expect(lines).not.toContain(`  not pursued on AI fit ${jobIds[20]}: Fixture reason.`);
+    expect(lines).toContain("  … and 1 more needs-review posting(s) not pursued on AI fit; each is noted on its timeline.");
+  });
+
   it("checks public boards four at a time, at most once per 6 hours, and backs failing boards off", async () => {
     const dataDir = resolveProfileDataDirectory("real");
     const seed = createDatabase(resolveProfileDatabasePath("real"));

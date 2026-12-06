@@ -41,6 +41,7 @@ import {
   evaluateAndPersistMatch,
   explainReadyPackages,
   listSignInHolds,
+  NOT_PURSUED_ON_FIT_PREFIX,
   NOT_STARTED_PREFIX,
   postingTargetDecision,
   prepareApplication,
@@ -64,8 +65,9 @@ import { observeApplicationHolds } from "../../packages/agent/src/application-ho
  * Needs-review postings pursued on their AI fit (candidate approval,
  * 2026-11-24): an eligible needs-review posting whose only open items are
  * unverified skill, experience, or degree-wording requirements is prepared
- * once its current AI fit meets the auto-submit bar and the target says
- * apply. Disposable SQLite and data directories; no browser, no network.
+ * once its current AI fit meets the auto-submit bar and the target does not
+ * skip it (a target review is prepared, run, and held at the submit step,
+ * Track 190). Disposable SQLite and data directories; no browser, no network.
  */
 
 const temporaryDirectories: string[] = [];
@@ -268,6 +270,8 @@ const statusOf = (database: DatabaseSync, jobId: string) =>
   (database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as { status: string }).status;
 const pursuedEvents = (database: DatabaseSync, jobId: string) =>
   listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith("Pursued on AI fit "));
+const notPursuedNotes = (database: DatabaseSync, jobId: string) =>
+  listApplicationEvents(database, jobId).flatMap((event) => (event.detail?.startsWith(NOT_PURSUED_ON_FIT_PREFIX) ? [event.detail] : []));
 
 /** Not prepared: still waiting in analysis, no pursuit event, nothing reported for it. */
 function expectNotPursued(database: DatabaseSync, jobId: string, report: Awaited<ReturnType<typeof pass>>) {
@@ -330,12 +334,14 @@ describe("needs-review postings pursued on AI fit", () => {
     stale.close();
   });
 
-  it("is not pursued when the target skips or reviews the posting, or no target is set", async () => {
+  it("prepares a posting the target only reviews, like a qualified one, and does not pursue one the target skips or with no target set (Track 190)", async () => {
     const skipped = disposableDatabase();
     const skippedJob = needsReviewJob(skipped, { extra: ELIXIR, title: "Software Engineering Intern (Fall 2027)" });
     fit(skipped, skippedJob, 86);
     expect(postingTargetDecision(skipped, skippedJob, target).outcome).toBe("skip");
-    expectNotPursued(skipped, skippedJob, await pass(skipped, disposableDataDir(), policy));
+    const skippedReport = await pass(skipped, disposableDataDir(), policy);
+    expectNotPursued(skipped, skippedJob, skippedReport);
+    expect(notPursuedNotes(skipped, skippedJob)).toEqual([expect.stringMatching(/^Not pursued on AI fit: the target rules it out: \S/)]);
     skipped.close();
 
     const review = disposableDatabase();
@@ -344,8 +350,11 @@ describe("needs-review postings pursued on AI fit", () => {
     expect(getJobMatch(review, reviewJob)?.verdict).toBe("NEEDS_REVIEW");
     fit(review, reviewJob, 86);
     expect(postingTargetDecision(review, reviewJob, target).outcome).toBe("review");
-    expectNotPursued(review, reviewJob, await pass(review, disposableDataDir(), policy));
-    // Contrast: a qualified posting the target only reviews is still prepared, as before.
+    const reviewed = await pass(review, disposableDataDir(), policy);
+    expect(reviewed.prepared.map((entry) => entry.jobId)).toEqual([reviewJob]);
+    expect(reviewed.prepared[0]!.pursuedOnFit).toEqual({ score: 86, unverified: ["Experience with Elixir"] });
+    expect(notPursuedNotes(review, reviewJob)).toEqual([]);
+    // A qualified posting the target only reviews is prepared too, as before.
     const qualifiedJob = postingWith(review, seededId, { locations: [], companyName: "Eastgate Works" });
     expect(getJobMatch(review, qualifiedJob)?.verdict).toBe("QUALIFIED");
     fit(review, qualifiedJob, 86);
@@ -358,7 +367,64 @@ describe("needs-review postings pursued on AI fit", () => {
     const untargetedJob = needsReviewJob(untargeted, { extra: ELIXIR });
     fit(untargeted, untargetedJob, 86);
     expectNotPursued(untargeted, untargetedJob, await pass(untargeted, disposableDataDir(), { minFit: 0, autoApply: false }));
+    expect(notPursuedNotes(untargeted, untargetedJob)).toEqual([]);
     untargeted.close();
+  });
+
+  it("prepares and runs a needs-review posting the target only reviews and holds it at the submit step, never auto-submitted (Track 190)", async () => {
+    // Regression: 20 eligible needs-review postings with a current AI fit at the bar (real database, read-only, 2026-12-06)
+    // whose target said review (an unclear term, or no stated country) were never prepared and had no event.
+    const database = disposableDatabase();
+    const seededId = seededJob(database);
+    const jobId = postingWith(database, seededId, { extra: ELIXIR, locations: [] });
+    expect(getJobMatch(database, jobId)?.verdict).toBe("NEEDS_REVIEW");
+    fit(database, jobId, 86);
+    const review = postingTargetDecision(database, jobId, target);
+    expect(review.outcome).toBe("review");
+    const flag = { clicked: false };
+
+    const report = await pass(database, disposableDataDir(), { ...policy, autoApply: true }, async () => fakePage({ submitted: flag }));
+    expect(report.prepared).toEqual([
+      { jobId, status: "READY_FOR_REVIEW", pursuedOnFit: { score: 86, unverified: ["Experience with Elixir"] } }
+    ]);
+    expect(pursuedEvents(database, jobId)).toHaveLength(1);
+    expect(report.started.map((entry) => entry.jobId)).toEqual([jobId]);
+    expect(listBrowserRuns(database, jobId)).toHaveLength(1);
+    expect(report.submitted).toEqual([]);
+    expect(flag.clicked).toBe(false);
+    expect(report.held).toHaveLength(1);
+    expect(report.held[0]!.jobId).toBe(jobId);
+    expect(report.held[0]!.reasons).toEqual(expect.arrayContaining(review.reasons));
+    expect(listApplicationEvents(database, jobId).some((event) => event.detail?.startsWith("Submission approved automatically"))).toBe(false);
+    expect(notPursuedNotes(database, jobId)).toEqual([]);
+    database.close();
+  });
+
+  it("notes once per reason why an eligible needs-review posting stays in analysis, and prepares it once it meets the bar (Track 190)", async () => {
+    const database = disposableDatabase();
+    const jobId = needsReviewJob(database, { extra: ELIXIR });
+    const first = await pass(database, disposableDataDir(), policy);
+    expectNotPursued(database, jobId, first);
+    expect(first.notPursued).toEqual([{ jobId, reason: expect.stringMatching(/^it has no current AI fit yet/) }]);
+
+    fit(database, jobId, 49);
+    const second = await pass(database, disposableDataDir(), policy);
+    const third = await pass(database, disposableDataDir(), policy);
+    expectNotPursued(database, jobId, third);
+    expect(second.notPursued).toEqual([{ jobId, reason: expect.stringMatching(/^its AI fit does not meet your auto-submit bar of 50: /) }]);
+    expect(third.notPursued).toEqual([]);
+    expect(notPursuedNotes(database, jobId)).toEqual([
+      expect.stringMatching(/^Not pursued on AI fit: it has no current AI fit yet/),
+      expect.stringMatching(/^Not pursued on AI fit: its AI fit does not meet your auto-submit bar of 50: /)
+    ]);
+    expect(listApplicationEvents(database, jobId)
+      .filter((event) => event.detail?.startsWith(NOT_PURSUED_ON_FIT_PREFIX))
+      .every((event) => event.fromStatus === "ANALYZING" && event.toStatus === "ANALYZING")).toBe(true);
+
+    fit(database, jobId, 86);
+    const fourth = await pass(database, disposableDataDir(), policy);
+    expect(fourth.prepared.map((entry) => entry.jobId)).toEqual([jobId]);
+    database.close();
   });
 
   it.each([
@@ -412,7 +478,9 @@ describe("needs-review postings pursued on AI fit", () => {
     const minFit = disposableDatabase();
     const minFitJob = needsReviewJob(minFit, { extra: ELIXIR });
     fit(minFit, minFitJob, 86);
-    expectNotPursued(minFit, minFitJob, await pass(minFit, disposableDataDir(), { ...policy, minFit: 90 }));
+    const minFitReport = await pass(minFit, disposableDataDir(), { ...policy, minFit: 90 });
+    expectNotPursued(minFit, minFitJob, minFitReport);
+    expect(notPursuedNotes(minFit, minFitJob)).toEqual(["Not pursued on AI fit: its AI fit 86 is below your minimum fit of 90."]);
     minFit.close();
 
     const skipped = disposableDatabase();
@@ -420,6 +488,7 @@ describe("needs-review postings pursued on AI fit", () => {
     fit(skipped, skippedJob, 86);
     saveDiscoverySkip(skipped, { jobId: skippedJob, reason: "Not interested.", preferenceNote: null });
     expectNotPursued(skipped, skippedJob, await pass(skipped, disposableDataDir(), policy));
+    expect(notPursuedNotes(skipped, skippedJob)).toEqual([]);
     skipped.close();
 
     const held = disposableDatabase();
@@ -427,6 +496,7 @@ describe("needs-review postings pursued on AI fit", () => {
     fit(held, heldJob, 86);
     holdRequirementLabels(held, { jobId: heldJob, snapshotId: getJobPosting(held, heldJob)!.snapshot.id, reason: "Labels pending." });
     expectNotPursued(held, heldJob, await pass(held, disposableDataDir(), policy));
+    expect(notPursuedNotes(held, heldJob)).toEqual([]);
     held.close();
   });
 
@@ -471,7 +541,7 @@ describe("needs-review postings pursued on AI fit", () => {
     database.close();
   });
 
-  it("runs a pursued posting only while its decision is still apply", async () => {
+  it("runs a pursued posting only while its AI fit still says apply", async () => {
     const database = disposableDatabase();
     const jobId = needsReviewJob(database, { extra: ELIXIR });
     fit(database, jobId, 86);
@@ -633,7 +703,7 @@ describe("ready packages the start step passes over (Track 112)", () => {
     expect(report.started).toEqual([]);
     const noted = notes(database, jobId);
     expect(noted).toHaveLength(1);
-    expect(noted[0]).toContain("a needs-review posting starts only while the target and its current AI fit say apply");
+    expect(noted[0]).toContain("a needs-review posting starts only while its current AI fit meets your auto-submit bar");
     expect(noted[0]).toContain("Fit: the AI's confidence is low.");
 
     const again = await pass(database, disposableDataDir(), { ...policy, autoApply: true }, async () => fakePage());

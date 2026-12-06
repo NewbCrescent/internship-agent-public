@@ -6,6 +6,9 @@ import { reviewPursuit } from "@internship-agent/matching";
 /** Logged on the PREPARING transition of a needs-review posting pursued on its AI fit. */
 export const PURSUED_ON_FIT_PREFIX = "Pursued on AI fit ";
 
+/** Logged once per reason change on an eligible needs-review posting the pass leaves in analysis (Track 190). */
+export const NOT_PURSUED_ON_FIT_PREFIX = "Not pursued on AI fit: ";
+
 /** A needs-review posting the pipeline pursued on its AI fit (candidate approval, 2026-11-24). */
 export type PursuedOnFit = { score: number; unverified: string[] };
 

@@ -149,6 +149,10 @@ export async function runPipelinePass(options: {
     for (const entry of report.held) log(`  waiting for you ${name(entry.jobId)}: ${entry.reasons.join(" ")}`);
     for (const entry of report.skipped) log(`  ruled out ${name(entry.jobId)}: ${entry.reasons.join(" ")}`);
     for (const entry of report.notStarted ?? []) log(`  not started ${name(entry.jobId)}: ${entry.reason.replace(/\s+/g, " ").slice(0, 300)}`);
+    // Track 190: eligible needs-review postings newly noted as left in analysis; a first pass may note hundreds, so at most 20 lines.
+    const notPursued = report.notPursued ?? [];
+    for (const entry of notPursued.slice(0, 20)) log(`  not pursued on AI fit ${name(entry.jobId)}: ${entry.reason.replace(/\s+/g, " ").slice(0, 300)}`);
+    if (notPursued.length > 20) log(`  … and ${notPursued.length - 20} more needs-review posting(s) not pursued on AI fit; each is noted on its timeline.`);
     for (const entry of report.started) log(`  run ${name(entry.jobId)}: ${entry.runStatus}`);
     for (const entry of report.continued ?? []) log(`  continued ${name(entry.jobId)}: ${entry.runStatus}`);
     for (const entry of report.stopped) log(`  stopped ${name(entry.jobId)}: ${entry.reason.replace(/\s+/g, " ").slice(0, 300)}`);

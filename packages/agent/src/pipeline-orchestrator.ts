@@ -28,7 +28,7 @@ import {
   applicationClaims, describeApplicationKey, DUPLICATE_SKIP_PREFIX, duplicateApplication, duplicateApplicationNote, noteApplicationClaim,
   recordDuplicateClose, type ApplicationClaim, type ApplicationClaims
 } from "./application-identity";
-import { unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
+import { NOT_PURSUED_ON_FIT_PREFIX, unverifiedRequirements, type PursuedOnFit } from "./fit-pursuit";
 import { FIT_ATTEMPTS_PER_PASS, fitAttemptNeed, fitAttemptOrder } from "./fit-refresh";
 import { relabelHeldPostings } from "./requirement-relabel";
 import { getMatchReport, evaluateAndPersistMatch } from "./match-orchestrator";
@@ -278,6 +278,8 @@ export type PipelineReport = {
   skipped: Array<{ jobId: string; reasons: string[] }>;
   /** Ready packages the start step passed over whose reason changed this pass (Track 112); each was noted on its timeline. */
   notStarted?: Array<{ jobId: string; reason: string }>;
+  /** Eligible needs-review postings left in analysis whose reason changed this pass (Track 190); each was noted on its timeline. */
+  notPursued?: Array<{ jobId: string; reason: string }>;
   errors: string[];
 };
 
@@ -322,8 +324,31 @@ function hostOf(url: string): string {
 }
 
 /**
+ * Why an eligible needs-review posting (reviewPursuit allows it; no package and no run) is not prepared on its AI fit, or
+ * null when it is (candidate approval, 2026-11-24; Track 190). The target may say apply or review, never skip: a review
+ * posting is prepared and run like a qualified one and held at the submit step, since auto-submit still needs apply. The
+ * AI fit must be current and judgeFit at the auto-submit bar must say apply; the minimum fit applies as for qualified postings.
+ */
+export function onFitLeaveReason(
+  database: DatabaseSync,
+  jobId: string,
+  context: { target: TargetTerm; fitFloor: number; minFit: number }
+): string | null {
+  const decision = postingTargetDecision(database, jobId, context.target);
+  if (decision.outcome === "skip") return ("the target rules it out: " + decision.reasons.join(" ")).trim();
+  const fit = getSemanticFit(database, jobId);
+  if (!fit || fit.stale) return "it has no current AI fit yet; the fit step gives it one.";
+  const fitDecision = fitTargetDecision(database, jobId, context.fitFloor);
+  if (fitDecision.outcome !== "apply") {
+    return (`its AI fit does not meet your auto-submit bar of ${context.fitFloor}: ` + fitDecision.reasons.join(" ")).trim();
+  }
+  if (fit.assessment.score < context.minFit) return `its AI fit ${fit.assessment.score} is below your minimum fit of ${context.minFit}.`;
+  return null;
+}
+
+/**
  * What the start step does with one READY_FOR_REVIEW job (Track 112): start it, or why not. The order of the checks is
- * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review decision, live run,
+ * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review AI fit, live run,
  * automatic stop since the latest retry, AI labels, application link, another record of the same ATS application
  * submitted, possibly submitted, or running (Track 167), company cap, a sign-in-choices host wait (Track 155),
  * Workday sign-in or account wait, iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
@@ -339,14 +364,16 @@ export function readyStartGate(database: DatabaseSync, job: { id: string; status
   if (!current?.verification) return { kind: "hold", note: NOT_STARTED_PREFIX + "its package is not verified." };
   if (current.verification.blocked) return { kind: "hold", note: NOT_STARTED_PREFIX + "verification blocked its package." };
   const decision = context.target ? postingTargetDecision(database, job.id, context.target) : null;
-  const withFit = decision ? combineTargetDecisions(decision, fitTargetDecision(database, job.id, context.fitFloor)) : null;
+  const fitDecision = decision ? fitTargetDecision(database, job.id, context.fitFloor) : null;
+  const withFit = decision && fitDecision ? combineTargetDecisions(decision, fitDecision) : null;
   if (withFit?.outcome === "skip") return { kind: "target", decision: withFit };
-  // A needs-review posting runs only while its AI fit and the target still say apply (candidate approval, 2026-11-24).
-  if (getJobMatch(database, job.id)?.verdict === "NEEDS_REVIEW" && withFit?.outcome !== "apply") {
-    const now = withFit
-      ? (withFit.reasons.length ? `now ${withFit.outcome}: ${withFit.reasons.join(" ")}` : `now ${withFit.outcome}`)
+  // A needs-review posting runs only while a target is set and its current AI fit still says apply (candidate approval,
+  // 2026-11-24); a target "review" runs like a qualified posting and is held at the submit step (Track 190).
+  if (getJobMatch(database, job.id)?.verdict === "NEEDS_REVIEW" && fitDecision?.outcome !== "apply") {
+    const now = fitDecision
+      ? (fitDecision.reasons.length ? `now ${fitDecision.outcome}: ${fitDecision.reasons.join(" ")}` : `now ${fitDecision.outcome}`)
       : "no target term is set";
-    return { kind: "hold", note: (NOT_STARTED_PREFIX + "a needs-review posting starts only while the target and its current AI fit say apply; " + now).trim() };
+    return { kind: "hold", note: (NOT_STARTED_PREFIX + "a needs-review posting starts only while its current AI fit meets your auto-submit bar; " + now).trim() };
   }
   // Runs cancelled (for example by a resume refresh) do not block a new
   // automatic run; any other run, including a failed submit, does.
@@ -481,7 +508,7 @@ export function readyReportLines(explanation: ReadyExplanation): string[] {
  * Advances every eligible posting as far as it may go without the
  * candidate: prepare qualified postings (and, with a target, needs-review
  * postings whose current AI fit meets the auto-submit bar and whose target
- * decision is apply), then (with auto-apply on) fill
+ * decision is not skip; a target review is held at the submit step), then (with auto-apply on) fill
  * verified applications in a browser and stop at the submit approval.
  * With the auto-submit policy, clean runs are submitted through submitAutomatically: right after the fill, and on later passes for runs the pipeline started that became clean since (answered, or held earlier only by the target, the AI fit, or a cap).
  * Answered held runs the pipeline started (every question answered, nobody continued them) are continued first (Track 78), Workday ones with the Workday account runtime, behind the same account gate as a start (Track 93).
@@ -512,7 +539,7 @@ export async function advancePipeline(options: {
   const database = options.database ?? getDatabase();
   const candidateId = options.candidateId ?? LOCAL_CANDIDATE_ID;
   const settings = options.settings ?? pipelineSettings();
-  const report: PipelineReport = { analyzed: [], prepared: [], started: [], continued: [], stopped: [], waiting: [], submitted: [], possibleSubmissions: [], held: [], skipped: [], notStarted: [], errors: [] };
+  const report: PipelineReport = { analyzed: [], prepared: [], started: [], continued: [], stopped: [], waiting: [], submitted: [], possibleSubmissions: [], held: [], skipped: [], notStarted: [], notPursued: [], errors: [] };
   const target = settings.target ?? null;
   const autoSubmit = target ? settings.autoSubmit ?? null : null;
   const fitFloor = autoSubmit?.minFit ?? 80;
@@ -546,6 +573,16 @@ export async function advancePipeline(options: {
     const status = getJobPosting(database, jobId)?.status ?? "READY_FOR_REVIEW";
     logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail: text });
     report.notStarted!.push({ jobId, reason: startReasonOf(text) });
+    return true;
+  };
+  /** Logs why an eligible needs-review posting stays in analysis, once per reason change (Track 190). */
+  const notPursuedOnFit = (jobId: string, reason: string): boolean => {
+    const detail = (NOT_PURSUED_ON_FIT_PREFIX + reason).slice(0, 1_000);
+    const latest = [...listApplicationEvents(database, jobId)].reverse().find((event) => event.detail?.startsWith(NOT_PURSUED_ON_FIT_PREFIX));
+    if (latest?.detail === detail) return false;
+    const status = getJobPosting(database, jobId)?.status ?? "ANALYZING";
+    logApplicationEvent(database, { jobId, fromStatus: status, toStatus: status, detail });
+    report.notPursued!.push({ jobId, reason });
     return true;
   };
 
@@ -582,21 +619,22 @@ export async function advancePipeline(options: {
     const onFit = job.status === "ANALYZING";
     if ((job.status !== "QUALIFIED" && !onFit) || getDiscoverySkip(database, job.id) || getRequirementLabelHold(database, job.id)) continue;
     const match = getMatchReport(job.id, database);
-    if (!match || match.displayFitScore < settings.minFit) continue;
+    if (!match) continue;
     let pursuit: PursuedOnFit | null = null;
     if (onFit) {
-      // A needs-review posting goes ahead only on a current AI fit at the auto-submit bar with the target saying apply
-      // (candidate approval, 2026-11-24); a posting that was prepared or run before is never moved back.
+      // A needs-review posting goes ahead only on a current AI fit at the auto-submit bar with the target not ruling it out
+      // (candidate approval, 2026-11-24); a target "review" is prepared and run like a qualified posting and held at the
+      // submit step (Track 190). A posting that was prepared or run before is never moved back.
       if (match.verdict !== "NEEDS_REVIEW" || !target) continue;
       if (getCurrentPackage(database, job.id) || listBrowserRuns(database, job.id).length > 0) continue;
       const posting = getJobPosting(database, job.id);
       const open = posting ? reviewPursuit(match, posting) : null;
       if (!open?.pursue) continue;
-      const withFit = combineTargetDecisions(pursued(job.id)!, fitTargetDecision(database, job.id, fitFloor));
-      const fit = getSemanticFit(database, job.id);
-      if (withFit.outcome !== "apply" || !fit || fit.stale) continue;
-      pursuit = { score: fit.assessment.score, unverified: open.unverified };
+      const left = onFitLeaveReason(database, job.id, { target, fitFloor, minFit: settings.minFit });
+      if (left) { notPursuedOnFit(job.id, left); continue; }
+      pursuit = { score: getSemanticFit(database, job.id)!.assessment.score, unverified: open.unverified };
     } else {
+      if (match.displayFitScore < settings.minFit) continue;
       if (match.verdict !== "QUALIFIED") continue;
       const decision = pursued(job.id);
       if (decision) {
