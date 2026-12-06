@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Fixture Robotics</title></head>
+<body>
+  <!--
+    A fictional Rippling job board (ats.rippling.com/fixturerobotics/jobs?rr_message=job_not_found), reduced from a
+    2026-12-05 run trace and its screencast of a board Rippling showed for a removed posting: the company heading, a
+    Search box, the All departments / All job types / All locations filters (reduced to plain text inputs; the live ones
+    are role=combobox tree lists), "5 roles across all departments in all locations", role rows with View job links, the
+    toast "This job post is no longer available", and the footer with a Display language list showing United States
+    (English). Scripts were not captured; names are fictional.
+  -->
+  <div id="root">
+    <header><h1>Fixture Robotics</h1></header>
+    <main>
+      <div class="filters">
+        <input type="text" placeholder="Search" aria-label="Search">
+        <input type="text" placeholder="All departments" aria-label="All departments">
+        <input type="text" placeholder="All job types" aria-label="All job types">
+        <input type="text" placeholder="All locations" aria-label="All locations">
+      </div>
+      <p>5 roles across all departments in all locations</p>
+      <h2>Operations</h2>
+      <ul>
+        <li><a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f2">Human Resources Intern (Summer 2027)</a> <a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f2">View job</a></li>
+        <li><a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f3">IT Operations &amp; Security Intern (Summer 2027)</a> <a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f3">View job</a></li>
+        <li><a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f4">Product Management Intern (Summer 2027)</a> <a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f4">View job</a></li>
+        <li><a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f5">Quality Assurance Intern (Summer 2027)</a> <a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f5">View job</a></li>
+        <li><a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f6">Revenue Operations Intern (Summer 2027)</a> <a href="/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f6">View job</a></li>
+      </ul>
+    </main>
+    <div role="status">This job post is no longer available</div>
+    <footer>
+      <a href="https://www.rippling.com/terms">Terms of service</a>
+      <a href="https://www.rippling.com/privacy">Privacy</a>
+      <a href="https://www.rippling.com/cookies">Cookies</a>
+      <span>Powered by Rippling</span>
+      <select aria-label="Display language"><option selected>United States (English)</option><option>Español</option></select>
+    </footer>
+  </div>
+</body>
+</html>

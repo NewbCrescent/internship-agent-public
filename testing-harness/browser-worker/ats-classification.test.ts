@@ -30,6 +30,7 @@ import {
   planAutofill,
   recognizeForm,
   requiredFieldsWithoutAnswer,
+  ripplingClosedPostingNotice,
   signInChoicesNotice,
   siteWallReason,
   smartRecruitersOneClickReason,
@@ -382,6 +383,19 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
       .toBe("The job posting you're looking for might have closed, or it has been removed");
     expect(closedPostingNotice(LEVER_GONE.replace(/'/g, "’"))).toBe("The job posting you're looking for might have closed, or it has been removed");
     expect(closedPostingNotice("Sorry, we couldn't find anything here\nJobs powered by")).toBeNull();
+  });
+
+  it("reads Rippling's job board shown for a removed posting as closed, only on ats.rippling.com (Track 181)", () => {
+    const BOARD = "https://ats.rippling.com/fixturerobotics/jobs?rr_message=job_not_found";
+    const BOARD_TEXT = "Fixture Robotics\n5 roles across all departments in all locations\nHuman Resources Intern (Summer 2027)\nView job";
+    expect(ripplingClosedPostingNotice(BOARD, BOARD_TEXT)).toBe("This job post is no longer available");
+    expect(closedPostingNotice(BOARD_TEXT, BOARD)).toBe("This job post is no longer available");
+    expect(ripplingClosedPostingNotice("https://ats.rippling.com/fixturerobotics/jobs", `${BOARD_TEXT}\nThis job post is no longer available`)).toBe("This job post is no longer available");
+    expect(ripplingClosedPostingNotice("https://ats.rippling.com/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f1", "Engineering Intern\nApply now")).toBeNull();
+    expect(ripplingClosedPostingNotice("https://ats.rippling.com/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f1/apply?step=application", "Application: Engineering Intern\nFirst name*")).toBeNull();
+    expect(ripplingClosedPostingNotice("https://ats.rippling.com/fixturerobotics/jobs?rr_message=other", BOARD_TEXT)).toBeNull();
+    expect(ripplingClosedPostingNotice("https://careers.fixturerobotics.example/jobs?rr_message=job_not_found", "This job post is no longer available")).toBeNull();
+    expect(closedPostingNotice(BOARD_TEXT)).toBeNull();
   });
 
   it("names a page that offers only sign-in choices", () => {

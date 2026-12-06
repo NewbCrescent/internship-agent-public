@@ -4454,6 +4454,54 @@ describe("runs that never reached an application form", () => {
     database.close();
   });
 
+  // Shaped from Bound's fresh run trace (2026-12-05, Track 181): Rippling redirected the removed posting to its job board, whose
+  // search box, three filter lists, and display-language list were read as a form (names fictional).
+  const RIPPLING_POSTING = "https://ats.rippling.com/fixturerobotics/jobs/00000000-0000-4000-8000-0000000000f1";
+  const RIPPLING_BOARD = "https://ats.rippling.com/fixturerobotics/jobs?rr_message=job_not_found";
+  const RIPPLING_BOARD_CONTROLS: RawControl[] = [
+    { tag: "input", type: "text", id: "input-1", label: "Search", required: false },
+    { tag: "input", type: "text", id: "input-2", label: "All departments", required: false },
+    { tag: "input", type: "text", id: "input-4", label: "All job types", required: false },
+    { tag: "input", type: "text", id: "input-6", label: "All locations", required: false },
+    { tag: "select", id: "input-9", label: "Display language", required: false, options: ["United States (English)", "Español"], value: "United States (English)" }
+  ];
+  const RIPPLING_BOARD_TEXT = "Fixture Robotics\n5 roles across all departments in all locations\nOperations\nHuman Resources Intern (Summer 2027)\nView job\nThis job post is no longer available\nTerms of service\nPrivacy\nCookies\nPowered by Rippling";
+  const ripplingBoard = () => fakePage({ url: RIPPLING_BOARD, title: "Fixture Robotics", controls: RIPPLING_BOARD_CONTROLS, body: RIPPLING_BOARD_TEXT });
+
+  it("closes a Rippling posting redirected to its job board before planning the board's filters, on automatic and candidate-started runs (Track 181)", async () => {
+    for (const automatic of [true, false]) {
+      const database = disposableDatabase();
+      const jobId = automatic ? qualifiedExternalJob(database) : approvedExternalJob(database);
+      const before = jobStatus(database, jobId);
+      const page = ripplingBoard();
+      const stopped = start(database, jobId, RIPPLING_POSTING, page, automatic);
+      await expect(stopped).rejects.toThrow(/^The posting page at ats\.rippling\.com says "This job post is no longer available": the posting looks closed/);
+      if (automatic) await expect(stopped).rejects.toBeInstanceOf(PostingClosed);
+      else await expect(stopped).rejects.not.toBeInstanceOf(AutomaticRunStopped);
+      expect(page.filled.size).toBe(0);
+      expect(getBrowserRuns(jobId, database)).toEqual([]);
+      expect(jobStatus(database, jobId)).toBe(before);
+      database.close();
+    }
+  });
+
+  it("skips a Rippling posting redirected to its job board as \"Posting closed\" in the pipeline instead of holding a run with no application content (Track 181)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = qualifiedExternalJob(database);
+    const report = await advancePipeline({
+      database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: async () => ripplingBoard()
+    });
+    expect(report.stopped).toEqual([]);
+    expect(report.started).toEqual([]);
+    expect(report.skipped).toEqual([{ jobId, reasons: [expect.stringMatching(/^Posting closed: The posting page at ats\.rippling\.com says "This job post is no longer available"/)] }]);
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe("Posting closed");
+    const details = (database.prepare("SELECT detail FROM application_events WHERE job_id = ? ORDER BY rowid").all(jobId) as Array<{ detail: string | null }>).map((row) => row.detail ?? "");
+    expect(details.filter((detail) => detail.startsWith("Automatic browser run found the posting closed: "))).toHaveLength(1);
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    database.close();
+  });
+
   it("names a careers page that shows only sign-in choices, on automatic and candidate-started runs", async () => {
     const url = "https://careers.fixturerobotics.example/careers/apply?pid=0000000000001";
     for (const automatic of [true, false]) {

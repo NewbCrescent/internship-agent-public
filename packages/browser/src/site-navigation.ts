@@ -268,12 +268,30 @@ const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this 
  */
 const ASHBY_NOT_FOUND = /\bthe (?:page|job) you requested was not found\b/i;
 
+/** Rippling's toast on its job board when it redirects a posting it no longer serves (captured 2026-12-05, Track 181). */
+const RIPPLING_REMOVED_TEXT = /\bthis job post is no longer available\b/i;
+const RIPPLING_REMOVED_NOTICE = "This job post is no longer available";
+
+/**
+ * (Track 181) Rippling's job board shown in place of a posting it no longer serves: on ats.rippling.com, the board's address with
+ * `rr_message=job_not_found` (where Rippling redirects a removed posting; Bound's posting, captured 2026-12-05) or its toast
+ * "This job post is no longer available". The board's search box, filter lists, and display-language list are not an application
+ * form, so this is read even on a page with fields. The notice, or null. Pure.
+ */
+export function ripplingClosedPostingNotice(url: string, bodyText: string): string | null {
+  const parsed = parsedUrl(url);
+  if (!parsed || parsed.hostname.toLowerCase() !== "ats.rippling.com") return null;
+  if (parsed.searchParams.get("rr_message") === "job_not_found") return RIPPLING_REMOVED_NOTICE;
+  return RIPPLING_REMOVED_TEXT.exec(bodyText.replace(/\s+/g, " "))?.[0] ?? null;
+}
+
 /**
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
  * iCIMS's frame notice, SmartRecruiters' "This job has expired", Phenom career sites' expired-job views (Cisco's "We are not accepting
  * new applications for this role", MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130),
  * Lever's 404 page for a posting it no longer serves ("The job posting you're looking for might have closed, or it has been removed",
  * captured 2026-12-05, Track 172),
+ * and, on ats.rippling.com, Rippling's job board shown for a removed posting (`ripplingClosedPostingNotice`, Track 181),
  * and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
  * pages: "The page you requested was not found" and "The job you requested was not found"); the matched words, or null. Pure.
  */
@@ -281,6 +299,10 @@ export function closedPostingNotice(bodyText: string, url?: string): string | nu
   const text = bodyText.replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ");
   const closed = CLOSED_POSTING.exec(text)?.[0];
   if (closed) return closed;
+  if (url !== undefined) {
+    const rippling = ripplingClosedPostingNotice(url, text);
+    if (rippling) return rippling;
+  }
   if (url !== undefined && hostOf(url) === "jobs.ashbyhq.com") return ASHBY_NOT_FOUND.exec(text)?.[0] ?? null;
   return null;
 }

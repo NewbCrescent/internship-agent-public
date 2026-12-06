@@ -21,6 +21,7 @@ A custom radio group with no title of its own takes the question written before 
 These Rippling readers also keep Track 152's fullLabel: a question text cut at 300 characters is read again up to 4000 characters, and the label is unchanged.
 The fixture for these shapes, `rippling-custom-questions.html`, was modelled on that run's trace text, screenshot, and failure note; since Track 156 its question markup follows that capture (fictional names and texts), while Apply turning enabled once the questions are answered stays modelled.
 A saved protected self-identification answer is still used only on a single matching option, and a race question with no saved answer still pauses for the candidate.
+(Track 181) A Rippling posting the employer removed redirects to its job board (`?rr_message=job_not_found`), which is read as a closed posting, not as a form (`070-real-runs-open-a-visible-chromium.md`).
 Since Track 80 the auto-submit policy submits these runs when nothing else holds them (`079-auto-submit-on-sites-without-an-adapter.md`).
 That was not true for MITRE's Phenom form, which was taken for Workday and approved by the auto-submit policy; Track 38 (077-site-ownership-and-the-submit-target.md) fixed it.
 Regression: `pnpm test:browser:unrecognized-forms` (scenarios d to h, k for Track 148, and l for Tracks 151 and 156), with fast cases for the phone-code label, the kept picker, the pronoun rule, and the announcement chooser in `pnpm test:browser-worker:fast`.

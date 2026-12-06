@@ -85,6 +85,7 @@ import {
   resolveDataDir,
   renderHtmlToPdf,
   resumePdfPath,
+  ripplingClosedPostingNotice,
   sameFieldIdentity,
   shouldRunHeadless,
   siteWallReason,
@@ -1097,6 +1098,13 @@ export async function startBrowserRun(
     // their settings are on (Jobvite's on any run, iCIMS's on automatic runs);
     // otherwise never typed into.
     const body = await page.bodyText();
+    // Track 181: Rippling's job board in place of a posting it no longer serves (Bound, 2026-12-05): its search box, filter
+    // lists, and display-language list are not an application form, so the run closes before anything is planned.
+    const removed = ripplingClosedPostingNotice(page.url(), body);
+    if (removed) {
+      const reason = closedPostingReason(page.url(), removed);
+      throw automatic ? new PostingClosed(reason) : new Error(reason);
+    }
     const wallKind = applicationWallKind(page.url(), body);
     if (wallKind === "jobvite-consent" && standing.acceptDataConsent && hasJobviteConsent(page)) {
       const stop = await acceptJobviteConsentStep(database, page, { jobId, country: candidate?.addressCountry });

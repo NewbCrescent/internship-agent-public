@@ -50,7 +50,9 @@
  * while the top document's text never says so, with no Apply entry followed
  * and no walker hop (never "Log back in!", a job-title link, or "Search"),
  * and another host's frame is never read. (vii) Ashby's not-found page on
- * jobs.ashbyhq.com is read as closed. No followed page reaches another site.
+ * jobs.ashbyhq.com is read as closed. (viii) Rippling's job board shown for a
+ * removed posting (?rr_message=job_not_found) is read as closed by its address
+ * although it shows fields. No followed page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
  */
@@ -72,6 +74,7 @@ import {
   planAutofill,
   readClosedPostingNotice,
   recognizeCurrentForm,
+  ripplingClosedPostingNotice,
   siteWallReason
 } from "@internship-agent/browser";
 
@@ -96,6 +99,8 @@ const EIGHTFOLD_POSTING = "https://jobs.fixturechips.example/careers/job/900001"
 const WORKDAY_POSTING = "https://fixturechips.wd5.myworkdayjobs.com/External/job/US-CA-Santa-Clara/Robotics-Intern_JR1000001?source=Eightfold";
 const ICIMS_CLOSED_POSTING = "https://careers-fixture.icims.com/jobs/9002/job";
 const ASHBY_NOT_FOUND = "https://jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c1/application";
+/** Rippling's job board as shown for a removed posting (Track 181). */
+const RIPPLING_REMOVED_BOARD = "https://ats.rippling.com/fixturerobotics/jobs?rr_message=job_not_found";
 const CROSS_HOST_FRAME_POSTING = "https://careers.fixturerobotics.example/jobs/5001";
 /** A posting page embedding another host's frame, whose words must never count as the posting's. */
 const CROSS_HOST_FRAME_PAGE = `<!doctype html><html><head><title>Robotics Intern</title></head><body><h1>Robotics Intern</h1>
@@ -154,6 +159,7 @@ async function main(): Promise<void> {
       "jobs.fixturechips.example/careers/job/900001": fixture("eightfold-posting.html"),
       "fixturechips.wd5.myworkdayjobs.com/External/job/US-CA-Santa-Clara/Robotics-Intern_JR1000001": WORKDAY_PAGE,
       "jobs.ashbyhq.com/fixturerobotics/00000000-0000-4000-8000-0000000000c1/application": fixture("ashby-not-found.html"),
+      "ats.rippling.com/fixturerobotics/jobs": fixture("rippling-job-not-found-board.html"),
       "careers.fixturerobotics.example/jobs/5001": CROSS_HOST_FRAME_PAGE,
       "widgets.fixturenews.example/jobs-feed": CROSS_HOST_FRAME
     };
@@ -476,12 +482,24 @@ async function main(): Promise<void> {
       await tab.close();
     }
 
+    // (viii) Rippling's job board shown for a removed posting (Track 181): it shows fields, yet its address reads as closed.
+    {
+      const tab = await open(RIPPLING_REMOVED_BOARD);
+      const form = await recognizeCurrentForm(createApplicationPage(tab));
+      check(form.fields.length > 0, `the Rippling board showed no field: ${form.fields.length}`);
+      const NOTICE = "This job post is no longer available";
+      check(await readClosedPostingNotice(tab) === NOTICE, `Rippling board closed notice read: ${await readClosedPostingNotice(tab)}`);
+      check(await createApplicationPage(tab).postingClosedNotice() === NOTICE, "Rippling board postingClosedNotice");
+      check(ripplingClosedPostingNotice(tab.url(), await createPlaywrightPage(tab).bodyText()) === NOTICE, `Rippling board read at ${tab.url()}`);
+      await tab.close();
+    }
+
     const thirdParty = documentRequests.filter((href) => {
       const host = new URL(href).hostname;
       return ![
         "careers.fixturerobotics.example", "recruiting.paylocity.com", "jobs.smartrecruiters.com", "fixture.fa.ocs.oraclecloud.com",
         "careers.fixturehealth.example", "job-boards.greenhouse.io", "jobs.fixturechips.example", "fixturechips.wd5.myworkdayjobs.com",
-        "careers-fixture.icims.com", "jobs.ashbyhq.com", "careers.fixturedrones.example"
+        "careers-fixture.icims.com", "jobs.ashbyhq.com", "careers.fixturedrones.example", "ats.rippling.com"
       ].includes(host);
     });
     check(thirdParty.length === 0, `a followed entry reached another site: ${thirdParty.join(", ")}`);
@@ -494,7 +512,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":13}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":14}`);
 }
 
 main().catch((error) => {
