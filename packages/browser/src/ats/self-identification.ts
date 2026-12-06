@@ -40,6 +40,7 @@ import type { BrowserField, SelfIdentificationAnswers, SelfIdentificationKey } f
  *    leading "If you are based in the US," is dropped, and a "Category: <shape>" label (Tanium) is a shape. Workday's
  *    "Race/Ethnicity?" checkbox group is a list, and a bare "Veteran Status" list whose options each name a veteran status
  *    is voluntary without a decline option (Samsung).
+ *    (Track 188) "Please confirm your veteran status" (NCR Voyix's Workday) is a "please <verb> your <category>" shape, and a saved protected veteran answer takes OFCCP's short "I identify as one or more of the classifications listed."
  * 3. Exactly one offered option matches the saved answer; two matches are
  *    ambiguous and none is no answer.
  * 4. The candidate's race-only rule (2026-11-26): on a race-only question (the
@@ -140,7 +141,7 @@ const BARE_CATEGORY_SHAPE = new RegExp(`^(?:your )?${CAT}$`);
 const IDENTITY_SHAPES: readonly RegExp[] = [
   BARE_CATEGORY_SHAPE,
   new RegExp(`^(?:what is|what's) your ${CAT}$`), // "What is your gender?"
-  new RegExp(`^(?:please )?(?:select|indicate|identify|choose|specify|enter) your ${CAT}$`), // "Please identify your race", "Please select your Protected Veteran Status."
+  new RegExp(`^(?:please )?(?:select|indicate|identify|choose|specify|enter|confirm) your ${CAT}$`), // "Please identify your race", "Please select your Protected Veteran Status.", (Track 188) NCR Voyix's Workday "Please confirm your veteran status:"
   new RegExp(`^how (?:would|do) you (?:best )?(?:describe|identify) your ${CAT}$`), // "How would you describe your gender identity?", "How do you identify your sexual orientation?"
   // "What gender do you identify as?"; (Track 134) Tinder's "What gender do you most closely identify as?", Tanium's "… most closely identify with?"
   new RegExp(`^what ${CAT} do you (?:most closely |currently |best )?identify (?:as|with)$`),
@@ -181,7 +182,7 @@ const CATEGORY_PREFIX = new RegExp(`^${CAT}: (.+)$`);
 
 /**
  * (Track 82, round 3) Whether a label is an identity question a protected answer may answer: the question it asks
- * (identityQuestionText) is, in full, one of IDENTITY_SHAPES — a bare category, "what is your …", "please select/identify
+ * (identityQuestionText) is, in full, one of IDENTITY_SHAPES — a bare category, "what is your …", "please select/identify/confirm
  * your …", "how would you describe/identify your …", "what/which … do you identify as/with", "I identify my … as",
  * "are you / do you identify as / do you consider yourself <a member of the category>", "please indicate/check if you are …",
  * "do you have a disability", Workday's "select the … which most accurately describes …", (Track 95) Workday's "which most
@@ -330,7 +331,8 @@ function tiersFor(category: SelfIdentificationCategory, value: string, label: st
       }
       if (value === "protected_veteran") {
         return [
-          (o) => /^i identify as (?:one or more of the classifications of )?(?:a )?protected veteran/.test(o) && !/\bnot\b/.test(o),
+          // (Track 188) OFCCP's short statement (NCR Voyix's Workday): "I identify as one or more of the classifications listed."
+          (o) => (/^i identify as (?:one or more of the classifications of )?(?:a )?protected veteran/.test(o) || /^i identify as one or more of the classifications listed(?: above| below)?$/.test(o)) && !/\bnot\b/.test(o),
           (o) => /^(?:i am |i'm )?a protected veteran$/.test(o),
           (o) => /^(?:i am |i'm )?a veteran\b/.test(o) && !/\bnot\b/.test(o),
           yes

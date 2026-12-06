@@ -1310,3 +1310,175 @@ describe("Workday's CC-305 disability boxes (Track 122, fictional answers)", () 
     expect(classifyFieldRole(relabelled)).toBe("eeo");
   });
 });
+
+describe("OFCCP veteran question \"Please confirm your veteran status:\" (Track 188, fictional answers)", () => {
+  // Option texts from NCR Voyix's Workday run <run id> (2026-12-06), Voluntary Disclosures step. Every saved value is
+  // fictional, and each case saves one combination at a time.
+  const NCR_LABEL = "Please confirm your veteran status:";
+  const NCR_PROTECTED = "I identify as one or more of the classifications listed.";
+  const NCR_NOT_PROTECTED = "I identify as a Veteran, just not a Protected Veteran.";
+  const NCR_NOT_VETERAN = "I am not a Veteran.";
+  const NCR_DECLINE = "I do not wish to self-identify.";
+  const NCR_OPTIONS = ["Select One", NCR_PROTECTED, NCR_NOT_PROTECTED, NCR_NOT_VETERAN, NCR_DECLINE];
+  const NCR = field(NCR_LABEL, NCR_OPTIONS);
+  const VETERAN_VALUES = [undefined, "not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const SERVICE_VALUES = [undefined, "never_served", "serving_now", "served_before"] as const;
+  type Veteran = (typeof VETERAN_VALUES)[number];
+  type Service = (typeof SERVICE_VALUES)[number];
+  const SAVED_VETERAN = ["not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const EXPECTED: Record<(typeof SAVED_VETERAN)[number], string> = {
+    not_veteran: NCR_NOT_VETERAN,
+    veteran_not_protected: NCR_NOT_PROTECTED,
+    protected_veteran: NCR_PROTECTED
+  };
+  const answers = (v: Veteran, s: Service): SelfIdentificationAnswers => ({
+    ...(v ? { eeo_veteran_status: v } : {}),
+    ...(s ? { eeo_military_service: s } : {})
+  });
+
+  it("reads the label as a veteran identity question", () => {
+    expect(isIdentityQuestion(NCR_LABEL)).toBe(true);
+    expect(selfIdentificationCategory(NCR)).toBe("veteran");
+    expect(classifyFieldRole(NCR)).toBe("eeo");
+  });
+
+  it("maps every saved veteran answer to its one option, whatever military service answer is saved", () => {
+    for (const v of SAVED_VETERAN) {
+      for (const s of SERVICE_VALUES) {
+        const match = matchSelfIdentificationOption(NCR, answers(v, s));
+        expect(match, `${v} ${s}`).toEqual({ key: "eeo_veteran_status", option: EXPECTED[v] });
+        expect(match?.option, `${v} ${s}`).not.toBe(NCR_DECLINE);
+        expect(match?.option, `${v} ${s}`).not.toBe("Select One");
+      }
+    }
+  });
+
+  it("pauses with no saved veteran answer or an unknown one", () => {
+    for (const s of SERVICE_VALUES) {
+      expect(matchSelfIdentificationOption(NCR, answers(undefined, s)), `${s}`).toBeNull();
+    }
+    expect(matchSelfIdentificationOption(NCR, { eeo_veteran_status: "veteran" })).toBeNull();
+  });
+
+  it("answers the same options under other recognised veteran labels", () => {
+    for (const label of ["Veteran Status", "Please confirm your protected veteran status"]) {
+      const target = field(label, NCR_OPTIONS);
+      for (const v of SAVED_VETERAN) {
+        expect(matchSelfIdentificationOption(target, answers(v, undefined)), `${label} ${v}`)
+          .toEqual({ key: "eeo_veteran_status", option: EXPECTED[v] });
+      }
+    }
+  });
+
+  it("plans the chosen option with a reason that never names the saved answer", () => {
+    for (const v of SAVED_VETERAN) {
+      const saved = matchSelfIdentificationOption(NCR, answers(v, undefined));
+      const resolution: FieldResolution = saved ? { status: "SELF_IDENTIFIED", ...saved } : { status: "UNAVAILABLE" };
+      const result = plan([NCR], [[NCR.id, resolution]]);
+      expect(result.pauses, v).toEqual([]);
+      expect(result.decisions[0], v).toMatchObject({ action: "choose", value: EXPECTED[v] });
+      expect(result.decisions[0]!.reason, v).not.toMatch(/not_veteran|veteran_not_protected|protected_veteran/i);
+    }
+  });
+
+  it("keeps every other veteran option set's answers for every saved value", () => {
+    const GREENHOUSE_OPTIONS = [
+      "I am not a protected veteran", "I identify as one or more of the classifications of protected veteran", "I don't wish to answer"
+    ];
+    const WORKDAY_OPTIONS = [
+      "I am not a veteran", "I identify as a veteran, just not a protected veteran",
+      "I identify as one or more of the classifications of protected veteran", "I do not wish to answer"
+    ];
+    const COMBINED_OPTIONS = [
+      "I identify as one or more of the Classifications of Protected Veteran Listed above", "I am not a protected Veteran / I prefer not to answer"
+    ];
+    const SAMSUNG_OPTIONS = [
+      "Select One", "I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran"
+    ];
+    const OFCCP_ACTIVE_OPTIONS = [
+      "I am not a protected veteran", "Active Duty Wartime or Campaign Badge Veteran", "Disabled Veteran", "I don't wish to answer"
+    ];
+    // Non-service lists: the answer depends on the saved veteran answer alone; with none, every list pauses.
+    // [set, field, not_veteran, veteran_not_protected, protected_veteran]
+    const nonService: Array<[string, BrowserField, string | null, string | null, string | null]> = [
+      ["greenhouse", field("Veteran Status", GREENHOUSE_OPTIONS), GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[1]!],
+      ["workday", field("Please select the veteran status which most accurately describes your status", WORKDAY_OPTIONS),
+        WORKDAY_OPTIONS[0]!, WORKDAY_OPTIONS[1]!, WORKDAY_OPTIONS[2]!],
+      ["yesno", field("Are you a protected veteran?", ["Yes", "No", "Decline to answer"]), "No", "No", "Yes"],
+      ["combined", field("Please select your Protected Veteran Status. (A definition of each group is provided above.)", COMBINED_OPTIONS),
+        COMBINED_OPTIONS[1]!, COMBINED_OPTIONS[1]!, COMBINED_OPTIONS[0]!],
+      ["oracle", field("Veteran Self-Identification Status", [
+        "Declines to Self-Identify", "Not a Protected Veteran", "Protected Veteran (Must select one or more boxes below)"
+      ]), "Not a Protected Veteran", "Not a Protected Veteran", null],
+      ["samsara", field("If you are based in the US, what is your veteran status?", GREENHOUSE_OPTIONS),
+        GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[1]!],
+      ["tanium", field("Veteran Status: Are you a protected veteran?", ["Yes", "No", "I don't wish to answer"]), "No", "No", "Yes"],
+      ["samsung", field("Veteran Status?", SAMSUNG_OPTIONS), SAMSUNG_OPTIONS[1]!, SAMSUNG_OPTIONS[1]!, SAMSUNG_OPTIONS[2]!],
+      ["ofccpActive", field("Veteran Status", OFCCP_ACTIVE_OPTIONS), OFCCP_ACTIVE_OPTIONS[0]!, OFCCP_ACTIVE_OPTIONS[0]!, null]
+    ];
+    for (const [set, target, notVeteran, notProtected, protectedVeteran] of nonService) {
+      const byVeteran: Record<string, string | null> = {
+        none: null, not_veteran: notVeteran, veteran_not_protected: notProtected, protected_veteran: protectedVeteran
+      };
+      for (const v of VETERAN_VALUES) {
+        for (const s of SERVICE_VALUES) {
+          expect(pick(target, answers(v, s)), `${set} ${v} ${s}`).toBe(byVeteran[v ?? "none"]);
+        }
+      }
+    }
+
+    // Service lists: rows are the saved veteran answer (unset, not_veteran, veteran_not_protected, protected_veteran),
+    // columns the saved military service answer (unset, never_served, serving_now, served_before);
+    // "Y" is the member option, "N" the non-member option, "-" a pause.
+    const ARMED_OPTIONS = [
+      "Yes, I am a veteran or active member", "No, I am not a veteran or active member", "I prefer to self-describe", "I don't wish to answer"
+    ];
+    const CARGURUS_OPTIONS = ["I am a veteran or active military", "I am not a veteran or active military", "I don't wish to answer"];
+    const TMOBILE_PREAMBLE = "In addition to our obligations under Section 4212, our company values all forms of military service. Please take the time to self-identify your Veterans status with the following questions.";
+    const TMOBILE_SERVED = "Yes, I am either currently serving or have served, in the Armed Forces of the United States of America (including reserves and national guard)";
+    const TMOBILE_NEVER = "No, I have never served in the U.S. Armed Forces, reserves or national guard";
+    const ARMED_GRID = ["-NY-", "-NY-", "Y-YY", "Y-YY"];
+    const TMOBILE_GRID = ["-NYY", "-NYY", "Y-YY", "Y-YY"];
+    const service: Array<[string, BrowserField, string, string, string[]]> = [
+      ["armed", field("Are you a veteran or active member of the United States Armed Forces?", ARMED_OPTIONS),
+        ARMED_OPTIONS[0]!, ARMED_OPTIONS[1]!, ARMED_GRID],
+      ["cargurus", field("Veteran status", CARGURUS_OPTIONS), CARGURUS_OPTIONS[0]!, CARGURUS_OPTIONS[1]!, ARMED_GRID],
+      ["tmobile", field(`${TMOBILE_PREAMBLE} Do you currently or have you ever served in the U.S. Military?`, [
+        "Select One", TMOBILE_SERVED, TMOBILE_NEVER, "I do not wish to answer"
+      ]), TMOBILE_SERVED, TMOBILE_NEVER, TMOBILE_GRID]
+    ];
+    for (const [set, target, member, notMember, grid] of service) {
+      VETERAN_VALUES.forEach((v, row) => {
+        SERVICE_VALUES.forEach((s, column) => {
+          const cell = grid[row]![column]!;
+          const expected = cell === "Y" ? member : cell === "N" ? notMember : null;
+          expect(pick(target, answers(v, s)), `${set} ${v} ${s}`).toBe(expected);
+        });
+      });
+    }
+  });
+
+  it("keeps look-alike confirm wordings and an ambiguous list paused", () => {
+    const lookAlikes = [
+      "Please confirm your spouse's veteran status",
+      "Please confirm your veteran status is current",
+      "Please confirm your veteran-owned business status",
+      "Please confirm your veteran status (veteran-owned business)",
+      "Please confirm your veterans group membership"
+    ];
+    const yesNo = field("Please confirm your veteran status", ["Yes", "No"]);
+    for (const v of SAVED_VETERAN) {
+      for (const label of lookAlikes) {
+        expect(matchSelfIdentificationOption(field(label, NCR_OPTIONS), answers(v, undefined)), `${label} ${v}`).toBeNull();
+      }
+      expect(matchSelfIdentificationOption(yesNo, answers(v, undefined)), `yes-no ${v}`).toBeNull();
+    }
+    const ambiguous = field("Veteran Status", [
+      NCR_PROTECTED, "I identify as one or more of the classifications of protected veteran", "I am not a protected veteran", "I don't wish to answer"
+    ]);
+    expect(matchSelfIdentificationOption(ambiguous, answers("protected_veteran", undefined))).toBeNull();
+    const disabilityList = field("Disability Status", [NCR_PROTECTED, "No, I do not have a disability", "I do not want to answer"]);
+    expect(matchSelfIdentificationOption(disabilityList, { eeo_disability_status: "has_disability", eeo_veteran_status: "protected_veteran" }))
+      .toBeNull();
+  });
+});
