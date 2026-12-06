@@ -24,6 +24,10 @@ No policy change: every run the sweep refused before is still refused, and it is
 Regression: `pnpm test:agent:continued`, scenarios "reports a run whose shown answer no saved answer confirms as held (Track 176, Littelfuse's shape)", "reports a run whose earlier automatic submit failed before the form as held with the failure, and never re-approves it (Track 176, Worthington's shape)", "clips a long failure note in the held reason (Track 176)", "continuedAutoSubmitSweep partitions runs …", and held assertions added to the candidate-started, no-application-content (Bound's shape) and may-have-reached-the-site scenarios.
 
 fixture: modelled (synthetic runs in testing-harness/agent/continued-auto-submit.integration.test.ts; resolve after a live pass lists <run id>, <run id> and <run id> under held in pipeline-status.json)
+live-confirmed: 2026-12-05 (`pnpm pipeline:status --profile real` after the merge)
+
+Live confirmation (2026-12-05).
+After the Track 176 merge, `pnpm pipeline:status --profile real` listed the held runs (Littelfuse, Worthington, Bound) with their real hold reasons.
 
 ## Refuted causes
 

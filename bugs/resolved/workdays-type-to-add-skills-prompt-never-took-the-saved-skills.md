@@ -1,6 +1,7 @@
 # Workday's Type to Add Skills prompt never took the saved skills
 
 fixture: modelled (from the 2026-12-05 run trace screencast of arkbluecross.wd1 run <run id> and the existing Workday prompt markup; no DOM was captured; stays open until a live run confirms)
+live-confirmed: 2026-12-05 (Arkansas Blue Cross runs <run id> and <run id>)
 
 Found 2026-12-05 (Track 174) from board blocker b2a8764da5c ("saved answer not used: type to add skills", 2 applications held only by it).
 Run and job ids are their first eight characters; no saved answer, skill, or candidate value is recorded here.
@@ -37,7 +38,8 @@ Regressions (each fails on the old code):
 Not fixed here:
 - Whether Workday's live skills search draws `promptOption` results on Enter, as the fixture models, is a live boundary.
 
-Live confirmation: pending (the two runs continued after `pnpm questions:recheck --profile real --apply`, each with the skills stop settled and a submit or a new stop).
+Live confirmation (2026-12-05).
+The Arkansas Blue Cross Workday runs <run id> and <run id> got past the skills field on their next live pass and stopped later, on "Application Questions 1 of 2".
 
 ## Refuted causes
 - The saved answer was missing, superseded, or revoked. Evidence: candidate_question_answers <run id> is current (superseded_at and revoked_at null) and its key "type to add skills" is the pause label's normalized key (read-only query, 2026-12-05).

@@ -47,6 +47,10 @@ Track 173 test in `testing-harness/agent/pipeline-scoreboard.integration.test.ts
 (`pnpm test:agent:scoreboard`).
 
 fixture: modelled (a synthetic SQLite workspace modelled on the real counts; not resolved until a live pass or `pnpm fit:refresh --apply` on the real workspace confirms the held postings get a current AI fit)
+live-confirmed: 2026-12-05 (`pnpm fit:refresh --profile real` after the merge)
+
+Live confirmation (2026-12-05).
+After the Track 173 merge, the manager ran `pnpm fit:refresh --profile real` live, and the held jobs got a current AI fit (semantic_fit_context version 68).
 
 ## Refuted causes
 
