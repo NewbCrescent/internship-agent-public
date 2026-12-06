@@ -131,7 +131,7 @@ function approvalReleased(database: DatabaseSync, run: BrowserRun, approvedAt: s
 }
 
 /** Whether an automatic stop was logged after the job's latest retry (events oldest first). */
-function stoppedSinceRetry(events: ReadonlyArray<{ detail: string | null }>): boolean {
+export function stoppedSinceRetry(events: ReadonlyArray<{ detail: string | null }>): boolean {
   let stopped = false;
   for (const event of events) {
     if (event.detail?.startsWith(AUTOMATIC_RETRY_PREFIX) || event.detail?.startsWith(CANDIDATE_VERDICT_REOPEN_PREFIX)) stopped = false;
@@ -151,7 +151,7 @@ export const NOT_STARTED_PREFIX = "Not started automatically: ";
  * automatically: " and "Automatic browser run waiting: " prefixes are removed, so a wait the run itself logged and the
  * same wait noted later read alike. Null when there is none.
  */
-function latestStartReason(events: ReadonlyArray<{ fromStatus: string | null; toStatus: string; detail: string | null }>): string | null {
+export function latestStartReason(events: ReadonlyArray<{ fromStatus: string | null; toStatus: string; detail: string | null }>): string | null {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const { fromStatus, toStatus, detail } = events[index]!;
     const text = detail ?? "";

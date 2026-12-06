@@ -85,6 +85,7 @@ import {
   requeueVerifiedHold,
   requeueVerifiedJobHold,
   releasableWorkdayHolds,
+  releaseWorkdayHostHold,
   reopenUnsubmittedRun,
   reopenedWorkdayWaits,
   resolveWorkdayAccounts,
@@ -103,6 +104,8 @@ import {
   verifiedJobHoldBlocker,
   workdayAccountSettings,
   workdayAccountWait,
+  WORKDAY_HOST_RELEASE_PREFIX,
+  workdayHostWaitingJobs,
   type PageFactory,
   type PipelineReport,
   type PipelineSettings,
@@ -145,6 +148,7 @@ import { runPipelinePass } from "../../packages/agent/scripts/pipeline-pass";
  * retryable as any held run. Workday: a run paused by Workday's page errors is
  * retried with --held, and --held releases Workday account holds of kind
  * "unexpected" in a temporary accounts file (never the real one).
+ * --workday-host (Track 191) releases one host's "unexpected" hold and notes only the jobs waiting on it.
  */
 
 const temporaryDirectories: string[] = [];
@@ -835,6 +839,247 @@ describe("pnpm pipeline:retry and Workday", () => {
       expect(lines).toEqual(["No held runs.", "Retried 0; skipped 0."]);
       expect(readFileSync(file, "utf8")).toBe(before);
       database.close();
+    });
+
+    describe("--workday-host (Track 191)", () => {
+      const host = "examplebrands.wd5.myworkdayjobs.com";
+      const otherHost = "other.wd3.myworkdayjobs.com";
+      const otherReason = `Workday ${otherHost}: the account step stopped (a page the agent does not recognize). Sign in yourself with Open sign-in on the Workday accounts page.`;
+      const REASON = "Track 185 retypes a redrawn sign-in form";
+      const BLOCKER = "an automatic stop since its latest retry needs you, so its timeline is left as it is";
+      /** Application events are ordered by their millisecond timestamps; a short pause keeps two ordered events apart. */
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 3));
+
+      /** The three-host fixture plus a fourth host, held as "unexpected" too, that the release must leave alone. */
+      function hostFixture() {
+        const fixture = accountsFixture();
+        putWorkdayAccount(fixture.file, {
+          host: otherHost, email, password: "Fixture-Pass-9012!", account: "created",
+          hold: { kind: "unexpected", reason: otherReason, at: stamp, attempts: 1 }, createdAt: stamp, updatedAt: stamp
+        });
+        return fixture;
+      }
+
+      /** A synthetic ready Workday posting on `workdayHost` with the given timeline events, oldest first. */
+      async function readyWorkdayJob(database: DatabaseSync, company: string, workdayHost: string, events: string[]): Promise<string> {
+        const title = "Software Engineering Intern";
+        const sourceUrl = `https://${workdayHost}/External/job/US-VA/${company}_R1`;
+        const { jobId } = persistNormalizedPosting(database, {
+          companyName: company, title, employmentType: "INTERNSHIP", applicationType: "EXTERNAL_ATS",
+          sourceUrl, externalApplicationUrl: null, companyCareersUrl: null, contentHash: `hash-${sourceUrl}`,
+          normalizedText: `${title}\nFixture posting for a Workday host release.`, locations: [], compensation: null, requirements: [], technologies: [],
+          constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
+        });
+        database.prepare("UPDATE jobs SET status = 'READY_FOR_REVIEW' WHERE id = ?").run(jobId);
+        await tick();
+        for (const detail of events) {
+          logApplicationEvent(database, { jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW", detail });
+          await tick();
+        }
+        return jobId;
+      }
+
+      /**
+       * J1 (seeded, prepared, with a job-level account stop) and J2 wait on examplebrands; J3 waited but was target-skipped since;
+       * J4 waits on another host; J6 waits on examplebrands after an automatic stop; J5 is a held pipeline run `--held` would retry.
+       */
+      async function hostJobs(database: DatabaseSync) {
+        const j1 = seededJob(database);
+        prepareApplication(j1, { database });
+        database.prepare("UPDATE jobs SET source_url = ? WHERE id = ?").run(`https://${host}/External/job/US-VA/Intern_R1`, j1);
+        await tick();
+        logApplicationEvent(database, { jobId: j1, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW", detail: `Automatic browser run waiting: ${unexpectedReason}` });
+        await tick();
+        const j2 = await readyWorkdayJob(database, "Waitco", host, [`Not started automatically: ${unexpectedReason}`]);
+        const j3 = await readyWorkdayJob(database, "Laterco", host, [
+          `Not started automatically: ${unexpectedReason}`, "Not pursued for your target: Fit: AI score 35 (weak) is below the skip line of 40."
+        ]);
+        const j4 = await readyWorkdayJob(database, "Otherco", otherHost, [`Automatic browser run waiting: ${otherReason}`]);
+        const j6 = await readyWorkdayJob(database, "Stopco", host, [
+          `Automatic browser run needs you: No application form was reached at https://${host}/External/job/US-VA/Stopco_R1: the page shows no application form.`,
+          `Not started automatically: ${unexpectedReason}`
+        ]);
+        const j5 = syntheticHeldRun(database, { company: "Heldco", by: "pipeline" });
+        await tick();
+        return { j1, j2, j3, j4, j5, j6 };
+      }
+
+      const labelOf = (database: DatabaseSync, jobId: string) =>
+        workdayHostWaitingJobs(database, host).find((job) => job.jobId === jobId)!.label;
+
+      it("lists the jobs waiting on that host and nothing else", async () => {
+        const database = disposableDatabase();
+        const { j1, j2, j4, j6 } = await hostJobs(database);
+        const waiting = workdayHostWaitingJobs(database, host);
+        expect(waiting.map((job) => job.jobId)).toEqual([j1, j2, j6].sort((left, right) => left.localeCompare(right)));
+        expect(waiting.map((job) => [job.jobId, job.blocker])).toEqual(expect.arrayContaining([[j1, null], [j2, null], [j6, BLOCKER]]));
+        expect(waiting.find((job) => job.jobId === j1)!.label).toMatch(new RegExp(`^job ${j1.slice(0, 8)} Northstar Systems — .+ \\(ready for review\\)$`));
+        expect(workdayHostWaitingJobs(database, otherHost).map((job) => [job.jobId, job.blocker])).toEqual([[j4, null]]);
+        database.close();
+      });
+
+      it("--dry-run names the hold and the jobs, writes nothing, and takes no lock", async () => {
+        const database = disposableDatabase();
+        const { file, env } = hostFixture();
+        await hostJobs(database);
+        const waiting = workdayHostWaitingJobs(database, host);
+        const before = { file: readFileSync(file, "utf8"), rows: snapshot(database) };
+        const { deps, lines, lock } = commandDeps(database, { env, acquireLock: () => { throw new Error("a dry run must not take the lock"); } });
+        expect(await runRetryCommand(["--workday-host", host, "--reason", REASON, "--dry-run"], deps)).toBe(0);
+        expect(lock.taken).toBe(0);
+        expect(lines).toEqual([
+          `would release the Workday account hold on ${host} (${unexpectedReason})`,
+          ...waiting.map((job) => (job.blocker ? `would leave ${job.label} (${BLOCKER})` : `would note ${job.label}: its hold on ${host} is released.`)),
+          "Dry run: would release 1 Workday account hold(s) and note 2 job(s); nothing written."
+        ]);
+        expect(readFileSync(file, "utf8")).toBe(before.file);
+        expect(snapshot(database)).toEqual(before.rows);
+        database.close();
+      });
+
+      it("releases only that host's unexpected hold, keeps the account, logs the reason on each waiting job, and touches no other host, job, or held run", async () => {
+        const database = disposableDatabase();
+        const dataDir = disposableDirectory("internship-agent-retry-host-");
+        const { file, env } = hostFixture();
+        const { j1, j2, j3, j4, j5, j6 } = await hostJobs(database);
+        expect(refreshApplicationHolds(database, dataDir).find((hold) => hold.jobId === j1)).toMatchObject({ runId: null, owner: "manager", reason: "account-stop" });
+        const untouched = Object.fromEntries([j3, j4, j5.jobId, j6].map((jobId) => [jobId, details(database, jobId)]));
+        const labels = { j1: labelOf(database, j1), j2: labelOf(database, j2), j6: labelOf(database, j6) };
+        const noted = [j1, j2].sort((left, right) => left.localeCompare(right));
+        const resolved = resolveWorkdayAccounts(workdayAccountSettings(env)!, undefined, env);
+        await tick();
+
+        const { deps, lines, lock } = commandDeps(database, { env, dataDir: () => dataDir });
+        expect(await runRetryCommand(["--workday-host", host, "--reason", REASON], deps)).toBe(0);
+        expect(lock).toEqual({ taken: 1, released: 1, held: false });
+        expect(lines).toEqual([
+          `released the Workday account hold on ${host} (${unexpectedReason}): the next pass signs in with the saved password.`,
+          ...noted.map((jobId) => `noted ${jobId === j1 ? labels.j1 : labels.j2}: the release and its reason are on its timeline.`),
+          `left ${labels.j6} (${BLOCKER})`,
+          "Released 1 Workday account hold(s); noted 2 job(s)."
+        ]);
+        expect(getWorkdayAccount(file, host)).toMatchObject({ hold: null, password: "Fixture-Pass-1234!", account: "pending", email, createdAt: stamp });
+        expect(getWorkdayAccount(file, otherHost)?.hold).toMatchObject({ kind: "unexpected", reason: otherReason });
+        expect(getWorkdayAccount(file, "captcha.wd1.myworkdayjobs.com")?.hold?.kind).toBe("captcha");
+        expect(getWorkdayAccount(file, "lost.wd1.myworkdayjobs.com")?.hold?.kind).toBe("interrupted");
+        for (const jobId of [j1, j2]) {
+          expect(details(database, jobId).at(-1)).toBe(`${WORKDAY_HOST_RELEASE_PREFIX}${host}: ${REASON}`);
+          expect(details(database, jobId).at(-1)).toMatch(/^Automatic run retried after a fix: /);
+          expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+        }
+        for (const [jobId, before] of Object.entries(untouched)) expect(details(database, jobId)).toEqual(before);
+        expect(listBrowserRuns(database, j5.jobId)[0]!.status).toBe("paused-needs-input");
+        expect(statusOf(database, j5.jobId)).toBe("APPLYING");
+        expect(refreshApplicationHolds(database, dataDir).filter((hold) => hold.jobId === j1)).toEqual([]);
+        expect(workdayAccountWait(resolved, host, email)).toBeNull();
+        expect(workdayAccountWait(resolved, otherHost, email)).toBe(otherReason);
+
+        // Released, the host has no hold: a second run skips it and writes nothing.
+        const after = { file: readFileSync(file, "utf8"), rows: snapshot(database) };
+        const again = commandDeps(database, { env, dataDir: () => dataDir });
+        expect(await runRetryCommand(["--workday-host", host, "--reason", REASON], again.deps)).toBe(0);
+        expect(again.lines).toEqual([`skipped Workday ${host} (it has no hold).`, "Released 0 Workday account hold(s); noted 0 job(s)."]);
+        expect(readFileSync(file, "utf8")).toBe(after.file);
+        expect(snapshot(database)).toEqual(after.rows);
+        database.close();
+      });
+
+      it("refuses a host whose hold is not unexpected or that has no entry", async () => {
+        const database = disposableDatabase();
+        const { file, env } = hostFixture();
+        await hostJobs(database);
+        const before = { file: readFileSync(file, "utf8"), rows: snapshot(database) };
+        const captcha = commandDeps(database, { env });
+        expect(await runRetryCommand(["--workday-host", "captcha.wd1.myworkdayjobs.com", "--reason", "R"], captcha.deps)).toBe(0);
+        expect(captcha.lines).toEqual([
+          'skipped Workday captcha.wd1.myworkdayjobs.com (its hold is captcha; only an "unexpected" hold is released here).',
+          "Released 0 Workday account hold(s); noted 0 job(s)."
+        ]);
+        const nobody = commandDeps(database, { env });
+        expect(await runRetryCommand(["--workday-host", "nobody.wd1.myworkdayjobs.com", "--reason", "R"], nobody.deps)).toBe(0);
+        expect(nobody.lines).toEqual([
+          "skipped Workday nobody.wd1.myworkdayjobs.com (no saved account entry for this host).",
+          "Released 0 Workday account hold(s); noted 0 job(s)."
+        ]);
+        let passes = 0;
+        const started = commandDeps(database, { env, startPass: async () => { passes += 1; } });
+        expect(await runRetryCommand(["--workday-host", "lost.wd1.myworkdayjobs.com", "--reason", "R", "--start"], started.deps)).toBe(0);
+        expect(passes).toBe(0);
+        expect(started.lines.at(-1)).toBe("Nothing released; no pass started.");
+        expect(readFileSync(file, "utf8")).toBe(before.file);
+        expect(snapshot(database)).toEqual(before.rows);
+        database.close();
+      });
+
+      it("--start runs one pass after the release while holding the lock", async () => {
+        const database = disposableDatabase();
+        const { env } = hostFixture();
+        let passes = 0;
+        let lockedDuringPass = false;
+        const lock = { held: () => false };
+        const command = commandDeps(database, { env, startPass: async () => { passes += 1; lockedDuringPass = lock.held(); } });
+        lock.held = () => command.lock.held;
+        expect(await runRetryCommand(["--workday-host", host, "--reason", REASON, "--start"], command.deps)).toBe(0);
+        expect(passes).toBe(1);
+        expect(lockedDuringPass).toBe(true);
+        expect(command.lines).toContain(`No job waits on ${host}.`);
+        expect(command.lines.at(-1)).toBe("Starting one pipeline pass without discovery.");
+        database.close();
+      });
+
+      it("takes --workday-host only with a valid host, a reason, and no other mode", async () => {
+        const database = disposableDatabase();
+        const { file, env } = hostFixture();
+        const before = readFileSync(file, "utf8");
+        const refused = [
+          ["--workday-host", host],
+          ["--workday-host", host, "--reason", "   "],
+          ["--workday-host", "example.com", "--reason", "R"],
+          ["--workday-host", host, "--reason", "R", "--held"],
+          ["--workday-host", host, "--reason", "R", "--run", "abcd1234"],
+          ["--workday-host", host, "--reason", "R", "--job", "abcd1234", "--verified-hold", "--revision", "1", "--recheck", "abc123def"],
+          ["--workday-host", host, "--reason", "R", "--reopen-unsubmitted"],
+          ["--workday-host", host, "--reason", "R", "--close-unsubmitted"],
+          ["--workday-host", host, "--reason", "R", "--dry-run", "--start"],
+          ["--workday-host", host, "--workday-host", host, "--reason", "R"],
+          ["--workday-host", "--reason", "R"]
+        ];
+        for (const argv of refused) {
+          const { deps, lines } = commandDeps(database, { env });
+          expect(await runRetryCommand(argv, deps), argv.join(" ")).toBe(2);
+          expect(lines).toHaveLength(1);
+          expect(lines[0]).toMatch(/^Usage: pnpm pipeline:retry/);
+        }
+        const off = commandDeps(database, { env: { INTERNSHIP_AGENT_AUTO_APPLY: "1", INTERNSHIP_AGENT_WORKDAY_ACCOUNTS_FILE: file } });
+        expect(await runRetryCommand(["--workday-host", host, "--reason", "R"], off.deps)).toBe(1);
+        expect(off.lines).toHaveLength(1);
+        expect(off.lines[0]).toMatch(/^Not run: Workday account automation is off for this workspace/);
+        expect(off.lock.taken).toBe(0);
+        expect(readFileSync(file, "utf8")).toBe(before);
+        database.close();
+      });
+
+      it("releaseWorkdayHostHold needs a reason and logs nothing when the accounts-file write fails", async () => {
+        const database = disposableDatabase();
+        const { file } = hostFixture();
+        const { j1, j2 } = await hostJobs(database);
+        const count = () => (database.prepare("SELECT COUNT(*) AS count FROM application_events").get() as { count: number }).count;
+        const events = count();
+        const before = readFileSync(file, "utf8");
+        expect(() => releaseWorkdayHostHold(database, file, host, "  \n ")).toThrow(AutomaticRetryRefused);
+        expect(readFileSync(file, "utf8")).toBe(before);
+        expect(count()).toBe(events);
+
+        // The hold is gone by the time the write runs, so the write throws after the notes were logged: they roll back.
+        const timelines = { j1: details(database, j1), j2: details(database, j2) };
+        putWorkdayAccount(file, { ...getWorkdayAccount(file, host)!, hold: null });
+        expect(workdayHostWaitingJobs(database, host).filter((job) => job.blocker === null)).toHaveLength(2);
+        expect(() => releaseWorkdayHostHold(database, file, host, "R")).toThrow(`Workday ${host} has no hold the retry may release.`);
+        expect(count()).toBe(events);
+        expect(details(database, j1)).toEqual(timelines.j1);
+        expect(details(database, j2)).toEqual(timelines.j2);
+        database.close();
+      });
     });
   });
 });

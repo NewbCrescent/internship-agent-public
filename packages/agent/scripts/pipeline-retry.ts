@@ -46,6 +46,7 @@
  * no run that is not cancelled (the stop came before a run was saved) and no
  * submit ever attempted. The job stays ready for review, the
  * hold is released, and the next pass may start it under the usual checks.
+ * --workday-host <host> --reason "<text>" (Track 191) releases only that Workday host's "unexpected" account hold (email, password, and account state kept) and logs the reason on each ready job waiting on that host; it touches no other host or held run, and --dry-run, --start, and the lock work as above.
  *
  * Usage: pnpm pipeline:retry [--profile real|demo] (--run <id or 8-character prefix> ... | --held) [--dry-run] [--start] [--reason "<text>"]
  *        pnpm pipeline:retry [--profile real|demo] --run <id or 8-character prefix> ... --reopen-unsubmitted --reason "<text>" [--dry-run] [--start]
@@ -53,6 +54,7 @@
  *        pnpm pipeline:retry [--profile real|demo] --run <id or 8-character prefix> ... --close-unsubmitted --reason "<text>" [--dry-run]
  *        pnpm pipeline:retry [--profile real|demo] --run <id or 8-character prefix> ... --correct-submitted --reason "<text>" (--dry-run | --confirm)
  *        pnpm pipeline:retry [--profile real|demo] (--run <ref> | --job <id or 8-character prefix>) --verified-hold --revision <n> --recheck <hex ref> --reason "<text>" [--dry-run]
+ *        pnpm pipeline:retry [--profile real|demo] --workday-host <host> --reason "<text>" [--dry-run] [--start]
  */
 import { runRetryCommand } from "../src/automatic-retry";
 import { gmailMailSessionFactory } from "../src/gmail-mailbox";

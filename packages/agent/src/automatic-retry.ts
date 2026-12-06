@@ -8,6 +8,7 @@ import {
   findJobIds,
   getApplicationHold,
   getBrowserRun,
+  getDiscoverySkip,
   getJobPosting,
   getProfileDatabase,
   listApplicationEvents,
@@ -53,7 +54,7 @@ import type { MailSessionFactory } from "./mail-watch";
 import { savedAnswerEventPrefixes } from "./pause-recheck";
 import { acquirePipelineLock } from "./pipeline-lock";
 import {
-  AUTOMATIC_RETRY_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX, pipelineSettings, REOPENED_UNSUBMITTED_PREFIX
+  AUTOMATIC_RETRY_PREFIX, CANDIDATE_VERDICT_REOPEN_PREFIX, latestStartReason, pipelineSettings, REOPENED_UNSUBMITTED_PREFIX, stoppedSinceRetry
 } from "./pipeline-orchestrator";
 import { catchUpSubmissionReceipt, type ReceiptStore } from "./submission-receipts";
 import { readJobEvidence, readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } from "./submit-evidence";
@@ -120,6 +121,7 @@ import { putWorkdayAccount, readWorkdayAccounts, WorkdayAccountsFileError, type 
  * away. Released, the next pass signs in with the saved password (or tries
  * the account step again). Other hold kinds (CAPTCHA, refused or wrong
  * passwords, lockouts, interrupted creations) are never released here.
+ * `--workday-host <host> --reason` (Track 191) releases one host's "unexpected" hold and nothing else, and notes the release on the jobs waiting on that host, so a per-host account fix can be tried on that host alone.
  */
 
 /** Statuses a retry may cancel. "failed" is set only by a failed submit, which always carries an approval, so it is refused below. */
@@ -1043,6 +1045,61 @@ export function releaseWorkdayAccountHold(file: string, host: string, now = new 
   return released;
 }
 
+/** (Track 191) Logged on each job a released Workday host hold kept waiting; it starts with AUTOMATIC_RETRY_PREFIX, so the job's account-stop hold ends on the next hold refresh. */
+export const WORKDAY_HOST_RELEASE_PREFIX = AUTOMATIC_RETRY_PREFIX + "Workday account hold released on ";
+
+/** A host as `--workday-host` takes it (lower case, like `pnpm workday:account --site`). */
+const WORKDAY_HOST_ARG = /^[a-z0-9-]+\.wd\d{1,3}\.myworkdayjobs\.com$/;
+
+export type WorkdayHostJob = { jobId: string; label: string; blocker: string | null };
+
+/**
+ * (Track 191) The jobs waiting on one Workday host's account gate: ready for review, not skipped by the candidate, no run
+ * other than cancelled ones, and a newest start-relevant event (latestStartReason) that is a wait for this host
+ * ("Automatic browser run waiting: Workday <host>: …" or "Not started automatically: Workday <host>: …"). A job with an
+ * automatic stop since its latest retry (stoppedSinceRetry) carries a blocker: a retry note would end that stop, so it
+ * is left as it is. Sorted by job id. Read-only.
+ */
+export function workdayHostWaitingJobs(database: DatabaseSync, host: string): WorkdayHostJob[] {
+  const wait = `Workday ${host}: `;
+  const jobs: WorkdayHostJob[] = [];
+  for (const job of listJobSummaries(database, { status: "READY_FOR_REVIEW" })) {
+    if (getDiscoverySkip(database, job.id)) continue;
+    if (listBrowserRuns(database, job.id).some((run) => run.status !== "cancelled")) continue;
+    const events = listApplicationEvents(database, job.id);
+    if (!(latestStartReason(events) ?? "").startsWith(wait)) continue;
+    const posting = getJobPosting(database, job.id);
+    jobs.push({
+      jobId: job.id,
+      label: posting ? describeJob(posting) : `job ${job.id.slice(0, 8)}`,
+      blocker: stoppedSinceRetry(events) ? "an automatic stop since its latest retry needs you, so its timeline is left as it is" : null
+    });
+  }
+  return jobs.sort((left, right) => left.jobId.localeCompare(right.jobId));
+}
+
+/**
+ * (Track 191) Releases one Workday host's "unexpected" account hold (releaseWorkdayAccountHold: email, password, account
+ * state, and creation time kept) and logs `WORKDAY_HOST_RELEASE_PREFIX<host>: <reason>` on each job workdayHostWaitingJobs
+ * finds with no blocker, in one SQLite transaction whose last step is the accounts-file write, so a failed write logs
+ * nothing. Touches no other host, run, or job. Throws AutomaticRetryRefused without a reason, Error when the host has no
+ * "unexpected" hold, and WorkdayAccountsFileError when the accounts file cannot be read.
+ */
+export function releaseWorkdayHostHold(
+  database: DatabaseSync, file: string, host: string, reason: string, now = new Date()
+): { entry: WorkdayAccountEntry; noted: WorkdayHostJob[]; left: WorkdayHostJob[] } {
+  const text = reason.replace(/\s+/g, " ").trim();
+  if (!text) throw new AutomaticRetryRefused("a reason is required.");
+  return withApplicationHoldTransaction(database, () => {
+    const jobs = workdayHostWaitingJobs(database, host);
+    const noted = jobs.filter((job) => job.blocker === null);
+    const detail = `${WORKDAY_HOST_RELEASE_PREFIX}${host}: ${text}`.slice(0, 1_000);
+    for (const job of noted) logApplicationEvent(database, { jobId: job.jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "READY_FOR_REVIEW", detail });
+    const entry = releaseWorkdayAccountHold(file, host, now);
+    return { entry, noted, left: jobs.filter((job) => job.blocker !== null) };
+  });
+}
+
 // ---- pnpm pipeline:retry ----
 
 export type RetryCommandDeps = {
@@ -1058,7 +1115,7 @@ export type RetryCommandDeps = {
   mailbox: MailSessionFactory | null;
 };
 
-const RETRY_USAGE = "Usage: pnpm pipeline:retry [--profile real|demo] (--run <id or 8-character prefix> ... | --held) [--dry-run] [--start] [--reason \"<text>\"] | --run <id or 8-character prefix> ... --reopen-unsubmitted --reason \"<text>\" [--dry-run] [--start] | (--run <ref> | --job <id or 8-character prefix>) --verified-hold --revision <n> --recheck <hex ref> --reason \"<text>\" [--dry-run] | --run <ref> ... --close-unsubmitted --reason \"<text>\" [--dry-run] | --run <ref> ... --correct-submitted --reason \"<text>\" (--dry-run | --confirm) | --run <ref> ... --reopen-unsubmitted --candidate-verdict not-submitted --reason \"<the candidate's words>\" [--dry-run] [--start]";
+const RETRY_USAGE = "Usage: pnpm pipeline:retry [--profile real|demo] (--run <id or 8-character prefix> ... | --held) [--dry-run] [--start] [--reason \"<text>\"] | --run <id or 8-character prefix> ... --reopen-unsubmitted --reason \"<text>\" [--dry-run] [--start] | (--run <ref> | --job <id or 8-character prefix>) --verified-hold --revision <n> --recheck <hex ref> --reason \"<text>\" [--dry-run] | --run <ref> ... --close-unsubmitted --reason \"<text>\" [--dry-run] | --run <ref> ... --correct-submitted --reason \"<text>\" (--dry-run | --confirm) | --run <ref> ... --reopen-unsubmitted --candidate-verdict not-submitted --reason \"<the candidate's words>\" [--dry-run] [--start] | --workday-host <host> --reason \"<text>\" [--dry-run] [--start]";
 const DEFAULT_REASON = "the bug that held it is fixed.";
 const FULL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1069,6 +1126,8 @@ type RetryArgs = {
   job: string | null;
   /** `--candidate-verdict not-submitted`: the candidate's verdict replaces site evidence (only with --reopen-unsubmitted, named runs, and a reason). */
   verdict: "not-submitted" | null;
+  /** (Track 191) `--workday-host <host>`: one Workday host's "unexpected" account hold (only with --reason; never with runs, --held, --job, or another mode). */
+  workdayHost: string | null;
 };
 
 /** `--run` takes one or more references (repeated flags or several values), `--job` exactly one; null on anything unknown, missing, or contradictory. */
@@ -1088,6 +1147,7 @@ function parseRetryArgs(argv: string[]): RetryArgs | null {
   let recheck: string | undefined;
   let job: string | undefined;
   let verdict: string | undefined;
+  let workdayHost: string | undefined;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (arg === "--held" || arg === "--dry-run" || arg === "--start" || arg === "--reopen-unsubmitted" || arg === "--verified-hold"
@@ -1110,13 +1170,14 @@ function parseRetryArgs(argv: string[]): RetryArgs | null {
         index += 1;
       }
       if (runs.length === before) return null;
-    } else if (arg === "--revision" || arg === "--recheck" || arg === "--job" || arg === "--candidate-verdict") {
+    } else if (arg === "--revision" || arg === "--recheck" || arg === "--job" || arg === "--candidate-verdict" || arg === "--workday-host") {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) return null;
       if (arg === "--revision" && revision === undefined) revision = value;
       else if (arg === "--recheck" && recheck === undefined) recheck = value;
       else if (arg === "--job" && job === undefined) job = value.trim();
       else if (arg === "--candidate-verdict" && verdict === undefined) verdict = value;
+      else if (arg === "--workday-host" && workdayHost === undefined) workdayHost = value.trim().toLocaleLowerCase("en-US");
       else return null;
       index += 1;
     } else if (arg === "--profile" || arg === "--reason") {
@@ -1131,6 +1192,14 @@ function parseRetryArgs(argv: string[]): RetryArgs | null {
   }
   const profile = workspaceProfileSchema.safeParse(profileText ?? "real");
   if (!profile.success) return null;
+  // (Track 191) One Workday host's "unexpected" account hold: an explicit reason, no runs, --held, --job, or other mode; it may start a pass.
+  if (workdayHost !== undefined) {
+    const text = reason?.replace(/\s+/g, " ").trim();
+    if (!WORKDAY_HOST_ARG.test(workdayHost) || !text || held || runs.length > 0 || job !== undefined || reopen || close || correct
+      || confirm || verified || revision !== undefined || recheck !== undefined || verdict !== undefined || (dryRun && start)) return null;
+    return { profile: profile.data, runs: [], held: false, dryRun, start, reason: text, reopen: false, close: false, correct: false,
+      confirm: false, verified: null, job: null, verdict: null, workdayHost };
+  }
   // A job reference names one job-level verified hold: never with --run or --held, only with --verified-hold.
   if (job !== undefined && (job === "" || !verified || held || runs.length > 0)) return null;
   if (job === undefined && held === (runs.length > 0)) return null; // exactly one of --run / --held
@@ -1151,7 +1220,7 @@ function parseRetryArgs(argv: string[]): RetryArgs | null {
   if (verdict !== undefined && (verdict !== "not-submitted" || !reopen || held || runs.length === 0 || reason === undefined)) return null;
   return { profile: profile.data, runs, held, dryRun, start, reason: trimmed ?? DEFAULT_REASON, reopen, close, correct, confirm,
     verified: verified ? { revision: Number(revision), recheck: recheck!.toLowerCase() } : null, job: job ?? null,
-    verdict: verdict === undefined ? null : "not-submitted" };
+    verdict: verdict === undefined ? null : "not-submitted", workdayHost: null };
 
 }
 
@@ -1207,6 +1276,50 @@ function requeueJobTarget(io: RetryCommandDeps, database: DatabaseSync, args: Re
   }
 }
 
+/** (Track 191) `--workday-host <host>`: releases (or, in a dry run, checks) one host's "unexpected" account hold and notes the jobs waiting on it. */
+function releaseWorkdayHostTarget(
+  io: RetryCommandDeps, database: DatabaseSync, file: string, host: string, args: RetryArgs
+): { released: number; noted: number; failed: boolean } {
+  let entry: WorkdayAccountEntry | null;
+  try {
+    entry = readWorkdayAccounts(file)[host] ?? null;
+  } catch (error) {
+    if (!(error instanceof WorkdayAccountsFileError)) throw error;
+    io.log("Workday account hold not released: the accounts file cannot be read.");
+    return { released: 0, noted: 0, failed: true };
+  }
+  if (!entry) {
+    io.log(`skipped Workday ${host} (no saved account entry for this host).`);
+    return { released: 0, noted: 0, failed: false };
+  }
+  if (entry.hold?.kind !== "unexpected") {
+    io.log(`skipped Workday ${host} (${entry.hold ? `its hold is ${entry.hold.kind}; only an "unexpected" hold is released here` : "it has no hold"}).`);
+    return { released: 0, noted: 0, failed: false };
+  }
+  const reason = clip(entry.hold.reason, 200);
+  if (args.dryRun) {
+    const jobs = workdayHostWaitingJobs(database, host);
+    io.log(`would release the Workday account hold on ${host} (${reason})`);
+    if (jobs.length === 0) io.log(`No job waits on ${host}.`);
+    for (const job of jobs) io.log(job.blocker ? `would leave ${job.label} (${job.blocker})` : `would note ${job.label}: its hold on ${host} is released.`);
+    return { released: 1, noted: jobs.filter((job) => job.blocker === null).length, failed: false };
+  }
+  try {
+    const { noted, left } = releaseWorkdayHostHold(database, file, host, args.reason);
+    const next = entry.password && entry.account !== "refused" ? "signs in with the saved password" : "tries the account step again";
+    io.log(`released the Workday account hold on ${host} (${reason}): the next pass ${next}.`);
+    if (noted.length + left.length === 0) io.log(`No job waits on ${host}.`);
+    for (const job of noted) io.log(`noted ${job.label}: the release and its reason are on its timeline.`);
+    for (const job of left) io.log(`left ${job.label} (${job.blocker})`);
+    return { released: 1, noted: noted.length, failed: false };
+  } catch (error) {
+    io.log(error instanceof WorkdayAccountsFileError
+      ? "Workday account hold not released: the accounts file cannot be read."
+      : `Workday account hold on ${host} not released (${clip(error instanceof Error ? error.message : String(error), 300)}); nothing was logged.`);
+    return { released: 0, noted: 0, failed: true };
+  }
+}
+
 /** The run a typed reference names, or why none is chosen. */
 function resolveRef(database: DatabaseSync, typed: string): BrowserRun | string {
   const shown = clip(typed, 40);
@@ -1251,6 +1364,7 @@ function resolveRef(database: DatabaseSync, typed: string): BrowserRun | string 
  * (Track 134) A plain retry of runs named with `--run` treats questions the stop
  * re-check answered from the saved answers (Track 98) as not the candidate's;
  * `--held` still skips any run with an answered question.
+ * `--workday-host <host> --reason` releases only that host's "unexpected" account hold (releaseWorkdayHostHold) and notes the jobs waiting on it, printing `released …`/`noted …`/`left …` (`would release …`/`would note …` in a dry run) or `skipped Workday <host> (…)`.
  * Returns 0, 1 (lock, retry, accounts file, or pass failure), or 2 (usage).
  */
 export async function runRetryCommand(argv: string[], deps: Partial<RetryCommandDeps> = {}): Promise<number> {
@@ -1281,6 +1395,17 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
     io.log("Not run: --candidate-verdict needs the read-only mailbox for its fresh receipt check; set INTERNSHIP_AGENT_GMAIL_ADDRESS and INTERNSHIP_AGENT_GMAIL_APP_PASSWORD in the root .env first.");
     return 1;
   }
+  // (Track 191) The host release needs the account settings: without them there is no accounts file to release a hold in.
+  let hostFile: string | null = null;
+  if (args.workdayHost !== null) {
+    const settings = workdayAccountSettings(io.env);
+    const resolved = settings ? resolveWorkdayAccounts(settings, io.dataDir(args.profile), io.env) : null;
+    if (!resolved || !("runtime" in resolved)) {
+      io.log(`Not run: Workday account automation is off for this workspace (${resolved && "disabled" in resolved ? resolved.disabled : "set INTERNSHIP_AGENT_WORKDAY_ACCOUNT_EMAIL with auto-apply on"}), so no Workday account hold applies.`);
+      return 1;
+    }
+    hostFile = resolved.runtime.file;
+  }
   let release: () => void = () => {};
   if (!args.dryRun) {
     try {
@@ -1295,9 +1420,16 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
     let retried = 0;
     let skipped = 0;
     let released = 0;
+    let noted = 0;
     let receipts = 0;
     const database = io.open(args.profile);
     try {
+      if (args.workdayHost !== null) {
+        const outcome = releaseWorkdayHostTarget(io, database, hostFile!, args.workdayHost, args);
+        released = outcome.released;
+        noted = outcome.noted;
+        if (outcome.failed) exit = 1;
+      }
       if (args.job !== null && args.verified) {
         const outcome = requeueJobTarget(io, database, { ...args, job: args.job, verified: args.verified });
         retried += outcome.retried;
@@ -1526,15 +1658,21 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
     }
     const verb = args.reopen ? "reopen" : args.close ? "close" : args.correct ? "correct" : "retry";
     const done = args.reopen ? "Reopened" : args.close ? "Closed" : args.correct ? "Corrected" : "Retried";
-    io.log(args.dryRun
-      ? `Dry run: would ${verb} ${retried}; skipped ${skipped}; nothing written.`
-      : `${done} ${retried}; skipped ${skipped}.`);
+    if (args.workdayHost !== null) {
+      io.log(args.dryRun
+        ? `Dry run: would release ${released} Workday account hold(s) and note ${noted} job(s); nothing written.`
+        : `Released ${released} Workday account hold(s); noted ${noted} job(s).`);
+    } else {
+      io.log(args.dryRun
+        ? `Dry run: would ${verb} ${retried}; skipped ${skipped}; nothing written.`
+        : `${done} ${retried}; skipped ${skipped}.`);
+    }
     if (receipts > 0) {
       io.log(args.dryRun
         ? `Dry run: receipts found for ${receipts} run(s); nothing recorded.`
         : `Receipts found for ${receipts} run(s): recorded as received and marked submitted, not reopened.`);
     }
-    if (released > 0) {
+    if (released > 0 && args.workdayHost === null) {
       io.log(args.dryRun ? `Dry run: would release ${released} Workday account hold(s).` : `Released ${released} Workday account hold(s).`);
     }
     if (!args.dryRun && !args.close && !args.correct && retried + released > 0 && !pipelineSettings(io.env).autoApply) {
@@ -1542,7 +1680,7 @@ export async function runRetryCommand(argv: string[], deps: Partial<RetryCommand
     }
     if (args.start) {
       if (retried + released === 0) {
-        io.log(args.reopen ? "Nothing reopened; no pass started." : "Nothing retried; no pass started.");
+        io.log(args.workdayHost !== null ? "Nothing released; no pass started." : args.reopen ? "Nothing reopened; no pass started." : "Nothing retried; no pass started.");
       } else {
         io.log("Starting one pipeline pass without discovery.");
         try {
