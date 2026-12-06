@@ -480,6 +480,49 @@ describe("submission receipt checks", () => {
     const plain: Draft = { ...receipt, fromName: "", subject: "Application received", body: "We have received your application for Software Engineering Intern at Acme Robotics." };
     expect(await receiptResult([plain], [attempt])).toBe("confirmed");
   });
+
+  /**
+   * Track 189: Workday's "Thank You for Your Application!" receipt from the tenant's own myworkday.com sender (fictional
+   * "FXV Systems" at the 3-character tenant "fxv"; shape modelled on a real receipt seen 2026-12-06, with Workday's space
+   * before the period).
+   */
+  const fxvAttempt: ApplicationReceiptAttempt = {
+    ...attempt, companyName: "FXV Systems", title: "Software Engineer Intern", atsKind: "workday",
+    sourceUrl: "https://fxv.wd1.myworkdayjobs.com/ext_us/job/Fixture-City/Software-Engineer-Intern--_R0012345-3",
+    applicationUrl: "https://fxv.wd1.myworkdayjobs.com/ext_us/job/Fixture-City/Software-Engineer-Intern--_R0012345-3"
+  };
+  const fxvReceipt: Draft = {
+    fromAddress: "fxv@myworkday.com", fromName: "FXV Systems Workday",
+    receivedAt: new Date("2026-11-22T10:00:41Z"), subject: "Thank You for Your Application!",
+    body: "Dear Sam, Thank you for your interest in the position Software Engineer Intern . We will give careful consideration to your application by reviewing the details you provided against the position requirements."
+  };
+
+  it("confirms Workday's \"Thank You for Your Application!\" receipt from the tenant's myworkday.com sender, sent after the attempt", async () => {
+    expect(await receiptResult([fxvReceipt], [fxvAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...fxvReceipt, fromName: "" }], [fxvAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...fxvReceipt, receivedAt: new Date("2026-11-22T09:59:59Z") }], [fxvAttempt])).toBe("absent");
+    expect(await receiptResult([{ ...fxvReceipt, fromAddress: "othr@myworkday.com", fromName: "" }], [fxvAttempt])).toBe("absent");
+  });
+
+  it("never reads Workday's account, verification, job-alert, started-application, incomplete, or interest-only mail as a receipt", async () => {
+    const drafts: Draft[] = [
+      { ...fxvReceipt, subject: "Verify your account", body: "Thank you for your application! Verify your account to continue." },
+      { ...fxvReceipt, subject: "Your candidate account has been created", body: "Thank you for creating an account with FXV Systems." },
+      { ...fxvReceipt, subject: "Thank You for Your Application!", body: "Please verify your email to finish your application for Software Engineer Intern ." },
+      {
+        ...fxvReceipt, subject: "Job Alert: new Software Engineer Intern jobs", bulk: true,
+        body: "Thank you for your interest in the position Software Engineer Intern . New jobs match your alert."
+      },
+      {
+        ...fxvReceipt, subject: "You started an application",
+        body: "Thank you for starting your application for Software Engineer Intern . Complete your application before the posting closes."
+      },
+      { ...fxvReceipt, subject: "Thank You for Your Application!", body: "Your application is incomplete. Sign in to finish it." },
+      { ...fxvReceipt, subject: "Software Engineer Intern", body: fxvReceipt.body },
+      { ...fxvReceipt, subject: "Thank you for your application", body: "! Software Engineer Intern at FXV Systems is saved as a draft." }
+    ];
+    for (const draft of drafts) expect(await receiptResult([draft], [fxvAttempt])).toBe("absent");
+  });
 });
 
 describe("Gmail IDLE watcher", () => {

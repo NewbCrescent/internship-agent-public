@@ -3636,3 +3636,25 @@ describe("(Track 179) held runs that keep an unconfirmed shown value", () => {
     database.close();
   });
 });
+
+describe("Track 189: a Workday submit that ends in a navigation error", () => {
+  const NAVIGATION_NOTE = "Automatic submission failed: page.evaluate: Execution context was destroyed, most likely because of a navigation";
+
+  it("is held as a possible submission, never as not sent, and a plain retry skips it", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track189-");
+    const run = failedSubmit(database, {
+      company: "Fixture Voyage", atsKind: "workday",
+      applicationUrl: "https://fxv.wd1.myworkdayjobs.com/ext_us/job/Fixture-City/Software-Engineer-Intern--_R0012345-3"
+    });
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: NAVIGATION_NOTE });
+    refreshApplicationHolds(database, dataDir);
+    expect(storedActiveHolds(database, run.jobId)).toEqual([{ runId: run.id, reason: "possible-submission" }]);
+    const ref = run.id.slice(0, 8);
+    const plain = commandDeps(database, { dataDir: () => dataDir, mailbox: fakeMailbox([]).connect });
+    expect(await runRetryCommand(["--run", ref], plain.deps)).toBe(0);
+    expect(plain.lines).toContainEqual(expect.stringMatching(new RegExp(`^skipped ${ref} .*\\(its submission was approved, so it may have reached the site\\.\\)$`)));
+    expect(current(database, run).status).toBe("failed");
+    database.close();
+  });
+});
