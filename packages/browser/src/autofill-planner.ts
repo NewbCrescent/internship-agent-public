@@ -12,6 +12,7 @@ import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SEL
 import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { exportLicenseOption, neverHeldClearanceOption } from "@internship-agent/domain";
+import { sponsorshipListOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
 
@@ -35,6 +36,8 @@ export type FieldResolution =
       usRelocation?: true;
       /** (Track 177) the candidate saved No to holding a clearance and No to ever holding one; it may pick the one never-held option. */
       neverHeldClearance?: true;
+      /** (Track 180) a U.S. work-authorization Yes whose candidate saved No to U.S. sponsorship; it may pick the one denial of a list whose options are all sponsorship answers. */
+      usNoSponsorship?: true;
     }
   | { status: "NEEDS_INPUT"; key: string | null; scope: string | null }
   | {
@@ -756,6 +759,12 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       if (!match) {
         const citizen = citizenOption(field, resolution);
         if (citizen) return { fieldId: field.id, action: "choose", value: citizen, basis: CITIZEN_BASIS, reason: CITIZEN_OPTION_REASON, pause: null };
+      }
+      if (!match && resolution.usNoSponsorship && resolution.value === true) {
+        const denial = sponsorshipListOption(field.options, resolution.usCitizen === true);
+        if (denial) {
+          return { fieldId: field.id, action: "choose", value: denial, basis: { kind: "fact", key: "requires_sponsorship", scope: "country:US" }, reason: `Every option is about sponsorship, and your saved sponsorship answer picks "${denial}".`, pause: null };
+        }
       }
       if (!match && resolution.usRelocation && resolution.value === true) {
         const moving = onSiteRelocationOption(field.options, inputs.availability);

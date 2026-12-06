@@ -137,6 +137,18 @@ export function sponsorshipCitizenSettles(database: DatabaseSync, candidateId: s
   return citizen !== null && citizen.value === true && citizen.source === "user" && citizen.reusePolicy === "auto";
 }
 
+/**
+ * (Track 180) Whether the candidate's saved No to U.S. sponsorship settles a U.S. work-authorization Yes asked with
+ * sponsorship-only options ("I do not need any sponsorship | I do need sponsorship"): the fact is a Yes to U.S. work
+ * authorization, and the current `requires_sponsorship` fact for the United States is a No the candidate saved for
+ * automatic reuse. A narrow mirror of `usCitizenSettles`.
+ */
+export function usNoSponsorshipSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact): boolean {
+  if (fact.key !== "authorized_to_work" || fact.value !== true || fact.scope.kind !== "country" || fact.scope.code.toUpperCase() !== "US") return false;
+  const sponsorship = getCurrentFact(database, candidateId, "requires_sponsorship", { kind: "country", code: "US" });
+  return sponsorship !== null && sponsorship.value === false && sponsorship.source === "user" && sponsorship.reusePolicy === "auto";
+}
+
 /** (Track 89) Whether a saved on-site Yes may pick a "Yes, I will relocate …" option: the posting's one stated country is the U.S. and the candidate saved a U.S.-wide relocation Yes for automatic reuse. */
 export function usRelocationSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact, context: QuestionContext): boolean {
   if (fact.key !== "work_arrangement" || fact.value !== true) return false;

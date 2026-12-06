@@ -239,7 +239,9 @@ const NO_VISA = new Set(["none", "none needed", "none required", "no sponsorship
  * employed at …") when no other option is negated; a saved No to sponsorship picks the one "None" option of a
  * visa-class list ("OPT | H1B | TN | None | Other"). (Track 177) A saved No to previous employment also picks the one
  * "Neither"/"None of the above" option of a list whose other options name only a current or former employment relation
- * ("Current Employee | Current Contractor | Neither"; employmentNeitherOption). Null otherwise.
+ * ("Current Employee | Current Contractor | Neither"; employmentNeitherOption).
+ * (Track 180) A saved No to relatives also picks the one "None of the above" option of a list whose other options name only family relationships (familyNoneOption).
+ * Null otherwise.
  */
 function sentenceYesNoOption(key: string, value: boolean, options: readonly string[]): string | null {
   const veto = SENTENCE_VETOES[key] ?? null;
@@ -251,6 +253,7 @@ function sentenceYesNoOption(key: string, value: boolean, options: readonly stri
   if (key === "previously_worked_here" || key === "relatives_at_company") {
     const negated = options.filter((_, index) => NEGATION.test(keys[index]!));
     if (negated.length === 0 && key === "previously_worked_here") return employmentNeitherOption(options);
+    if (negated.length === 0 && key === "relatives_at_company") return familyNoneOption(options);
     if (negated.length !== 1) return null;
     const text = optionKey(negated[0]!);
     return says(text) ? null : negated[0]!;
@@ -277,6 +280,28 @@ function employmentNeitherOption(options: readonly string[]): string | null {
   const neither = offered.filter((option) => NEITHER_OPTION.test(optionKey(option)));
   const relations = offered.filter((option) => EMPLOYMENT_RELATION_OPTION.test(optionKey(option)));
   return neither.length === 1 && relations.length >= 1 && neither.length + relations.length === offered.length ? neither[0]! : null;
+}
+
+// (Track 180) Options naming only family relationships ("Spouse", "Child(en)", "Father in law/Mother in law", "Step child/Half brother/Half sister", "Legal guardian").
+const FAMILY_WORD = /^(?:spouses?|husbands?|wife|wives|child|children|en|sons?|daughters?|fathers?|mothers?|parents?|brothers?|sisters?|siblings?|grandparents?|grandchild|grandchildren|grandfathers?|grandmothers?|grandsons?|granddaughters?|great|step|stepfathers?|stepmothers?|stepparents?|stepchild|stepchildren|stepbrothers?|stepsisters?|half|in|laws?|legal|guardians?|aunts?|uncles?|nieces?|nephews?|cousins?|and|or)$/;
+const FAMILY_CONNECTOR = new Set(["en", "in", "law", "laws", "and", "or", "great", "step", "half", "legal"]);
+// (Track 180) "None of the above applies to me."
+const NONE_APPLIES_OPTION = /^(?:neither|none|none of the above|none of these)(?: (?:applies|apply))?(?: to me)?[.!]?$/;
+
+function familyRelationOption(text: string): boolean {
+  const words = text.split(/[^a-z]+/).filter(Boolean);
+  return words.length > 0 && words.every((word) => FAMILY_WORD.test(word)) && words.some((word) => !FAMILY_CONNECTOR.has(word));
+}
+
+/** (Track 180) For a saved No to relatives at the company: the one "None of the above" option of a list whose every other option names only a family relationship (at least two). Null otherwise. */
+function familyNoneOption(options: readonly string[]): string | null {
+  const offered = options.filter((option) => {
+    const text = optionKey(option);
+    return text !== "" && !RELATION_PLACEHOLDER.test(text);
+  });
+  const none = offered.filter((option) => NONE_APPLIES_OPTION.test(optionKey(option)));
+  const relations = offered.filter((option) => familyRelationOption(optionKey(option)));
+  return none.length === 1 && relations.length >= 2 && none.length + relations.length === offered.length ? none[0]! : null;
 }
 
 // An option that affirms work authorization: it starts with a Yes, "Authorized", "Eligible", "Unrestricted" or "U.S. citizen", or says "I am authorized / eligible / permitted / a citizen".
@@ -363,6 +388,20 @@ export function sponsorshipDenialOption(options: readonly string[], citizen: boo
     hits.push(options[index]!);
   }
   return hits.length === 1 ? hits[0]! : null;
+}
+
+/**
+ * (Track 180) For a U.S. work-authorization Yes whose candidate also saved No to U.S. sponsorship: when every offered option
+ * (placeholders aside, at least two) is a sponsorship answer (`SPONSORSHIP`), the one denial sponsorshipDenialOption picks
+ * ("I do not need any sponsorship" beside "I do need sponsorship"). Null for any list with an option about something else.
+ */
+export function sponsorshipListOption(options: readonly string[], citizen: boolean): string | null {
+  const offered = options.filter((option) => {
+    const text = optionKey(option);
+    return text !== "" && !RELATION_PLACEHOLDER.test(text);
+  });
+  if (offered.length < 2 || !offered.every((option) => SPONSORSHIP.test(optionKey(option)))) return null;
+  return sponsorshipDenialOption(offered, citizen);
 }
 
 /** A bare month token ("May", "Sept", "dec."): exactly one month name or abbreviation and nothing else. */

@@ -1,6 +1,6 @@
 import type { BrowserFieldKind } from "./browser";
 import { candidateFactKeySchema, type CandidateFact, type CandidateFactKey } from "./candidate-facts";
-import { mentionsCompany, mentionsSiteTenant, normalizeCompanyName } from "./company-name";
+import { mentionsCompany, mentionsSiteTenant, mentionsSiteTenantAbbreviation, normalizeCompanyName } from "./company-name";
 import { isMultiSelectField, parseMultiSelectAnswer } from "./multi-select";
 import { matchOfferedOption, normalizeAnswerText, normalizeQuestionText } from "./question-answer-memory";
 import { factGroupsOf, type FactGroup } from "./standing-consent";
@@ -373,7 +373,7 @@ export function experienceNamesEmployer(
   return entries.some(({ company }) => {
     if (company.trim().length === 0) return false;
     if (companyName && (mentionsCompany(companyName, company) || mentionsCompany(company, companyName) || (input.loose && sameFirstWord(company, companyName)))) return true;
-    if (employerSite && mentionsSiteTenant(company, employerSite)) return true;
+    if (employerSite && (mentionsSiteTenant(company, employerSite) || mentionsSiteTenantAbbreviation(company, employerSite))) return true;
     return mentionsCompany(input.question, company);
   });
 }

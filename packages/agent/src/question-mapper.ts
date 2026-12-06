@@ -1,5 +1,6 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
 import { aiConsentTopic, anyEmployerAuthorizationQuestion, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion } from "./standard-question-mapper";
@@ -523,6 +524,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     // (current employment narrower: only a saved No answers it); a question naming another organization (a parent
     // group, an abbreviation, another company) stays unmapped and with the candidate (Track 32's rule; the manager,
     // 2026-11-28: the saved answer was given for "have you worked here before").
+    // (Track 180) or the tenant shortened by the employer's leading letters (arkbluecross for Arkansas Blue Cross).
     const pastEmployment = PREVIOUS_EMPLOYMENT.test(normalized) || RETURNING.test(normalized);
     const currentEmployment = !pastEmployment && CURRENT_EMPLOYEE.test(normalized);
     if ((pastEmployment || currentEmployment) && !NOT_OWN_EMPLOYMENT.test(normalized)) {
@@ -530,7 +532,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       const thisEmployer = EMPLOYER_REFERENCE.test(normalized) ||
         Boolean(context.companyName && mentionsCompany(trimmed, context.companyName)) ||
         Boolean(context.companyName && mentionsCompanyLead(trimmed, context.companyName)) ||
-        Boolean(context.employerSite && mentionsSiteTenant(trimmed, context.employerSite)) ||
+        Boolean(context.employerSite && (mentionsSiteTenant(trimmed, context.employerSite) || mentionsSiteTenantAbbreviation(trimmed, context.employerSite))) ||
         (RETURNING.test(normalized) && !namesOrganization);
       if (thisEmployer) {
         return {

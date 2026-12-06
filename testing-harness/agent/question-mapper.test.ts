@@ -192,6 +192,21 @@ describe("saved answer mappings", () => {
     )).toMatchObject({ status: "UNMAPPED" });
   });
 
+  it("(Track 180) maps previous employment naming the employer whose Workday tenant shortens its name (modelled on arkbluecross.wd1)", async () => {
+    const site = { companyName: "Fixbluecross", employerSite: "fixbluecross" };
+    const subsidiaries = "Have you ever been employed by Fixtureland Blue Cross and Blue Shield or one of its subsidiary companies: " +
+      "Fixture Mutual Insurance Company, Example Business Solutions or Sample Advantage?";
+    expect(await mapper.map(subsidiaries, site)).toMatchObject({
+      status: "MAPPED", key: "previously_worked_here", scope: { kind: "company", name: "fixbluecross" }
+    });
+    expect(await mapper.map("Are you currently or have you ever been employed by Fixtureland Blue Cross as a temporary or contract worker?", site)).toMatchObject({
+      status: "MAPPED", key: "previously_worked_here", scope: { kind: "company", name: "fixbluecross" }
+    });
+    expect(await mapper.map("Have you ever been employed by Fixtureland Mutual?", site)).toMatchObject({ status: "UNMAPPED" });
+    // Without the Workday site, the shortened name is another company.
+    expect(await mapper.map(subsidiaries, { companyName: "Fixbluecross" })).toMatchObject({ status: "UNMAPPED" });
+  });
+
   it("(Track 88) maps directly-employed, current-employment, and returning wordings about this employer; another organization stays unmapped", async () => {
     expect(await mapper.map(
       "Have you previously been DIRECTLY employed with Fixture-Mobile USA, Fixture Wireless, or Mint Fixture Mobile? (i.e. have you received a paycheck or W-2 directly from one of…",

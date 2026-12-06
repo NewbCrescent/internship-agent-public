@@ -3746,3 +3746,44 @@ describe("(Track 140) combined sponsorship denials and month-only graduation lis
     expect(missed.pauses[0]).toMatchObject({ suggestedKey: "graduation_date", heldByRule: true });
   });
 });
+describe("(Track 180) sponsorship-only authorization lists and relatives none-option lists (modelled on arkbluecross.wd1 stops)", () => {
+  type Inputs = Parameters<typeof planAutofill>[1];
+  const plan = (controls: RawControl[], extra: Partial<Inputs> = {}) =>
+    planAutofill(recognizeForm("https://boards.greenhouse.io/fixtureco/jobs/18000180", "Apply", controls), {
+      profile: {}, resolutions: new Map(), packageAnswers: [], variantId: null, ...extra
+    });
+  const only = (result: ReturnType<typeof planAutofill>) => result.decisions[0]!;
+  const select = (id: string, label: string, options: string[]) => control({ tag: "select", id, label, required: true, options });
+  const group = (id: string, label: string, options: string[]) => control({ tag: "input", type: "checkbox", widget: "checkbox-group", id, label, required: true, options });
+  const authorized = (extra: Partial<Extract<FieldResolution, { status: "RESOLVED" }>> = {}) =>
+    ({ status: "RESOLVED", key: "authorized_to_work", scope: "country:US", display: "Yes", value: true, ...extra }) as const;
+
+  const NOTICE = "Applicants must be currently authorized to work in the United States on a full-time basis. Fixtureland will not sponsor applicants for work visas in this position now or in the future.";
+  const SPONSORSHIP_ONLY = ["Select One", "I do not need any sponsorship", "I do need sponsorship"];
+  const RELATIVES_LABEL = "Please check the boxes that apply if you have a relative currently employed by Fixtureland Blue Cross or one of its subsidiary companies.";
+  const RELATIVES = [
+    "Spouse", "Child(en)", "Father/Mother", "Brother/Sister", "Grandparent/Step grandparent/ Great grandparent", "Grandchild(en)/Step grandchild(en)",
+    "Father in law/Mother in law", "Brother/Sister in law", "Son in law/Daughter in law", "Step father/Step mother", "Step brother/Step sister",
+    "Step child/Half brother/Half sister", "Legal guardian", "None of the above applies to me."
+  ];
+
+  it("chooses the one sponsorship denial only with the saved sponsorship flag and a sponsorship-only list", () => {
+    expect(only(plan([select("q1", NOTICE, SPONSORSHIP_ONLY)], { resolutions: new Map([["q1", authorized({ usNoSponsorship: true })]]) })))
+      .toMatchObject({ action: "choose", value: "I do not need any sponsorship", basis: { kind: "fact", key: "requires_sponsorship", scope: "country:US" } });
+    const without = plan([select("q1", NOTICE, SPONSORSHIP_ONLY)], { resolutions: new Map([["q1", authorized()]]) });
+    expect(only(without).action).toBe("pause");
+    expect(without.pauses[0]?.suggestedKey).toBe("authorized_to_work");
+    const mixed = plan([select("q1", NOTICE, ["Select One", "I am authorized to work in the U.S.", "I do need sponsorship"])], {
+      resolutions: new Map([["q1", authorized({ usNoSponsorship: true })]])
+    });
+    expect(only(mixed).action).toBe("pause");
+  });
+
+  it("chooses a relatives list's one None of the above option from a saved relatives No", () => {
+    const relatives = { status: "RESOLVED", key: "relatives_at_company", scope: "company:fixbluecross", display: "No", value: false } as const;
+    expect(only(plan([group("q5", RELATIVES_LABEL, RELATIVES)], { resolutions: new Map([["q5", relatives]]) })))
+      .toMatchObject({ action: "choose", value: "None of the above applies to me.", basis: { kind: "fact", key: "relatives_at_company" } });
+    const partner = plan([group("q5", RELATIVES_LABEL, [...RELATIVES.slice(0, -1), "Business partner", "None of the above applies to me."])], { resolutions: new Map([["q5", relatives]]) });
+    expect(only(partner).action).toBe("pause");
+  });
+});

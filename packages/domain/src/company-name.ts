@@ -54,6 +54,40 @@ export function mentionsSiteTenant(text: string, tenant: string): boolean {
   return false;
 }
 
+/**
+ * (Track 180) True when consecutive whole words of the text, each starting with a capital letter, spell the site's
+ * tenant by their leading letters with at least one word shortened ("Arkansas Blue Cross" for arkbluecross): every word
+ * gives its whole self or a prefix of at least 3 letters, the last word gives its whole self, at least two words take part,
+ * and tenants shorter than 6 letters never match. Exact letters, never fuzzy; an unshortened spelling is mentionsSiteTenant's.
+ * Read only to recognize the employer that runs a Workday site in previous-employment questions, never for company identity.
+ */
+export function mentionsSiteTenantAbbreviation(text: string, tenant: string): boolean {
+  const target = tenant.toLocaleLowerCase("en-US").replace(/[^a-z0-9]/g, "");
+  if (target.length < 6) return false;
+  const tokens = text.normalize("NFKD").replace(/[̀-ͯ]/g, "").match(/[A-Za-z0-9]+/g) ?? [];
+  const search = (index: number, position: number, count: number, shortened: boolean): boolean => {
+    if (index >= tokens.length) return false;
+    const token = tokens[index]!;
+    if (!/^[A-Z]/.test(token)) return false;
+    const word = token.toLocaleLowerCase("en-US");
+    if (target.startsWith(word, position)) {
+      if (position + word.length === target.length) {
+        if (count + 1 >= 2 && shortened) return true;
+      } else if (search(index + 1, position + word.length, count + 1, shortened)) {
+        return true;
+      }
+    }
+    for (let length = 3; length < word.length; length += 1) {
+      if (position + length < target.length && target.startsWith(word.slice(0, length), position) && search(index + 1, position + length, count + 1, true)) return true;
+    }
+    return false;
+  };
+  for (let start = 0; start < tokens.length; start += 1) {
+    if (search(start, 0, 0, false)) return true;
+  }
+  return false;
+}
+
 const LEAD_PREPOSITION = /\b(?:for|at|by|with|within|of)\s+(?:the\s+)?$/i;
 
 /**

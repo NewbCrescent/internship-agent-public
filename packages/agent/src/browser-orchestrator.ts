@@ -206,7 +206,7 @@ import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type Voic
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
 import { employerGreenhouseJobId, findGreenhouseEmbed, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
 import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
-import { clearanceNeverHeldSettles, postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usRelocationSettles } from "./saved-answers";
+import { clearanceNeverHeldSettles, postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usNoSponsorshipSettles, usRelocationSettles } from "./saved-answers";
 import {
   failureStop,
   fillStops,
@@ -892,6 +892,8 @@ async function resolveFields(
         value: resolution.fact.value as boolean | string,
         ...((usCitizenSettles(database, LOCAL_CANDIDATE_ID, resolution.fact) || sponsorshipCitizenSettles(database, LOCAL_CANDIDATE_ID, resolution.fact)) ? { usCitizen: true as const } : {}),
         ...(usRelocationSettles(database, LOCAL_CANDIDATE_ID, resolution.fact, context) ? { usRelocation: true as const } : {}),
+        // (Track 180) A U.S. authorization Yes plus a saved U.S. sponsorship No may pick the one denial of a sponsorship-only list.
+        ...(usNoSponsorshipSettles(database, LOCAL_CANDIDATE_ID, resolution.fact) ? { usNoSponsorship: true as const } : {}),
         // (Track 177) A saved No to holding a clearance plus a saved No to ever holding one picks the one never-held option.
         ...(clearanceNeverHeldSettles(database, LOCAL_CANDIDATE_ID, resolution.fact) ? { neverHeldClearance: true as const } : {})
       });
