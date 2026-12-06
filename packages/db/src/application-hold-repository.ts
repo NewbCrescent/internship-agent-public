@@ -289,8 +289,12 @@ export function listApplicationReceiptAttempts(database: DatabaseSync): Applicat
         OR (h.reason = 'manual-challenge' AND r.status = 'failed' AND r.submission_approved_at IS NOT NULL)) THEN 1 ELSE 0 END AS pending
     FROM browser_runs r JOIN jobs j ON j.id = r.job_id
     LEFT JOIN application_holds h ON h.run_id = r.id
-    WHERE r.submission_approved_at IS NOT NULL OR r.status IN ('submitting', 'submitted')
-      OR (h.active = 1 AND h.reason = 'possible-submission')
+    WHERE (r.submission_approved_at IS NOT NULL OR r.status IN ('submitting', 'submitted')
+      OR (h.active = 1 AND h.reason = 'possible-submission'))
+      -- Track 183: a run reopened as not submitted (cancelled after its fresh absent receipt check) is no longer an attempt,
+      -- so a receipt for the job's next attempt is not ambiguous with it.
+      AND NOT (r.status = 'cancelled' AND EXISTS (SELECT 1 FROM application_hold_events e
+        JOIN application_holds rh ON rh.hold_key = e.hold_key WHERE rh.run_id = r.id AND e.event = 'reopened-unsubmitted'))
     UNION ALL
     SELECT j.id, NULL, j.company_name, j.title, NULL, j.source_url, j.external_application_url,
       j.company_careers_url, MIN(e.created_at), 0

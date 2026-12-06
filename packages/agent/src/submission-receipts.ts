@@ -12,8 +12,10 @@ import {
   ATS_DOMAINS, atsTenant, companyKey, mailItemKey, registrableLabel, senderDomain, verificationSubject, type MailHeader
 } from "./mail-outcomes";
 
-const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your application|your application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|your application is in(?=[,.!]))\b/i;
-const NON_RECEIPT = /\b(?:verify (?:your )?(?:account|e-?mail)|verification code|activate your account|confirm your email|reset your password|application (?:is |was |has been )?(?:not (?:yet )?(?:received|submitted)|incomplete|unsubmitted)|(?:not|never|no|haven[’']t|hasn[’']t) (?:yet )?(?:received your application|application received|submitted)|(?:once|if|after) we (?:have )?received your application|finish (?:your|the) application|complete your application)\b/i;
+const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your (?:job )?application|your (?:job )?application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|your application is in(?=[,.!]))\b/i;
+const NON_RECEIPT = /\b(?:verify (?:your )?(?:account|e-?mail)|verification code|activate your account|confirm your email|reset your password|application (?:is |was |has been )?(?:not (?:yet )?(?:received|submitted)|incomplete|unsubmitted)|(?:not|never|no|haven[’']t|hasn[’']t) (?:yet )?(?:received your (?:job )?application|application received|submitted)|(?:once|if|after) we (?:have )?received your (?:job )?application|finish (?:your|the) application|complete your application)\b/i;
+/** Track 183: subjects of Oracle's identity-code and unfinished-application mail (and their like) are never receipts, and their bodies are never read for one. */
+const NON_RECEIPT_SUBJECT = /\b(?:confirm your identity|continue (?:to apply|your (?:job )?application))\b/i;
 const PROVIDERS: Readonly<Record<string, readonly string[]>> = {
   greenhouse: ["greenhouse.io", "greenhouse-mail.io"], lever: ["lever.co"], ashby: ["ashbyhq.com"],
   workday: ["myworkday.com", "workday.com", "myworkdayjobs.com"], oracle: ["oraclecloud.com"],
@@ -56,6 +58,23 @@ function workdayTenantSender(domain: string, attempt: ApplicationReceiptAttempt)
   });
 }
 
+/**
+ * Oracle Recruiting Cloud's per-tenant workflow sender (Track 183): `<tenant>.fa.sender@…` on oraclecloud.com, where the
+ * tenant is the first label (at least 4 characters) of the attempt's source or application host
+ * `<tenant>.fa.<…>.oraclecloud.com`. Another tenant's sender, a lookalike, or the local part on another domain does not count.
+ */
+function oracleTenantSender(fromAddress: string, attempt: ApplicationReceiptAttempt): boolean {
+  const address = fromAddress.trim().toLowerCase();
+  const at = address.lastIndexOf("@");
+  if (at < 0 || !domainMatches(senderDomain(address), "oraclecloud.com")) return false;
+  const local = address.slice(0, at);
+  return [attempt.sourceUrl, attempt.applicationUrl].some((url) => {
+    const hostname = url ? (URL.parse(url)?.hostname.toLowerCase() ?? "") : "";
+    const tenant = /^([a-z0-9-]+)\.fa(?:\.[a-z0-9-]+)*\.oraclecloud\.com$/.exec(hostname)?.[1];
+    return tenant !== undefined && tenant.length >= 4 && local === `${tenant}.fa.sender`;
+  });
+}
+
 function employerSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
   if (workdayTenantSender(domain, attempt)) return true;
   const careerHost = host(attempt.companyCareersUrl);
@@ -79,10 +98,26 @@ function sentAfter(header: MailHeader, attempt: ApplicationReceiptAttempt): bool
 }
 
 export function receiptHeaderRelevant(header: MailHeader, attempts: ReadonlyArray<ApplicationReceiptAttempt>): boolean {
-  if (verificationSubject(header.subject) || NON_RECEIPT.test(header.subject)) return false;
+  if (verificationSubject(header.subject) || NON_RECEIPT.test(header.subject) || NON_RECEIPT_SUBJECT.test(header.subject)) return false;
   const domain = senderDomain(header.fromAddress);
   return attempts.some((attempt) => attempt.pending && sentAfter(header, attempt)
     && (employerSender(domain, attempt) || providerSender(domain, attempt)));
+}
+
+/**
+ * Track 183: a header that points at this attempt — its employer's sender, its ATS tenant's sender (an ATS-tenant local
+ * part or Oracle's tenant workflow sender), or its company or title named in the subject or sender name. The pass reads
+ * these bodies first, so mail on a shared ATS sender for other companies cannot use up the body budget before them.
+ */
+function receiptHeaderAddressed(header: MailHeader, attempt: ApplicationReceiptAttempt): boolean {
+  const domain = senderDomain(header.fromAddress);
+  if (employerSender(domain, attempt) || oracleTenantSender(header.fromAddress, attempt)) return true;
+  const localPart = header.fromAddress.split("@")[0]?.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if ([attempt.sourceUrl, attempt.applicationUrl].some((url) => url && atsTenant(url) === localPart)) return true;
+  const named = words(`${header.subject} ${header.fromName}`);
+  const company = companyKey(attempt.companyName);
+  const title = words(attempt.title);
+  return (company.length >= 3 && hasPhrase(named, company)) || (title.length >= 5 && hasPhrase(named, title));
 }
 
 /**
@@ -99,7 +134,9 @@ function postingMatch(text: string, attempt: ApplicationReceiptAttempt): number 
     const parsed = raw ? URL.parse(raw) : null;
     if (!parsed) return false;
     const explicit = ["gh_jid", "jobId", "requisitionId"].map((key) => parsed.searchParams.get(key));
-    const pathId = parsed.pathname.match(/(?:\/|_)((?:R-?|JR-?|REQ-?)?\d{4,})(?=$|[-/])/i)?.[1];
+    // Oracle Candidate Experience: the requisition is the /job/<id> number, never the CX_<n> site number (Track 183).
+    const oracleJob = parsed.pathname.match(/\/CandidateExperience\/[^/]+\/sites\/[^/]+\/job\/(\d{4,})(?=$|\/)/i)?.[1];
+    const pathId = oracleJob ?? parsed.pathname.match(/(?:\/|_)((?:R-?|JR-?|REQ-?)?\d{4,})(?=$|[-/])/i)?.[1];
     return [...explicit, pathId].some((value) => value && /^(?:[a-z-]{0,8})?\d{4,}$/i.test(value) && hasPhrase(text, words(value)));
   });
   if (requisition) return 2;
@@ -125,7 +162,7 @@ export function evaluateSubmissionReceipt(input: {
     if (employerSender(domain, attempt)) return true;
     if (!providerSender(domain, attempt)) return false;
     const company = companyKey(attempt.companyName);
-    const tenant = [attempt.sourceUrl, attempt.applicationUrl].some((url) => url && atsTenant(url) === localPart);
+    const tenant = [attempt.sourceUrl, attempt.applicationUrl].some((url) => url && atsTenant(url) === localPart) || oracleTenantSender(header.fromAddress, attempt);
     return tenant || (company.length >= 3 && (hasPhrase(text, company) || hasPhrase(from, company)));
   }).map((attempt) => ({ attempt, score: postingMatch(text, attempt) })).filter(({ score }) => score > 0);
   const best = Math.max(0, ...plausible.map(({ score }) => score));
@@ -183,7 +220,8 @@ type ReceiptOutcome = { result: ReceiptResult; proof: string | null };
 /**
  * Scans one mailbox session for the receipts of these targets (pending attempts with a run): headers of the newest
  * MAX_UIDS messages since the earliest attempt (and the window), then bounded bodies only for messages a target's
- * trusted sender sent after its attempt, at most MAX_BODIES in all. Throws on any mailbox error.
+ * trusted sender sent after its attempt, at most MAX_BODIES in all, read newest first with headers addressed to a
+ * target (receiptHeaderAddressed) before the rest (Track 183). Throws on any mailbox error.
  */
 async function scanForReceipts(
   session: MailSession,
@@ -203,31 +241,41 @@ async function scanForReceipts(
   const first = Math.min(...targets.map((target) => Date.parse(target.attemptedAt)));
   const uids = await within(session.uidsAfter(0, { since: new Date(Math.max(earliest, first)) }), deadline);
   if (uids.length > MAX_UIDS) truncateAll();
-  let bodies = 0;
   const selected = uids.slice(-MAX_UIDS);
-  scan: for (let offset = 0; offset < selected.length; offset += 50) {
+  // Track 183: every header first, then bodies newest first, headers addressed to a target first (receiptHeaderAddressed),
+  // still at most MAX_BODIES, so other companies' mail on a shared ATS sender cannot use up the budget before a target's receipt.
+  const candidates: Array<{ header: MailHeader; relevant: ApplicationReceiptAttempt[]; addressed: boolean }> = [];
+  for (let offset = 0; offset < selected.length; offset += 50) {
     const batch = selected.slice(offset, offset + 50);
     const headers = await within(session.headers(batch), deadline);
     if (headers.length !== batch.length) truncateAll();
     for (const header of headers) {
-      const relevant = unconfirmed().filter((target) => receiptHeaderRelevant(header, [target]));
-      if (relevant.length === 0) continue;
-      if (bodies >= MAX_BODIES) { truncateAll(); break scan; }
-      bodies += 1;
-      const { body, truncated } = session.bodyForReceipt
-        ? await within(session.bodyForReceipt(header.uid, BODY_BYTES), deadline)
-        : { body: await within(session.bodyText(header.uid, BODY_BYTES), deadline), truncated: false };
-      if (truncated) for (const target of relevant) outcomeOf(target).result = "truncated";
-      const matches = evaluateSubmissionReceipt({ header, body, truncated, uidValidity: session.uidValidity, attempts });
-      for (const target of relevant) {
-        const outcome = outcomeOf(target);
-        const match = matches.find(({ attempt }) => attempt.runId === target.runId);
-        if (match?.result === "confirmed") { outcome.result = "confirmed"; outcome.proof = match.proofRef; }
-        else if (match?.result === "ambiguous" && outcome.result !== "truncated") outcome.result = "ambiguous";
-        else if (match?.result === "truncated") outcome.result = "truncated";
-      }
-      if (unconfirmed().length === 0) break scan;
+      const relevant = targets.filter((target) => receiptHeaderRelevant(header, [target]));
+      if (relevant.length > 0) candidates.push({ header, relevant, addressed: relevant.some((target) => receiptHeaderAddressed(header, target)) });
     }
+  }
+  const newestFirst = (a: { header: MailHeader }, b: { header: MailHeader }) => b.header.uid - a.header.uid;
+  const ordered = [...candidates.filter(({ addressed }) => addressed).sort(newestFirst), ...candidates.filter(({ addressed }) => !addressed).sort(newestFirst)];
+  let bodies = 0;
+  for (const candidate of ordered) {
+    const relevant = candidate.relevant.filter((target) => outcomeOf(target).result !== "confirmed");
+    if (relevant.length === 0) continue;
+    if (bodies >= MAX_BODIES) { truncateAll(); break; }
+    bodies += 1;
+    const { header } = candidate;
+    const { body, truncated } = session.bodyForReceipt
+      ? await within(session.bodyForReceipt(header.uid, BODY_BYTES), deadline)
+      : { body: await within(session.bodyText(header.uid, BODY_BYTES), deadline), truncated: false };
+    if (truncated) for (const target of relevant) outcomeOf(target).result = "truncated";
+    const matches = evaluateSubmissionReceipt({ header, body, truncated, uidValidity: session.uidValidity, attempts });
+    for (const target of relevant) {
+      const outcome = outcomeOf(target);
+      const match = matches.find(({ attempt }) => attempt.runId === target.runId);
+      if (match?.result === "confirmed") { outcome.result = "confirmed"; outcome.proof = match.proofRef; }
+      else if (match?.result === "ambiguous" && outcome.result !== "truncated") outcome.result = "ambiguous";
+      else if (match?.result === "truncated") outcome.result = "truncated";
+    }
+    if (unconfirmed().length === 0) break;
   }
   return outcomes;
 }
@@ -273,7 +321,8 @@ export type PendingReceiptCheck = {
  * Track 85: the receipt check every pipeline pass runs. It first marks submitted the runs whose trusted receipt was
  * recorded earlier (`promoteConfirmedReceiptRuns`), then checks every open possible-submission hold attempted within
  * the last 14 days in one mailbox session. It is read-only on the mailbox (headers, then bounded bodies only for
- * messages from a trusted sender after the attempt, with the single-run check's bounds), never retries a run, and
+ * messages from a trusted sender after the attempt, newest first with headers addressed to a pending attempt first
+ * (Track 183), with the single-run check's bounds), never retries a run, and
  * marks nothing submitted without a trusted receipt. Nothing is recorded when the mailbox is not set up or unreadable.
  */
 export async function checkPendingSubmissionReceipts(input: {

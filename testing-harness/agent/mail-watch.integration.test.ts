@@ -386,6 +386,100 @@ describe("submission receipt checks", () => {
     };
     expect(await receiptResult([tenantReceipt], [greenhouse])).toBe("absent");
   });
+
+  /**
+   * Track 183: Oracle Recruiting Cloud's receipt from the tenant's workflow sender (fictional "Fixture Instruments" at
+   * tenant "fxtrten"; shape modelled on a real receipt seen 2026-12-05).
+   */
+  const oracleAttempt: ApplicationReceiptAttempt = {
+    ...attempt, companyName: "Fixture Instruments", title: "Software Engineering (Robotics) Intern (Summer 2027)", atsKind: "oracle",
+    sourceUrl: "https://fxtrten.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40512",
+    applicationUrl: "https://fxtrten.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40512/apply/email"
+  };
+  const oracleReceipt: Draft = {
+    fromAddress: "fxtrten.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com", fromName: "",
+    receivedAt: new Date("2026-11-22T10:00:38Z"),
+    subject: "Your recent job application for Software Engineering (Robotics) Intern (Summer 2027) - 40512",
+    body: "Hello, Sam Doe, We received your job application for Software Engineering (Robotics) Intern (Summer 2027) - 40512. If your profile corresponds to our requirements, a member of our Recruiting team will contact you."
+  };
+
+  it("confirms Oracle's \"We received your job application\" receipt from the tenant's workflow sender, sent after the attempt", async () => {
+    expect(await receiptResult([oracleReceipt], [oracleAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...oracleReceipt, fromName: "Fixture Instruments" }], [oracleAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...oracleReceipt, receivedAt: new Date("2026-11-22T09:59:00Z") }], [oracleAttempt])).toBe("absent");
+  });
+
+  it("tells same-titled Oracle postings apart by the /job/ requisition, never the CX_ site number", async () => {
+    const a: ApplicationReceiptAttempt = { ...oracleAttempt, title: "Software Engineering Intern (Summer 2027)" };
+    const b: ApplicationReceiptAttempt = {
+      ...a, runId: "other-run",
+      sourceUrl: "https://fxtrten.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40513",
+      applicationUrl: "https://fxtrten.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40513/apply/email"
+    };
+    const named = (requisition: string): Draft => ({
+      ...oracleReceipt,
+      subject: `Your recent job application for Software Engineering Intern (Summer 2027) - ${requisition}`,
+      body: `Hello, Sam Doe, We received your job application for Software Engineering Intern (Summer 2027) - ${requisition}. If your profile corresponds to our requirements, a member of our Recruiting team will contact you.`
+    });
+    expect(await receiptResult([named("40513")], [a, b], "other-run")).toBe("confirmed");
+    expect(await receiptResult([named("40513")], [a, b])).toBe("absent");
+    expect(await receiptResult([named("1001")], [a, b])).toBe("ambiguous");
+  });
+
+  it.each([
+    ["another tenant's sender", "othertnt.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com"],
+    ["a lookalike tenant", "fxtrtenx.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com"],
+    ["the tenant's local part on another domain", "fxtrten.fa.sender@workflow.example.com"],
+    ["the bare tenant", "fxtrten@workflow.email.us-ashburn-1.ocs.oraclecloud.com"]
+  ])("does not trust %s as the Oracle tenant's sender", async (_name, fromAddress) => {
+    expect(await receiptResult([{ ...oracleReceipt, fromAddress }], [oracleAttempt])).toBe("absent");
+  });
+
+  it("does not count an Oracle tenant shorter than 4 characters", async () => {
+    const short: ApplicationReceiptAttempt = {
+      ...oracleAttempt, companyName: "Quillmark Holdings",
+      sourceUrl: "https://fxt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40512",
+      applicationUrl: "https://fxt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/job/40512/apply/email"
+    };
+    expect(await receiptResult([{ ...oracleReceipt, fromAddress: "fxt.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com" }], [short])).toBe("absent");
+  });
+
+  it("never reads Oracle's identity, continue-to-apply, marketing, or negated mail from the tenant's sender as a receipt", async () => {
+    const drafts: Draft[] = [
+      {
+        ...oracleReceipt, subject: "Confirm your identity",
+        body: "Hello, Sam Doe, We received your job application request for Software Engineering (Robotics) Intern (Summer 2027) - 40512. Enter this code to confirm your identity: 123456."
+      },
+      {
+        ...oracleReceipt, subject: "Continue to apply for the job Software Engineering (Robotics) Intern (Summer 2027) - 40512",
+        body: "Thank you for applying for the Software Engineering (Robotics) Intern (Summer 2027) - 40512 job. Continue to apply for the job using the link below."
+      },
+      {
+        ...oracleReceipt, subject: "Jobs you may be interested in at Fixture Instruments",
+        body: "Thank you for your interest in Fixture Instruments. New jobs match your profile.", bulk: true
+      },
+      { ...oracleReceipt, body: "Hello, Sam Doe, We have not yet received your job application for Software Engineering (Robotics) Intern (Summer 2027) - 40512." },
+      { ...oracleReceipt, body: "Once we have received your job application for Software Engineering (Robotics) Intern (Summer 2027) - 40512, we will review it." }
+    ];
+    for (const draft of drafts) expect(await receiptResult([draft], [oracleAttempt])).toBe("absent");
+  });
+
+  it("reads a target's addressed receipt before other companies' mail on the same ATS sender uses up the body budget", async () => {
+    const others: Draft[] = Array.from({ length: 101 }, (_, i) => ({
+      fromAddress: "othertnt.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com", fromName: "",
+      subject: "Your recent job application for Data Analyst Intern - 7001",
+      body: "Hello, We received your job application for Data Analyst Intern - 7001.",
+      receivedAt: new Date(Date.parse("2026-11-22T10:01:00Z") + i * 1_000)
+    }));
+    const newest: Draft = { ...oracleReceipt, receivedAt: new Date("2026-11-22T10:40:00Z") };
+    expect(await receiptResult([...others, newest], [oracleAttempt])).toBe("confirmed");
+    expect(await receiptResult([oracleReceipt, ...others], [oracleAttempt])).toBe("confirmed");
+  });
+
+  it("still reads a receipt whose header names neither the company nor the title when the budget allows", async () => {
+    const plain: Draft = { ...receipt, fromName: "", subject: "Application received", body: "We have received your application for Software Engineering Intern at Acme Robotics." };
+    expect(await receiptResult([plain], [attempt])).toBe("confirmed");
+  });
 });
 
 describe("Gmail IDLE watcher", () => {

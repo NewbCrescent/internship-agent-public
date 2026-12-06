@@ -3282,6 +3282,40 @@ describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submi
       expect(statusOf(database, run.jobId)).toBe("SUBMITTED");
       database.close();
     });
+
+    it("Track 183: a run reopened as not submitted no longer makes the receipt for the job's next attempt ambiguous", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-receipt183-");
+      const { jobId, run: first } = await possibleSubmission(database, dataDir);
+      const { deps } = commandDeps(database, { dataDir: () => dataDir, mailbox: fakeMailbox([]).connect });
+      expect(await runRetryCommand(VERDICT_ARGS(first.id.slice(0, 8)), deps)).toBe(0);
+      expect(runStatus(database, first)).toBe("cancelled");
+
+      expect((await pass(database, dataDir, async () => fakePage())).started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+      const second = listBrowserRuns(database, jobId).find((entry) => entry.status === "awaiting-approval")!;
+      approveRunSubmission(second.id, undefined, { database });
+      await expect(submitBrowserRun(second.id, { database, dataDir, submitWait, openPage: async () => unconfirmedPage(), applicationRecord: null }))
+        .rejects.toBeInstanceOf(SubmissionUnconfirmed);
+      const failedSecond = listBrowserRuns(database, jobId).find((entry) => entry.status === "failed")!;
+      expect(failedSecond.id).toBe(second.id);
+      refreshApplicationHolds(database, dataDir);
+      expect(storedActiveHolds(database, jobId)).toEqual([{ runId: failedSecond.id, reason: "possible-submission" }]);
+      expect(listApplicationReceiptAttempts(database).map((entry) => entry.runId)).not.toContain(first.id);
+
+      const box = fakeMailbox([northstarReceipt(database, failedSecond)]);
+      expect(await checkPendingSubmissionReceipts({ database, dataDir, connect: box.connect }))
+        .toEqual({ pending: 1, mailbox: "checked", confirmed: [{ jobId, runId: failedSecond.id, confirmation: RECEIPT_CONFIRMATION_TEXT }] });
+      expect(runStatus(database, failedSecond)).toBe("submitted");
+      expect(statusOf(database, jobId)).toBe("SUBMITTED");
+      database.close();
+
+      // A cancelled run with no reopened-unsubmitted event still counts as an attempt.
+      const other = disposableDatabase();
+      const cancelled = failedSubmit(other, { company: "Eastgate Labs", applicationUrl: "https://boards.greenhouse.io/eastgate/jobs/7" });
+      updateBrowserRun(other, cancelled.id, { status: "cancelled" });
+      expect(listApplicationReceiptAttempts(other).map((entry) => entry.runId)).toContain(cancelled.id);
+      other.close();
+    });
   });
 });
 
