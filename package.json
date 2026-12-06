@@ -128,7 +128,7 @@
     "test:browser-worker:oracle": "pnpm --filter @internship-agent/browser test:oracle:local",
     "test:outcomes:fast": "vitest --root . run testing-harness/outcomes/outcome-contracts.test.ts",
     "test:outcomes:local": "vitest --root . run testing-harness/outcomes/funnel.integration.test.ts",
-    "test:dashboard:fast": "vitest --root . run testing-harness/dashboard/style-contracts.test.ts",
+    "test:dashboard:fast": "vitest --root . run testing-harness/dashboard/style-contracts.test.ts testing-harness/dashboard/next-config-harness.test.ts",
     "test:browser:fixture": "tsx testing-harness/browser/fixture-run.ts",
     "test:browser:workday-account": "tsx testing-harness/browser/workday-account-run.ts",
     "test:browser:account-consent": "tsx testing-harness/browser/account-consent-run.ts",
@@ -146,6 +146,7 @@
     "test:browser:sign-in-session": "tsx testing-harness/browser/sign-in-session-run.ts",
     "test:harness": "node --test testing-harness/harness/*.test.mjs",
     "test:browser": "node testing-harness/browser/run.mjs",
+    "test:browser:runner": "node --test testing-harness/browser/runner-cleanup.test.mjs",
     "verify:fit:model": "tsx --env-file-if-exists=.env testing-harness/matching/semantic-fit-model.acceptance.ts"
   },
   "devDependencies": {

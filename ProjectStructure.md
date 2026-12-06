@@ -134,7 +134,7 @@ The candidate-owned graduate-internship exclusion is typed in `packages/domain`,
 
 ## `testing-harness`
 
-Manifest-driven agent verification. Pure tests, temporary-SQLite integration, browser workflows, runner support, and workflow self-tests are separated by tier and feature. `support/gate-slots.mjs` is the machine-wide gate-slot semaphore that `agent-finish.mjs` and the browser-tier suites `run.mjs` starts take a slot from (`INTERNSHIP_AGENT_GATE_SLOTS`, default 2), with lock files in the per-user temp directory.
+Manifest-driven agent verification. Pure tests, temporary-SQLite integration, browser workflows, runner support, and workflow self-tests are separated by tier and feature. `support/gate-slots.mjs` is the machine-wide gate-slot semaphore that `agent-finish.mjs` and the browser-tier suites `run.mjs` starts take a slot from (`INTERNSHIP_AGENT_GATE_SLOTS`, default 2), with lock files in the per-user temp directory. `support/process-group.mjs` (Track 182) runs a command as its own process group and stops a group (SIGTERM, then SIGKILL after a grace); `run.mjs` runs each suite that way, and `browser/run.mjs` passes its checkout as Next's root with Turbopack's dev cache off and, on SIGINT, SIGTERM, or SIGHUP, stops its seed, Playwright, and dev-server groups, restores `next-env.d.ts`, and reports `interrupted`.
 
 ## `docs/technical`
 

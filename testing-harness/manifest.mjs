@@ -11,7 +11,7 @@ export const suiteManifest = [
     mutation: "none",
     timeoutMs: 30_000,
     reportPrefixes: [],
-    description: "Manifest validation and change-aware feature selection; the public mirror's scrub (deny-list replacement, run-id masking, fail-closed leftover, file-name, and secret scans) and clone sync with a fictional deny-list; the lossless docs split (sentence lines, per-paragraph and per-bug files, round trip) and the docs layout (index-only TECHNICAL.md and BUGS.md, well-formed docs/technical and bugs files); the machine-wide gate slots (testing-harness/harness/gate-slots.test.mjs: take and release, a third waiter blocked until a release, dead-pid and reused-pid reclaim, release on a thrown error, an uncaught error, and SIGTERM, a nested gate and --no-wait taking no slot)."
+    description: "Manifest validation and change-aware feature selection; the public mirror's scrub (deny-list replacement, run-id masking, fail-closed leftover, file-name, and secret scans) and clone sync with a fictional deny-list; the lossless docs split (sentence lines, per-paragraph and per-bug files, round trip) and the docs layout (index-only TECHNICAL.md and BUGS.md, well-formed docs/technical and bugs files); the machine-wide gate slots (testing-harness/harness/gate-slots.test.mjs: take and release, a third waiter blocked until a release, dead-pid and reused-pid reclaim, release on a thrown error, an uncaught error, and SIGTERM, a nested gate and --no-wait taking no slot). The process-group helpers (testing-harness/harness/process-group.test.mjs, Track 182): a timed-out command's whole group stopped, SIGKILL after the grace for a group that ignores SIGTERM, a command that exits by itself left alone, a gone group, refused group ids, and a command that cannot start."
   },
   {
     id: "domain-contracts",
@@ -839,7 +839,7 @@ export const suiteManifest = [
     mutation: "none",
     timeoutMs: 30_000,
     reportPrefixes: [],
-    description: "Every class name the dashboard renders (both branches of conditionals, static template parts) has a stylesheet rule, and buttons without a class get a base style."
+    description: "Every class name the dashboard renders (both branches of conditionals, static template parts) has a stylesheet rule, and buttons without a class get a base style. Track 182 (testing-harness/dashboard/next-config-harness.test.ts): next.config.ts pins the workspace root and turns off Turbopack's dev cache only when the browser runner's INTERNSHIP_AGENT_NEXT_ROOT and INTERNSHIP_AGENT_NEXT_DEV_CACHE=off are set, and otherwise adds neither."
   },
   {
     id: "outcome-funnel",
@@ -1175,7 +1175,19 @@ export const suiteManifest = [
     mutation: "local-temporary",
     timeoutMs: 120_000,
     reportPrefixes: ["BROWSER_RUN_REPORT"],
-    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, skip and restore feedback, approvals on the application page, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh from Applications, the Review Queue's redirect to the answer inbox (Track 112), Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs that persist in the URL, and the two-click skip on the application page, and the answer inbox (sidebar order, answers kept across applications, one submit for all, and Track 111's check-all-that-apply checkboxes with None exclusive, submitted as one set), and the Missing info tab (Track 161: ranked rows, the self-identification count, the unmeasured note, and saving one answer through the inbox's action)."
+    description: "Seeded local dashboard: real/demo switching and isolation, resume and transcript uploads, resume entries and PDF preview, memory, evidence review, match analysis, skip and restore feedback, approvals on the application page, verification summaries, resume-variant usage labels and PDFs, and employer outcomes, bounded tab/page navigation and payload size, global resume refresh from Applications, the Review Queue's redirect to the answer inbox (Track 112), Jobs pagination that keeps the window position, country and minimum-pay filters on Jobs that persist in the URL, and the two-click skip on the application page, and the answer inbox (sidebar order, answers kept across applications, one submit for all, and Track 111's check-all-that-apply checkboxes with None exclusive, submitted as one set), and the Missing info tab (Track 161: ranked rows, the self-identification count, the unmeasured note, and saving one answer through the inbox's action). Its own next dev server compiles fresh with Next's workspace root pinned to the checkout, and the runner stops its process groups and restores next-env.d.ts on SIGINT, SIGTERM, or SIGHUP (Track 182)."
+  },
+  {
+    id: "browser-runner-cleanup",
+    features: ["agent-workflow", "dashboard", "profile", "verification"],
+    tier: "local",
+    script: "test:browser:runner",
+    requires: ["node", "pnpm"],
+    network: "local",
+    mutation: "local-temporary",
+    timeoutMs: 60_000,
+    reportPrefixes: [],
+    description: "Track 182: the real browser runner (testing-harness/browser/run.mjs) against a fake pnpm on PATH and a loopback fake server: on SIGTERM it stops its Playwright and server process groups (helper children included), removes its temporary data directory, restores next-env.d.ts after the fake server rewrote it, prints BROWSER_RUN_REPORT status interrupted with the signal, and exits 143; a passing run stops its server group; the server gets INTERNSHIP_AGENT_NEXT_ROOT (this checkout), INTERNSHIP_AGENT_NEXT_DEV_CACHE=off, and NEXT_DIST_DIR=.next-verify."
   },
   {
     id: "semantic-fit-model-smoke",

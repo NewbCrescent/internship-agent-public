@@ -1,11 +1,12 @@
-import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
+import { constants } from "node:os";
 import { performance } from "node:perf_hooks";
 
 import { HARNESS_REPORT_SCHEMA_VERSION, suiteManifest, validateSuiteManifest } from "./manifest.mjs";
 import { changedPaths, normalizeCliArgs, selectChangedFeatures } from "./support/agent-workflow.mjs";
 import { inspectPrerequisites } from "./support/agent-preflight.mjs";
 import { enterGate } from "./support/gate-slots.mjs";
+import { spawnGroup } from "./support/process-group.mjs";
 
 function parseArgs(argv) {
   const options = { tier: null, feature: null, changed: false, list: false, noWait: false };
@@ -33,34 +34,37 @@ function selectSuites(options, changedSelection) {
   });
 }
 
-let currentChild = null;
+// A timed-out suite's group gets this long after SIGTERM to clean up (the browser runner stops its own Playwright and
+// server groups) before SIGKILL.
+const SUITE_STOP_GRACE_MS = 20_000;
+
+let currentRun = null;
 function runSuite(suite, env) {
-  return new Promise((resolve) => {
-    const startedAt = performance.now();
-    let timedOut = false;
-    const child = spawn("pnpm", [suite.script], { stdio: "inherit", env });
-    currentChild = child;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      child.kill("SIGTERM");
-    }, suite.timeoutMs);
-    child.on("exit", (code, signal) => {
-      clearTimeout(timeout);
-      currentChild = null;
-      resolve({
-        id: suite.id,
-        script: suite.script,
-        status: timedOut ? "timed_out" : code === 0 ? "passed" : "failed",
-        exitCode: code,
-        signal,
-        durationMs: Math.round(performance.now() - startedAt)
-      });
-    });
-    child.on("error", (error) => {
-      clearTimeout(timeout);
-      currentChild = null;
-      resolve({ id: suite.id, script: suite.script, status: "failed", exitCode: null, durationMs: Math.round(performance.now() - startedAt), error: error.message });
-    });
+  const startedAt = performance.now();
+  // Track 182: each suite runs in its own process group, so a timeout stops pnpm, its shell, the suite's runner and their children, not only pnpm.
+  const run = spawnGroup("pnpm", [suite.script], { env, timeoutMs: suite.timeoutMs, graceMs: SUITE_STOP_GRACE_MS });
+  currentRun = run;
+  return run.done.then((outcome) => {
+    currentRun = null;
+    const result = {
+      id: suite.id,
+      script: suite.script,
+      status: outcome.error ? "failed" : outcome.timedOut ? "timed_out" : outcome.code === 0 ? "passed" : "failed",
+      exitCode: outcome.code,
+      signal: outcome.signal,
+      durationMs: Math.round(performance.now() - startedAt)
+    };
+    if (outcome.error) result.error = outcome.error;
+    if (outcome.stop) result.groupStop = outcome.stop;
+    return result;
+  });
+}
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    // Pass the signal to the running suite's whole group; enterGate's exit hook releases a held slot.
+    currentRun?.stop(signal);
+    process.exit(128 + (constants.signals[signal] ?? 1));
   });
 }
 
@@ -85,7 +89,7 @@ try {
       // reuses the slot its agent:finish parent holds); the wait is not part
       // of the suite's timeout.
       const gate = suite.tier === "browser"
-        ? await enterGate({ label: `verify ${suite.id}`, noWait: options.noWait, prefix: "[testing-harness]", onSignal: (signal) => currentChild?.kill(signal) })
+        ? await enterGate({ label: `verify ${suite.id}`, noWait: options.noWait, prefix: "[testing-harness]", onSignal: (signal) => currentRun?.stop(signal) })
         : null;
       process.stdout.write(`\n[testing-harness] ${suite.id}: pnpm ${suite.script}\n`);
       try {
