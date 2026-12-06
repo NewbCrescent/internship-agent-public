@@ -20,15 +20,35 @@ Fix (Track 184, `packages/browser/src/handshake-executor.ts`):
 Regression: scenario (ix) in `testing-harness/browser/site-navigation-run.ts` (`pnpm test:browser:site-navigation`) against `testing-harness/browser/fixtures/paylocity-address-type-aheads.html`: the labels read "Country", "State", and "City"; Country is kept with no key typed; State picks the one matching suggestion; and with that state not offered (`?states=short`) State is left unfilled ("no suggestion matched"), never guessed.
 
 Not fixed here (the same run's other open pauses, so this application still pauses after Track 184):
-- Four react-widgets dropdown lists did not keep the choice: `bugs/open/paylocity-react-widgets-dropdown-lists-did-not-keep-the-choice.md`.
-- Address Line 1 was read as a Yes/No list: `bugs/open/paylocity-address-line-1-type-ahead-was-read-as-a-yes-no-list.md`.
+- Four react-widgets dropdown lists did not keep the choice: `bugs/resolved/paylocity-react-widgets-dropdown-lists-did-not-keep-the-choice.md` (fixed in Track 187).
+- Address Line 1 was read as a Yes/No list: `bugs/open/paylocity-address-line-1-type-ahead-was-read-as-a-yes-no-list.md` (fixed in Track 187, awaiting a live run).
 - Desired Salary Type is held by rule.
 - The stale question-memory answers keyed to the glued labels stay as saved (they are the candidate's answers).
 
-fixture: modelled (react-select markup and behaviour reconstructed from run <run id>'s trace logs and screencast and the captured Address Line 1 region; the menu DOM was not captured)
+## Update 2026-12-06 (Track 187)
 
-Resolved once a live Paylocity run keeps Country and picks State.
+Live result (run <run id>, the retry after Track 184): the labels read "Country" and "State" with nothing glued, and the address Country was kept ("The site already shows this value") with no key typed into it.
+The address State paused again: "no suggestion matched" for the saved region.
+
+Cause (run <run id>'s trace and screencast, and Paylocity's public public-apply bundle read 2026-12-06):
+1. Paylocity's State is not react-select: the bundle draws it with Paylocity's own Select ("citrus" `InputSelectBase`), searchable, with `portal: true`.
+2. Its options are labelled by USPS code (`{label: "AL", name: "Alabama", value: "AL"}`, …) and searched by label, so typing a full state name finds nothing; the screencast shows the open State list with the single row "No Results Found", also for the lowercase name.
+3. Its list is a `div role="list"` with id `<input id>-dropdown-list-container`, drawn into the page body; its rows are `div role="listitem"` with ids `<input id>-select-row-<n>` and the label as title, selected on mousedown; an empty search shows one "No Results Found" row with no role and no id.
+4. So no suggestion source read anything: Track 184's react-select sources look for react-select ids near the input or `role="option"` items (trace calls 2736 to 2912 found nothing).
+Track 184's react-select model and its "abbreviation" refuted entry were wrong for Paylocity's State; that entry is withdrawn below.
+Country's list uses full names, so Country works by name.
+
+Fix (Track 187, `packages/browser/src/handshake-executor.ts`):
+- `suggestionsFor` also reads the `role="listitem"` rows of `#<input id>-dropdown-list-container` (page-wide, since the list is portaled), and its page-wide listbox source skips listboxes marked `aria-hidden="true"`.
+- `chooseSuggestion`: a State type-ahead (labels such as "State", "U.S. State", "State/Province") whose value finds no suggestion searches the value's other form (`usStateAlternate`: the code for a name, the name for a code) and takes only the suggestion equal to it (`matchSuggestion`, never a guess).
+- After a pick from that list, the pick counts as kept once the list is gone and the box (its input, or a single value beside it) shows the picked text.
+
+Regression: scenario (xi) in `testing-harness/browser/site-navigation-run.ts` (`pnpm test:browser:site-navigation`) against `testing-harness/browser/fixtures/paylocity-application-lists.html`: State (USPS-code rows in a body-level `role="list"`) is picked by the state's code for a saved region planned as the full name, and with that state not offered (`?states=short`) it is left unfilled ("no suggestion matched"), never guessed.
+
+fixture: modelled (Track 184: react-select reconstructed from run <run id>; Track 187: Paylocity's own Select modelled from its public bundle read 2026-12-06 and run <run id>'s trace and screencast; the open list's DOM was not captured)
+
+Resolved once a live Paylocity run picks State (labels and Country were confirmed live in run <run id>).
 
 ## Refuted causes
 - The saved answers were not used because the glued labels were not recognized. Evidence: run <run id>'s trace typed the saved value into Country (call@870); question memory held answers keyed to the glued labels, created 01:05Z before the run.
-- The option list offered no exact match (an abbreviation or a longer name). Evidence: no option was ever read: every suggestion source returned [] (trace calls 876, 882, 884), while the screencast shows the open country list.
+- Paylocity's Country and State are react-select type-aheads whose options carry react-select-<instance>-option-<n> ids near the input (Track 184's model). Evidence: Paylocity's public public-apply bundle (read 2026-12-06) draws State with its own Select (portal: true, rows role="listitem" id "<input id>-select-row-<n>", options labelled by USPS code), run <run id>'s lookups by react-select ids found nothing (trace calls 2736 to 2912), and its screencast shows that list open with "No Results Found".

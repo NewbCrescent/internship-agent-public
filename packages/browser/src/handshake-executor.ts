@@ -44,6 +44,7 @@ import {
   type AshbySubmitState
 } from "./ats/ashby-submit";
 import { classifyFieldRole, isSensitiveRole } from "./ats/field-roles";
+import { usStateAlternate } from "./ats/us-states";
 import { matchSuggestion } from "./autofill-planner";
 import { createCandidateSurface, type CandidateSurface } from "./candidate-surface";
 import { findCaptchaTokenIn, findVisibleChallengeIn, isTurnstileFrameSource, SubmissionChallenged, SubmissionRefused, type VisibleChallenge } from "./challenge";
@@ -2139,7 +2140,10 @@ function idSelector(id: string): string {
  * The suggestions a type-ahead input shows, in order: the listbox its
  * aria-controls/aria-owns names (its `role="option"` items, then its
  * `role="gridcell"` items: Oracle's grid release, Track 103), react-select's options for its id, (Track 184)
- * react-select options (`react-select-<instance>-option-<n>`) within six ancestors of the input, Ashby's
+ * react-select options (`react-select-<instance>-option-<n>`) within six ancestors of the input, (Track 187)
+ * the rows (`role="listitem"`) of Paylocity's own Select list, drawn into the page body as
+ * `#<input id>-dropdown-list-container`, react-select menus and open listboxes on the page (never a listbox marked
+ * `aria-hidden="true"`: a react-widgets list just closed stays drawn), Ashby's
  * location suggestion rows, Lever's `.dropdown-results` entries in its
  * question, then options near it.
  */
@@ -2156,7 +2160,9 @@ async function suggestionsFor(page: Page, input: Locator): Promise<Locator[]> {
   if (attributes.id) sources.push(page.locator(`[id^="react-select-${cssValue(attributes.id)}-option-"]`));
   // (Track 184) react-select names its options by its instance id, not the input's (Paylocity's inline menu): its options near the input.
   sources.push(input.locator("xpath=ancestor::*[position() <= 6]").locator('[id^="react-select-"][id*="-option-"]'));
-  sources.push(page.locator('[class*="select__menu"] [role="option"], [role="listbox"] [role="option"]'));
+  // (Track 187) Paylocity's own Select (its live Country and State) portals its list into the page body.
+  if (attributes.id) sources.push(page.locator(`[id="${cssValue(attributes.id)}-dropdown-list-container"] [role="listitem"]`));
+  sources.push(page.locator('[class*="select__menu"] [role="option"], [role="listbox"]:not([aria-hidden="true"]) [role="option"]'));
   sources.push(page.locator(".ashby-application-form-input-autocomplete-popup-result"));
   sources.push(input.locator("xpath=ancestor::*[self::li or self::label][1]").locator(".dropdown-results > *"));
   sources.push(input.locator("xpath=ancestor::*[position() <= 5]").locator('[role="option"]'));
@@ -2192,6 +2198,9 @@ function streetLabelOf(label: string): string {
   return label.toLocaleLowerCase("en-US").replace(/\(optional\)/g, "").replace(/[*:]/g, "").replace(/\s+/g, " ").trim();
 }
 
+/** (Track 187) "State", "U.S. State", "State/Province", "State or Territory": the labels (streetLabelOf) whose type-ahead may list US states by USPS code. */
+const STATE_LABEL = /^(?:(?:u\.?s\.? )?state|state ?\/ ?province|state or province|state ?\/ ?territory|state or territory)$/;
+
 /**
  * Types the saved value into a type-ahead field and picks the suggestion
  * that matches it exactly or uniquely (matchSuggestion). A "City, Region"
@@ -2214,6 +2223,15 @@ function streetLabelOf(label: string): string {
  * (settleOracleGeography). (Track 184) A react-select drawn without a
  * classNamePrefix (Paylocity) counts a pick as kept once its single value
  * shows beside the input, which react-select leaves empty.
+ * (Track 187) A plain-text street type-ahead (not react-select, not an Oracle
+ * list: Paylocity's Address Line 1) takes the typed saved street, never a
+ * suggestion, when the box still shows it after the agent leaves it; otherwise
+ * the suggestion rules apply. A State type-ahead whose value finds no
+ * suggestion searches the value's other form (a USPS code for a state name, the
+ * name for a code: Paylocity's State lists codes) and takes only the
+ * suggestion equal to it. A pick from Paylocity's own Select list
+ * (`#<input id>-dropdown-list-container`) counts as kept once that list is
+ * gone and the box shows the picked text.
  */
 async function chooseSuggestion(page: Page, input: Locator, field: BrowserField, value: string): Promise<void> {
   await settleOpenMenus(page);
@@ -2230,6 +2248,22 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     if ((await input.inputValue({ timeout: 5_000 }).catch(() => "")) === value) return;
     throw new FieldUnfillable("the site did not keep the typed address");
   }
+  if (box === "other" && field.kind !== "select" && STREET_ADDRESS_LABEL.test(streetLabelOf(field.label))) {
+    // (Track 187) A street suggestion is a whole formatted address (Paylocity's Address Line 1 sets Line 1 to the
+    // suggestion's text; matchSuggestion's whole-word prefix rule would even pick "<street>, <city>, <state> <zip>" for
+    // "<street>"), so a plain street type-ahead takes the typed saved street, never a suggestion. No Escape, as for Oracle Maps.
+    const plain = await input.evaluate((element) => element instanceof HTMLInputElement && !element.readOnly
+      && (element.type === "text" || element.type === "search")
+      && !element.closest('[class*="select__control"]')
+      && !/(?:^|\s)select__input(?:\s|$)/.test(element.className)
+      && !(element.getAttribute("aria-describedby") ?? "").includes("react-select-")).catch(() => false);
+    if (plain) {
+      await input.fill(value, { timeout: 10_000 });
+      await input.blur().catch(() => undefined);
+      await page.waitForTimeout(600);
+      if ((await input.inputValue({ timeout: 5_000 }).catch(() => "")) === value) return;
+    }
+  }
   if (geography) {
     // (Track 104) Oracle filled this list from a lower list's row (a ZIP row sets City, County, and State): it is kept, since
     // choosing it again could clear the lists below it.
@@ -2241,7 +2275,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
   // (Track 104) An Oracle geography list is searched by its own place name: "95999, Fixtureville" types "95999" and is
   // matched whole first (the row naming the saved city), else by the typed piece alone (the one row starting with it).
   const geographyFallback = geography && value.includes(",") ? value.slice(0, value.indexOf(",")).trim() || null : null;
-  const search = async (typed: string, wanted: string = value): Promise<{ source: Locator; index: number } | null> => {
+  const search = async (typed: string, wanted: string = value): Promise<{ source: Locator; index: number; text: string } | null> => {
     await input.fill("", { timeout: 10_000 });
     await input.pressSequentially(typed, { delay: 40, timeout: 10_000 });
     // (Track 104) Oracle searches 500 ms after the last key; rows shown before that are the previous ones.
@@ -2249,7 +2283,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     const sources = await suggestionsFor(page, input);
     const started = Date.now();
     let deadline = started + 6_000;
-    let found: { source: Locator; index: number } | null = null;
+    let found: { source: Locator; index: number; text: string } | null = null;
     while (!found && Date.now() < deadline) {
       for (const source of sources) {
         const texts = (await source.allInnerTexts().catch(() => [] as string[])).map((text) => text.replace(/\s+/g, " ").trim());
@@ -2258,7 +2292,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
         const match = matchSuggestion(wanted, texts)
           ?? (geographyFallback !== null && wanted === value ? matchSuggestion(geographyFallback, texts) : null);
         if (match !== null) {
-          found = { source, index: texts.indexOf(match) };
+          found = { source, index: texts.indexOf(match), text: match };
           break;
         }
       }
@@ -2290,11 +2324,16 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     return [];
   };
   const candidates: string[] = [];
+  // (Track 187) A State list may name US states by USPS code (Paylocity's State: "OR" for "Oregon"), or the reverse.
+  const stateAlternate = geographyFallback === null && STATE_LABEL.test(streetLabelOf(field.label)) && !value.includes(",")
+    ? usStateAlternate(value)
+    : null;
   if (geographyFallback !== null) {
     // (Track 104) Only the first piece is typed into an Oracle geography list; the whole value is still what is matched.
     candidates.push(geographyFallback);
   } else {
     candidates.push(value);
+    if (stateAlternate !== null && !candidates.includes(stateAlternate)) candidates.push(stateAlternate);
     const hyphenated = value.replace(/,\s*/g, " - ");
     if (hyphenated !== value) candidates.push(hyphenated);
     for (const term of promptSearchTerms(value)) {
@@ -2303,9 +2342,10 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     const city = value.includes(",") ? value.slice(0, value.indexOf(",")).trim() : "";
     if (city && !candidates.includes(city)) candidates.push(city);
   }
-  let picked: { source: Locator; index: number } | null = null;
+  let picked: { source: Locator; index: number; text: string } | null = null;
   for (const term of candidates) {
-    picked = await search(term);
+    // (Track 187) The state's other form is matched against itself ("or" takes the suggestion "OR"), never guessed.
+    picked = await search(term, term === stateAlternate ? stateAlternate : value);
     if (picked) break;
   }
   if (!picked && isHearAboutQuestion(field.label)) {
@@ -2335,7 +2375,33 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     await input.blur().catch(() => undefined);
     throw new FieldUnfillable(`no suggestion matched "${shown}"`);
   }
+  // (Track 187) Paylocity's own Select: its list is drawn in the page body while open.
+  const inputId = await input.evaluate((element) => element.id).catch(() => "");
+  const citrusList = inputId ? page.locator(idSelector(`${inputId}-dropdown-list-container`)) : null;
+  const citrus = citrusList !== null && (await citrusList.count().catch(() => 0)) > 0;
   await picked.source.nth(picked.index).click({ timeout: 5_000 });
+  if (citrus && citrusList) {
+    // (Track 187) A pick from Paylocity's Select is kept once its list is gone and the box (its input, or a single value
+    // beside it) shows the picked text.
+    const wantedText = choiceText(picked.text);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const open = await citrusList.first().isVisible().catch(() => false);
+      const boxText = open ? "" : await input.evaluate((element) => {
+        const own = (element as HTMLInputElement).value.trim();
+        if (own) return own;
+        let node: Element | null = element.parentElement;
+        for (let depth = 0; node && depth < 4 && node !== document.body; depth += 1, node = node.parentElement) {
+          if (Array.from(node.querySelectorAll('input:not([type="hidden"]), select, textarea')).some((other) => other !== element)) break;
+          const shown = node.querySelector('[class*="single-value"], [class*="singleValue"]');
+          if (shown) return (shown.textContent ?? "").trim();
+        }
+        return "";
+      }).catch(() => "");
+      if (!open && boxText && choiceText(boxText) === wantedText) return;
+      await page.waitForTimeout(200);
+    }
+    throw new FieldUnfillable("the site did not keep the suggestion");
+  }
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const kept = await input.evaluate((element) => {
       const single = element.closest('[class*="select__control"]')?.querySelector('[class*="single-value"]');
@@ -2473,7 +2539,10 @@ function oracleAddressBoxIn(element: Element): "geography" | "maps" | "other" {
  * reads its options, and closes it: the visible `role="option"` items (or the
  * `role="gridcell"` items of Oracle's grid release, Track 103) of the listbox its
  * aria-controls/aria-owns names (on it or its ancestors), else the `role="option"` items of the one
- * visible `role="listbox"` on the page. Then Escape, the focus leaves the
+ * visible `role="listbox"` on the page. (Track 187) That page-wide listbox is never one marked `aria-hidden="true"`
+ * (or inside such an element) or drawn inside a `role="combobox"` element (a react-widgets list just closed stays
+ * drawn), and an editable `aria-autocomplete` type-ahead naming a list that is not on the page has none (Paylocity's
+ * Address Line 1 read another list's options, run <run id>). Then Escape, the focus leaves the
  * active element, and up to 1 s for the list to hide. Opening a list saves
  * nothing. Never throws.
  */
@@ -2494,8 +2563,15 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
           break;
         }
       }
-      if (!listbox) {
-        const visible = page.locator('[role="listbox"]').filter({ visible: true });
+      // (Track 187) An editable type-ahead naming a list that is not on the page (Paylocity's Address Line 1 draws its
+      // suggestion list only once something is typed) has no page-wide fallback: another list is never its options.
+      const ownListAbsent = !listbox && await control.evaluate((element, named) => element instanceof HTMLInputElement && !element.readOnly
+        && /^(?:list|both)$/i.test(element.getAttribute("aria-autocomplete") ?? "")
+        && named.length > 0 && named.every((id) => !document.getElementById(id)), ids).catch(() => false);
+      if (!listbox && !ownListAbsent) {
+        const visible = page
+          .locator('[role="listbox"]:not([aria-hidden="true"]):not([aria-hidden="true"] [role="listbox"]):not([role="combobox"] [role="listbox"])')
+          .filter({ visible: true });
         if ((await visible.count().catch(() => 0)) === 1) {
           const options = visible.locator('[role="option"]').filter({ visible: true });
           if ((await options.count().catch(() => 0)) > 0) {
@@ -2537,8 +2613,13 @@ async function readAriaListOptions(page: Page, control: Locator): Promise<string
  * not keep it is closed before it is reported unfillable (Track 103).
  * (Track 148) An option click that timed out counts when the control has
  * changed to show the option (clickBareList's `landed`).
+ * (Track 187) An input-less list shows its choice as its text outside any
+ * listbox or option drawn inside it (Paylocity's react-widgets DropdownList:
+ * the choice in `.rw-input`, its `ul role="listbox"` inside the widget), and a
+ * lone "--" is no choice.
  */
 async function chooseComboboxOption(page: Page, control: Locator, field: BrowserField, option: string): Promise<void> {
+  await ensureNameShim(page).catch(() => undefined);
   const shown = () => control.evaluate((element) => {
     const box = element.closest('[class*="select__control"]');
     return {
@@ -2546,15 +2627,24 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
       multi: Array.from(box?.querySelectorAll('[class*="multi-value__label"]') ?? []).map((chip) => chip.textContent?.trim() ?? ""),
       // A bare ARIA list (Eightfold's Octuple Select) shows the chosen option's text as the input's value; (Track 151)
       // Rippling's input-less `div role="combobox"` shows it as its own text, which reads empty while it shows only its
-      // aria-label or a "Select" placeholder.
+      // aria-label or a "Select" placeholder. (Track 187) Only its text outside a listbox or option drawn inside it:
+      // Paylocity's react-widgets DropdownList shows its choice in `.rw-input` and draws its `ul role="listbox"` inside
+      // the widget; a lone "--" is no choice.
       value: element instanceof HTMLInputElement
         ? element.value.replace(/\s+/g, " ").trim()
         : !box && element.getAttribute("role") === "combobox" && !(element instanceof HTMLSelectElement)
           && !(element instanceof HTMLTextAreaElement) && !(element instanceof HTMLButtonElement)
           ? (() => {
-            const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+            const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+            let outside = "";
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+              const list = node.parentElement?.closest('[role="listbox"], [role="option"]');
+              if (list && element.contains(list) && list !== element) continue;
+              outside += node.textContent ?? "";
+            }
+            const text = outside.replace(/\s+/g, " ").trim();
             const aria = (element.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
-            return text === aria || /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select)$/i.test(text) ? "" : text;
+            return text === aria || /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select|-{1,4})$/i.test(text) ? "" : text;
           })()
           : ""
     };
@@ -3498,8 +3588,8 @@ export function collectControlsIn(root: Element): RawControl[] {
     (Array.from(root.querySelectorAll(`input[type="${type}"]`)) as HTMLInputElement[]).filter((box) => box.name === name);
   const groupsDone = new Set<Element>();
   const namesDone = new Set<string>();
-  /** (Track 151) A list's placeholder text ("Select", "Select...", "Choose one"): never its label or its value. */
-  const PICK_PLACEHOLDER = /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select)$/i;
+  /** (Track 151) A list's placeholder text ("Select", "Select...", "Choose one", (Track 187) a lone "--"): never its label or its value. */
+  const PICK_PLACEHOLDER = /^(?:select|select\s*(?:\.\.\.|…)|choose(?: one)?|please select|-{1,4})$/i;
   /**
    * (Track 156) How many ancestors listQuestion reads for the question written before a list nothing nearer names: on
    * APEX Analytix's live form (read-only capture 2026-12-04, run <run id>) Rippling's input-less list sits one wrapper
@@ -3510,6 +3600,20 @@ export function collectControlsIn(root: Element): RawControl[] {
   const hiddenWidget = (element: Element): boolean => Boolean(element.closest('[aria-hidden="true"]'))
     || element.getClientRects().length === 0 || getComputedStyle(element).visibility === "hidden";
   /**
+   * (Track 187) An element's text outside any `role="listbox"` / `role="option"` element drawn inside it: Paylocity's
+   * react-widgets DropdownList draws its `ul role="listbox"` inside the widget, beside the choice it shows (`.rw-input`).
+   */
+  const textOutsideLists = (element: Element): string => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let outside = "";
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const list = node.parentElement?.closest('[role="listbox"], [role="option"]');
+      if (list && element.contains(list) && list !== element) continue;
+      outside += node.textContent ?? "";
+    }
+    return collapse(outside);
+  };
+  /**
    * (Track 151) Rippling's input-less list: a `div role="combobox"` (aria-haspopup=listbox, aria-label "Select") whose
    * options are drawn only while it is open (Track 37's capture note; APEX Analytix run <run id>'s trace, 2026-12-04;
    * the fixture is modelled). Read as a list ("readonly" listbox: collectControls opens it for its options) labelled by its
@@ -3518,6 +3622,8 @@ export function collectControlsIn(root: Element): RawControl[] {
    * box, a wrapper around an input (an ARIA 1.1 combobox, read through its input), or react-select's.
    * (Track 156) When nothing within six ancestors names it, the question written before it is read up to
    * LIST_QUESTION_LEVELS ancestors up (APEX Analytix's live list sits one wrapper deeper than Track 151 modelled).
+   * (Track 187) Its shown value is its text outside a listbox drawn inside it (textOutsideLists), so Paylocity's
+   * react-widgets DropdownList reads its `.rw-input` choice, never its options, and a lone "--" reads as no value.
    */
   const listQuestion = (element: Element): RawControl | null => {
     if (hiddenWidget(element) || inSignupBox(element)) return null;
@@ -3536,7 +3642,7 @@ export function collectControlsIn(root: Element): RawControl[] {
       || (near ? questionLabelNear(element, max) : "")
       || (deeper?.text ? questionBefore(element, max, LIST_QUESTION_LEVELS).text : "") || "";
     const fullRaw = fullerLabel(rawLabel, readLabel);
-    const shown = collapse(element.textContent);
+    const shown = textOutsideLists(element);
     return {
       tag: "select",
       id: element.id || undefined,

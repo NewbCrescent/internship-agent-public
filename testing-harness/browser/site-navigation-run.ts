@@ -61,7 +61,17 @@
  * address, whose board then redirects in a loop (DriveWealth's chain, read 2026-12-06, Track 186; board and job
  * fictional; served over http by a local server both Greenhouse hosts resolve to), makes gotoNoticingClosedJobRedirect
  * throw ClosedJobRedirect naming that hop over Chromium's net::ERR_TOO_MANY_REDIRECTS, a loop with no error=true hop
- * rethrows Playwright's own error, and an error=true board that opens is no error. No followed page reaches another site.
+ * rethrows Playwright's own error, and an error=true board that opens is no error. (xi) (Track
+ * 187) Paylocity's react-widgets DropdownLists (shaped from run <run id>'s stop
+ * captures) read their own options ("--", "Yes", "No") and no shown value for
+ * "--", and a pick the widget shows counts as kept; Address Line 1 (an
+ * `input role="combobox"` whose suggestion list is drawn only once typed) reads
+ * as a text type-ahead, never borrowing a closed list's options, and keeps the
+ * typed street without a suggestion picked; State, Paylocity's own Select
+ * (modelled from its public bundle: USPS-code options in a body-level
+ * `role="list"`), is picked by the state's code, and with that state not
+ * offered is left unfilled ("no suggestion matched"), never guessed. No followed
+ * page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
  */
@@ -88,7 +98,8 @@ import {
   readClosedPostingNotice,
   recognizeCurrentForm,
   ripplingClosedPostingNotice,
-  siteWallReason
+  siteWallReason,
+  textMessageConsentDecision
 } from "@internship-agent/browser";
 
 const PREFIX = "internship-agent-site-navigation-";
@@ -100,6 +111,8 @@ const PAYLOCITY_POSTING = "https://recruiting.paylocity.com/Recruiting/Jobs/Deta
 const PAYLOCITY_APPLY = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000001";
 /** (Track 184) Paylocity's address block with react-select Country and State type-aheads (`?states=short` drops the wanted state). */
 const PAYLOCITY_TYPE_AHEADS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003";
+/** (Track 187) Paylocity's react-widgets lists, Address Line 1 type-ahead, and its own State Select of USPS codes (`?states=short` drops OR). */
+const PAYLOCITY_LISTS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004";
 const SMARTRECRUITERS_POSTING = "https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern";
 const ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001";
 const LATE_ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10002";
@@ -160,6 +173,7 @@ async function main(): Promise<void> {
       "recruiting.paylocity.com/Recruiting/Jobs/Details/1000001": fixture("paylocity-posting.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000001": fixture("paylocity-application.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003": fixture("paylocity-address-type-aheads.html"),
+      "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004": fixture("paylocity-application-lists.html"),
       "jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern": fixture("smartrecruiters-share-posting.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001": fixture("oracle-candidate-experience.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email": fixture("oracle-apply-email.html"),
@@ -549,6 +563,64 @@ async function main(): Promise<void> {
       await shortTab.close();
     }
 
+    // (xi) (Track 187) Paylocity's react-widgets lists read and kept, Address Line 1 typed as a type-ahead, State picked by its USPS code.
+    {
+      type ListsState = {
+        values: { sms: string | null; worked: string | null; address: string; state: string | null };
+        picked: { address: boolean };
+      };
+      const listsProfile = { ...PROFILE, addressLine1: "100 Fixture Way", addressCity: "Fixtureville", addressRegion: "OR", addressCountry: "United States" };
+      const tab = await open(PAYLOCITY_LISTS);
+      const page = createApplicationPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = (id: string) => form.fields.find((candidate) => candidate.id === id);
+      const worked = field("info.haveYouWorkedWithUsBefore");
+      check(worked?.kind === "select" && JSON.stringify(worked.options) === JSON.stringify(["--", "Yes", "No"]) && !worked.currentValue,
+        `Paylocity worked-before read: ${JSON.stringify(worked)}`);
+      const sms = field("info.smsOptedIn");
+      check(JSON.stringify(sms?.options) === JSON.stringify(["--", "Yes*", "No"]) && !sms?.currentValue, `Paylocity SMS read: ${JSON.stringify(sms)}`);
+      const line1 = field("public-site-address-address-1");
+      check(line1?.label === "Address Line 1" && line1.kind === "text" && line1.widget === "autocomplete" && !line1.options?.length,
+        `Paylocity Address Line 1 read: ${JSON.stringify(line1)}`);
+      check(field("public-site-address-us-state")?.label === "State", `Paylocity State read: ${JSON.stringify(field("public-site-address-us-state"))}`);
+      const plan = planAutofill(form, { profile: listsProfile, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID });
+      const byId = (id: string) => plan.decisions.find((decision) => decision.fieldId === id);
+      const line1Decision = byId("public-site-address-address-1");
+      const stateDecision = byId("public-site-address-us-state");
+      const workedDecision = byId("info.haveYouWorkedWithUsBefore");
+      check(line1Decision?.action === "choose" && line1Decision.value === "100 Fixture Way", `Paylocity Address Line 1 decision: ${JSON.stringify(line1Decision)}`);
+      check(stateDecision?.action === "choose" && stateDecision.value === "Oregon", `Paylocity State decision: ${JSON.stringify(stateDecision)}`);
+      // The SMS question ("during the hiring process") is decided by the candidate's text-message rule (2026-11-20): texts about this application take Yes.
+      const smsDecision = byId("info.smsOptedIn");
+      const smsRule = sms ? textMessageConsentDecision(sms) : null;
+      check(smsRule?.action === "choose" && smsRule.value === "Yes*" && smsDecision?.action === "choose" && smsDecision.value === "Yes*"
+        && smsDecision.basis === null && smsDecision.reason === smsRule.reason && !plan.pauses.some((pause) => pause.fieldId === "info.smsOptedIn"),
+        `Paylocity SMS decision: ${JSON.stringify(smsDecision)}, rule ${JSON.stringify(smsRule)}`);
+      const decisions = [smsDecision, line1Decision, stateDecision, workedDecision ? { ...workedDecision, action: "choose" as const, value: "No", reason: "fixture", pause: null } : undefined]
+        .filter((decision): decision is NonNullable<typeof decision> => decision !== undefined);
+      check(decisions.length === 4, `Paylocity lists decisions missing: ${JSON.stringify(decisions.map((decision) => decision.fieldId))}`);
+      const applied = await applyDecisions(page, form, decisions, () => null);
+      check(applied.unfilled.length === 0, `Paylocity lists unfilled: ${JSON.stringify(applied.unfilled)}`);
+      const state = await tab.evaluate(() => (window as unknown as { fixture: ListsState }).fixture);
+      check(state.values.address === "100 Fixture Way" && state.picked.address === false && state.values.state === "OR"
+        && state.values.worked === "No" && state.values.sms === "Yes*", `Paylocity lists state: ${JSON.stringify(state)}`);
+      await tab.close();
+
+      // Strictness: with OR not offered, State is left unfilled, never guessed.
+      const shortTab = await open(`${PAYLOCITY_LISTS}?states=short`);
+      const shortPage = createApplicationPage(shortTab);
+      const shortForm = await recognizeCurrentForm(shortPage);
+      const shortPlan = planAutofill(shortForm, { profile: listsProfile, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID });
+      const shortState = shortPlan.decisions.filter((decision) => decision.fieldId === "public-site-address-us-state");
+      check(shortState.length === 1, `Paylocity short lists State decision: ${JSON.stringify(shortState)}`);
+      const shortApplied = await applyDecisions(shortPage, shortForm, shortState, () => null);
+      const stateUnfilled = shortApplied.unfilled.find((entry) => entry.fieldId === "public-site-address-us-state");
+      check(stateUnfilled !== undefined && /no suggestion matched/.test(stateUnfilled.reason), `Paylocity short lists State unfilled: ${JSON.stringify(shortApplied.unfilled)}`);
+      const shortValues = await shortTab.evaluate(() => (window as unknown as { fixture: ListsState }).fixture);
+      check(shortValues.values.state === null, `Paylocity short lists State picked: ${JSON.stringify(shortValues)}`);
+      await shortTab.close();
+    }
+
     const thirdParty = documentRequests.filter((href) => {
       const host = new URL(href).hostname;
       return ![
@@ -627,7 +699,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":16}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":17}`);
 }
 
 main().catch((error) => {

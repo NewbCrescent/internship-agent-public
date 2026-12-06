@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Robotics Software Intern - Fixture Pay Robotics</title>
+<style>
+  .form-group { margin: 24px 0 12px; }
+  .rw-dropdownlist { position: relative; width: 320px; border: 1px solid #999; min-height: 32px; cursor: pointer; }
+  .rw-dropdownlist-picker { position: absolute; right: 4px; top: 6px; width: 16px; height: 16px; }
+  .rw-input { padding: 6px 8px; }
+  .rw-popup-container { position: absolute; top: 100%; left: 0; right: 0; z-index: 5; display: none; }
+  .rw-popup-container.fx-drawn { display: block; }
+  .rw-popup-container.rw-popup-animating { opacity: 0; pointer-events: none; }
+  .rw-popup { background: #fff; border: 1px solid #999; }
+  .rw-list { list-style: none; margin: 0; padding: 0; }
+  .rw-list-option { padding: 4px 8px; }
+  .fx-fake-placeholder { color: #888; position: absolute; padding: 6px 8px; pointer-events: none; }
+  .fx-state-box { position: relative; width: 320px; border: 1px solid #999; }
+  .fx-state-box input { width: 300px; border: 0; padding: 6px 8px; background: transparent; }
+  .fx-body-list { position: absolute; background: #fff; border: 1px solid #999; width: 320px; z-index: 10; }
+  .fx-body-list > div { padding: 4px 8px; cursor: pointer; }
+</style>
+</head>
+<body>
+  <!--
+    (Track 187) A synthetic Paylocity application section ("Fixture Pay Robotics", job 1000004). Every name, host, and value
+    is fictional. Provenance:
+    - The two react-widgets DropdownLists (`div role="combobox"` `.rw-dropdownlist`, the choice in `.rw-input`, the
+      `ul role="listbox"` drawn inside the widget) and the Address Line 1 region (`input role="combobox"` naming an
+      autocomplete list that is drawn only when there are suggestions) are shaped from Paylocity run <run id>'s stop
+      captures of 2026-12-06 (scrubbed DOM shapes); their opening and picking follow that run's trace: open, the widget
+      names its listbox by aria-owns; closed, the listbox is aria-hidden="true" and its popup stays drawn
+      (`rw-popup-animating`, transparent), so Playwright still counts it visible, as the real one was.
+    - The suggestion list of Address Line 1 (`#<id>-autocomplete-list`, items `#<id>-autocomplete-item-<n>`; a picked
+      suggestion sets Line 1 to the suggestion's whole text, typed text is kept) is modelled from Paylocity's public
+      public-apply bundle (read 2026-12-06).
+    - State is modelled from that bundle (Paylocity's own "citrus" Select, not react-select): options labelled by USPS
+      code, searched by label, a body-level `div role="list"` `#<input id>-dropdown-list-container` with rows
+      `div role="listitem"` `#<input id>-select-row-<n>` picked on mousedown, "No Results Found" (no role, no id) when
+      nothing matches, rows rebuilt 300 ms after the last key. The open list's DOM was not captured.
+    `?states=short` drops the wanted state (OR).
+  -->
+  <main>
+    <form onsubmit="return false">
+      <div class="section">
+        <h1>Robotics Software Intern</h1>
+        <div class="form-group form-required"><label>We may use SMS during the hiring process. Do you give us permission to text you?<span><em>(required)</em></span></label><div class=""><div id="info.smsOptedIn" role="combobox" aria-expanded="false" aria-haspopup="true" aria-busy="false" aria-live="polite" aria-disabled="false" tabindex="0" class="rw-dropdownlist rw-widget" data-fixture="sms"><span tabindex="-1" title="open dropdown" aria-label="open dropdown" class="rw-dropdownlist-picker rw-select rw-btn"><span aria-hidden="true" class="rw-i rw-i-caret-down"></span></span><div class="rw-input">--</div><div class="rw-popup-container"><div class="rw-popup rw-widget"><ul id="info.smsOptedIn__listbox" tabindex="-1" class="rw-list" role="listbox" aria-live="false" aria-labelledby="info.smsOptedIn" aria-hidden="true"><li role="option" tabindex="-1" class="rw-list-option" id="info.smsOptedIn__listbox__option__0">--</li><li role="option" tabindex="-1" class="rw-list-option" id="info.smsOptedIn__listbox__option__1">Yes*</li><li role="option" tabindex="-1" class="rw-list-option" id="info.smsOptedIn__listbox__option__2">No</li></ul></div></div></div></div><div class="type-footnote">*By selecting Yes, I consent to receive informational recruiting texts from Fixture Pay Robotics.</div></div>
+        <div data-automation-id="public-site-address-address-1-wrapper"><div><label for="public-site-address-address-1" data-automation-id="public-site-address-address-1-label"><span data-automation-id="public-site-address-address-1-label-span">Address Line 1</span><div><div><div aria-live="polite" id="public-site-address-address-1-status-a" role="status"></div><div aria-live="polite" id="public-site-address-address-1-status-b" role="status"></div></div><input data-automation-id="public-site-address-address-1" aria-controls="public-site-address-address-1-autocomplete-list" aria-expanded="false" aria-autocomplete="list" autocomplete="off" role="combobox" id="public-site-address-address-1" maxlength="50" required type="text"></div></label></div></div>
+        <div class="form-group">
+          <label for="public-site-address-city" data-automation-id="public-site-address-city-label"><span>City</span><div><input id="public-site-address-city" type="text" required></div></label>
+        </div>
+        <div class="form-group">
+          <div data-automation-id="public-site-address-us-state-wrapper"><label for="public-site-address-us-state"><span>State</span><div class="fx-state-box" aria-owns="public-site-address-us-state-dropdown-list-container" aria-haspopup="listbox" aria-expanded="false"><div class="fx-fake-placeholder">Select a state</div><input id="public-site-address-us-state" type="text" tabindex="0" maxlength="250" autocorrect="off" spellcheck="false" autocapitalize="none" aria-autocomplete="list" class="css-8nrzws" required value=""></div></label></div>
+        </div>
+        <div class="form-group"><label>Have you worked with us before?</label><div class=""><div id="info.haveYouWorkedWithUsBefore" role="combobox" aria-expanded="false" aria-haspopup="true" aria-busy="false" aria-live="polite" aria-disabled="false" tabindex="0" class="rw-dropdownlist rw-widget" data-fixture="worked"><span tabindex="-1" title="open dropdown" aria-label="open dropdown" class="rw-dropdownlist-picker rw-select rw-btn"><span aria-hidden="true" class="rw-i rw-i-caret-down"></span></span><div class="rw-input">--</div><div class="rw-popup-container"><div class="rw-popup rw-widget"><ul id="info.haveYouWorkedWithUsBefore__listbox" tabindex="-1" class="rw-list" role="listbox" aria-live="false" aria-labelledby="info.haveYouWorkedWithUsBefore" aria-hidden="true"><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__0">--</li><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__1">Yes</li><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__2">No</li></ul></div></div></div></div></div>
+      </div>
+    </form>
+  </main>
+  <script>
+    (() => {
+      const short = new URLSearchParams(location.search).get("states") === "short";
+      window.fixture = { values: { sms: null, worked: null, address: "", state: null }, picked: { address: false } };
+
+      // react-widgets DropdownLists.
+      for (const widget of document.querySelectorAll(".rw-dropdownlist")) {
+        const key = widget.dataset.fixture;
+        const shown = widget.querySelector(".rw-input");
+        const container = widget.querySelector(".rw-popup-container");
+        const listbox = widget.querySelector('[role="listbox"]');
+        const options = Array.from(listbox.querySelectorAll('[role="option"]'));
+        let isOpen = false;
+        const open = () => {
+          if (isOpen) return;
+          isOpen = true;
+          container.className = "rw-popup-container fx-drawn";
+          widget.setAttribute("aria-expanded", "true");
+          widget.setAttribute("aria-owns", listbox.id);
+          listbox.setAttribute("aria-hidden", "false");
+          const focused = options.find((option) => option.classList.contains("rw-state-selected")) ?? options[0];
+          listbox.setAttribute("aria-activedescendant", focused.id);
+        };
+        const close = () => {
+          if (!isOpen) return;
+          isOpen = false;
+          container.className = "rw-popup-container fx-drawn rw-popup-animating";
+          widget.setAttribute("aria-expanded", "false");
+          widget.removeAttribute("aria-owns");
+          listbox.setAttribute("aria-hidden", "true");
+          listbox.removeAttribute("aria-activedescendant");
+        };
+        widget.addEventListener("click", (event) => {
+          const option = event.target.closest('[role="option"]');
+          if (option && listbox.contains(option)) {
+            shown.textContent = option.textContent;
+            for (const other of options) {
+              other.classList.toggle("rw-state-selected", other === option);
+              if (other === option) other.setAttribute("aria-selected", "true");
+              else other.removeAttribute("aria-selected");
+            }
+            window.fixture.values[key] = option.textContent;
+            close();
+            return;
+          }
+          if (isOpen) close();
+          else open();
+        });
+        widget.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+        widget.addEventListener("focusout", (event) => { if (!widget.contains(event.relatedTarget)) close(); });
+      }
+
+      // Address Line 1: a text box with its own suggestion list, drawn in the body only while there are suggestions.
+      const address = document.getElementById("public-site-address-address-1");
+      const removeSuggestions = () => {
+        document.getElementById("public-site-address-address-1-autocomplete-list")?.remove();
+        address.setAttribute("aria-expanded", "false");
+      };
+      address.addEventListener("input", () => {
+        window.fixture.values.address = address.value;
+        removeSuggestions();
+        const typed = address.value.trim();
+        if (typed.length < 3) return;
+        const list = document.createElement("div");
+        list.id = "public-site-address-address-1-autocomplete-list";
+        list.setAttribute("role", "listbox");
+        list.className = "fx-body-list";
+        const rect = address.getBoundingClientRect();
+        list.style.left = `${rect.left + window.scrollX}px`;
+        list.style.top = `${rect.bottom + window.scrollY}px`;
+        [", Fixtureville, OR 97000", ", Otherville, OR 97001"].forEach((rest, index) => {
+          const item = document.createElement("div");
+          item.id = `public-site-address-address-1-autocomplete-item-${index}`;
+          item.setAttribute("role", "option");
+          item.textContent = `${typed}${rest}`;
+          item.addEventListener("mousedown", (event) => event.preventDefault());
+          item.addEventListener("click", () => {
+            address.value = item.textContent;
+            window.fixture.values.address = address.value;
+            window.fixture.picked.address = true;
+            removeSuggestions();
+          });
+          list.appendChild(item);
+        });
+        document.body.appendChild(list);
+        address.setAttribute("aria-expanded", "true");
+      });
+      address.addEventListener("blur", removeSuggestions);
+
+      // State: Paylocity's own Select (modelled), options labelled by USPS code, list portaled into the body.
+      const STATES = ["AL", "AK", "AZ", "CA", "CO", "NV", "OR", "WA"].filter((code) => !(short && code === "OR"));
+      const state = document.getElementById("public-site-address-us-state");
+      const stateBox = state.parentElement;
+      const placeholder = stateBox.querySelector(".fx-fake-placeholder");
+      const LIST_ID = "public-site-address-us-state-dropdown-list-container";
+      let selected = "";
+      let timer = null;
+      const stateList = () => document.getElementById(LIST_ID);
+      const closeState = () => {
+        clearTimeout(timer);
+        stateList()?.remove();
+        stateBox.setAttribute("aria-expanded", "false");
+      };
+      const renderRows = (list) => {
+        const typed = state.value.trim().toLowerCase();
+        const shown = STATES.filter((label) => label.toLowerCase().includes(typed));
+        if (shown.length === 0) {
+          const empty = document.createElement("div");
+          empty.textContent = "No Results Found";
+          list.replaceChildren(empty);
+          return;
+        }
+        list.replaceChildren(...shown.map((label, index) => {
+          const row = document.createElement("div");
+          row.setAttribute("role", "listitem");
+          row.id = `public-site-address-us-state-select-row-${index}`;
+          row.title = label;
+          row.textContent = label;
+          row.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            selected = label;
+            state.value = label;
+            placeholder.hidden = true;
+            window.fixture.values.state = label;
+            closeState();
+          });
+          return row;
+        }));
+      };
+      const openState = () => {
+        if (stateList()) return;
+        const list = document.createElement("div");
+        list.setAttribute("role", "list");
+        list.id = LIST_ID;
+        list.setAttribute("data-automation-id", "public-site-address-us-state-input-select-dropdown-list-container");
+        list.className = "fx-body-list";
+        const rect = stateBox.getBoundingClientRect();
+        list.style.left = `${rect.left + window.scrollX}px`;
+        list.style.top = `${rect.bottom + window.scrollY}px`;
+        renderRows(list);
+        document.body.appendChild(list);
+        stateBox.setAttribute("aria-expanded", "true");
+      };
+      state.addEventListener("focus", openState);
+      state.addEventListener("input", () => {
+        placeholder.hidden = state.value !== "" || selected !== "";
+        openState();
+        clearTimeout(timer);
+        timer = setTimeout(() => { const list = stateList(); if (list) renderRows(list); }, 300);
+      });
+      state.addEventListener("blur", () => {
+        closeState();
+        state.value = selected;
+        placeholder.hidden = selected !== "";
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -6,3 +6,4 @@ The decision has no basis; its reason names the rule.
 Ashby draws its text-message consent (`communicationConsent`; `smsConsent` and `whatsAppConsent` when both channels are asked) inside the phone field's entry, in `.ashby-application-form-texting-consent-description`: the radios take the consent body's first paragraph as their label (a channel heading such as "WhatsApp" in front), never the phone's title or the radio name, and do not inherit the phone title's `_required`.
 A fieldset checkbox group with no legend takes its question-title label (Ashby's checkbox groups).
 Choosing an Ashby consent radio is saved by Ashby at once, before the submit.
+Paylocity asks "We may use SMS during the hiring process. Do you give us permission to text you?" in a required react-widgets list (`info.smsOptedIn`, options "--", "Yes*", "No"); it is about this application, so the rule chooses "Yes*" (site-navigation scenario (xi)).
