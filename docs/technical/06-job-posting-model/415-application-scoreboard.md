@@ -38,6 +38,7 @@ Since Track 129 a stop or wait that says a site rate-limited the agent's browser
 A blocker's id is "b" and the first 10 hex characters of the sha256 of its kind and normalized cause, so it stays the same across runs and input order.
 The output holds labels, counts, and company names only: never answers, offered options, drafts, decision values, confirmation text, saved fact values, or self-identification values.
 A printed label that contains a value the candidate entered (profile identity and contact fields, coursework schools, current text and protected fact values, question-memory answers, current resume entry titles and links) is withheld as "(label withheld: it contains a saved candidate value)".
+(Track 185) URLs in a stop reason are printed as `<site>`, so a saved value inside a URL does not withhold the label.
 A withheld blocker groups by a hash of its original text, so identical originals still share one blocker and a stable id.
 The values are matched as whole words in memory only; short numbers and generic answers such as yes or no are ignored, and they are never printed, logged, or stored.
 Ruled-out reason heads are checked the same way.

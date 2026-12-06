@@ -11,6 +11,7 @@ import {
   questionAnswerNotSavedReasonSchema,
   isWorkdayRequiredErrorText,
   isWorkdayRequiredFieldPause,
+  isWorkdaySafeguardHaltPause,
   isWorkdaySignatureDateErrorPause,
   questionReuseBlocked,
   questionSaveBlocker,
@@ -187,6 +188,21 @@ describe("never-save rules", () => {
 });
 
 // (Track 122) The labels below are the real held runs' question text (2026-11-28 and 2026-11-30); no candidate answer appears.
+describe("Workday safeguard-halt echo pauses (Track 185)", () => {
+  const HALT = "Workday could not save Application Questions: A safeguard challenge appeared on Application Questions.";
+
+  it("recognizes only the single (Workday errors) pause made from the walk's safeguard halt", () => {
+    expect(isWorkdaySafeguardHaltPause({ fieldId: "Application Questions::workday-errors", question: HALT })).toBe(true);
+    expect(isWorkdaySafeguardHaltPause({ fieldId: "Application Questions::workday-errors", question: `  ${HALT.replace(": ", ":\n ")} ` })).toBe(true);
+    expect(isWorkdaySafeguardHaltPause({
+      fieldId: "Application Questions::workday-errors", question: "Workday could not save Application Questions: A safeguard challenge appeared on My Information."
+    })).toBe(false);
+    expect(isWorkdaySafeguardHaltPause({ fieldId: "Application Questions::workday-errors", question: "Workday could not save Application Questions: Select a value." })).toBe(false);
+    expect(isWorkdaySafeguardHaltPause({ fieldId: "Application Questions::workday-error::formField-x", question: HALT })).toBe(false);
+    expect(isWorkdaySafeguardHaltPause({ fieldId: "Application Questions::workday-errors", question: null })).toBe(false);
+  });
+});
+
 describe("Workday required-field error pauses (Track 122)", () => {
   const SGE = "Have you ever served as a “Special Government Employee”? (A Special Government Employee is an employee of a private sector organization who is assigned to a federal agency or who is part of the Information Technology Exchange Program (“ITEP”))";
 

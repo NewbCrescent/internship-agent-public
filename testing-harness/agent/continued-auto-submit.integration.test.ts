@@ -77,7 +77,7 @@ import {
 import { refreshApplicationHolds } from "../../packages/agent/src/application-holds";
 import { recheckRunPauses } from "../../packages/agent/src/browser-orchestrator";
 import { runAnswerCommand, runQuestionsRecheckCommand, type RunCommandDeps } from "../../packages/agent/src/run-answer";
-import { WorkdaySignInRequired } from "../../packages/agent/src/run-errors";
+import { isTransientPageLoadFailure, transientNetworkErrorCode, WorkdaySignInRequired } from "../../packages/agent/src/run-errors";
 
 /**
  * Answered automatic runs under the auto-submit policy (candidate decision
@@ -1289,6 +1289,114 @@ describe("answered held runs (Track 78)", () => {
     expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toBeNull();
     expect(answeredHeldRuns(database, dataDir).map((entry) => entry.id)).toEqual([run.id]);
     database.close();
+  });
+
+  describe("a passing network error on a Workday page load (Track 185)", () => {
+    const WD_URL = "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Intern_R1/apply";
+    const NETWORK_WAIT = "did not load in the agent's browser because of a network error (net::ERR_CERT_VERIFIER_CHANGED)";
+    const WAIT_PREFIX = "Automatic browser run waiting: ";
+    /** Playwright's page-load error as General Motors <run id> logged it on 2026-12-05 (the URL fictional). */
+    const GOTO_ERROR = `page.goto: net::ERR_CERT_VERIFIER_CHANGED at ${WD_URL}\nCall log:\n  - navigating to "${WD_URL}", waiting until "load"`;
+    const failingPage: PageFactory = async () => { throw new Error(GOTO_ERROR); };
+
+    async function answeredWorkdayRun(database: DatabaseSync, dataDir: string) {
+      const { jobId, run } = await answeredWithoutContinue(database, dataDir, { clicked: false });
+      database.prepare("UPDATE browser_runs SET application_url = ? WHERE id = ?").run(WD_URL, run.id);
+      saveBrowserSession(database, { site: "workday:acme.wd5.myworkdayjobs.com/External", status: "connected", detail: "Signed in.", checkedAt: new Date().toISOString() });
+      return { jobId, run: getBrowserRun(database, run.id)! };
+    }
+    const failures = (database: DatabaseSync, jobId: string) =>
+      listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE));
+    const waits = (database: DatabaseSync, jobId: string) =>
+      listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(WAIT_PREFIX));
+    const logFailure = (database: DatabaseSync, jobId: string, reason: string) =>
+      logApplicationEvent(database, { jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: ANSWERED_CONTINUE_FAILURE + reason });
+
+    it("waits on the page-load error instead of failing the continue, and the run stays continuable", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await answeredWorkdayRun(database, dataDir);
+
+      const report = await pass(database, dataDir, failingPage);
+      const waiting = (report.waiting ?? []).filter((entry) => entry.jobId === jobId);
+      expect(waiting).toEqual([expect.objectContaining({ jobId, reason: "site-unavailable", detail: expect.stringContaining(NETWORK_WAIT) })]);
+      expect(waiting[0]!.detail).not.toMatch(/https?:|myworkdayjobs/);
+      expect(failures(database, jobId)).toHaveLength(0);
+      expect(waits(database, jobId)).toHaveLength(1);
+      expect(report.stopped.filter((entry) => entry.jobId === jobId)).toEqual([]);
+      expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toBeNull();
+      database.close();
+    });
+
+    it("stops retrying after three such waits in a day", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await answeredWorkdayRun(database, dataDir);
+      for (let index = 0; index < 3; index += 1) {
+        logApplicationEvent(database, {
+          jobId, fromStatus: "APPLYING", toStatus: "APPLYING",
+          detail: `${WAIT_PREFIX}Acme's Workday ${NETWORK_WAIT}; the agent waits, and the next pass tries again.`
+        });
+      }
+
+      await pass(database, dataDir, failingPage);
+      const logged = failures(database, jobId);
+      expect(logged).toHaveLength(1);
+      expect(logged[0]!.detail).toContain("on 4 tries in a day");
+      expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toBe("continuing it failed, and it has not changed since.");
+      database.close();
+    });
+
+    it("tries again a Workday continue that failed only on the page-load error before Track 185, at most three failures", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await answeredWorkdayRun(database, dataDir);
+      const legacy = `page.goto: net::ERR_CERT_VERIFIER_CHANGED at ${WD_URL} Call log: - navigating to "${WD_URL}", waiting until "load"`;
+
+      logFailure(database, jobId, legacy);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBeNull();
+      logFailure(database, jobId, legacy);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBeNull();
+      logFailure(database, jobId, legacy);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBe("continuing it failed, and it has not changed since.");
+      database.close();
+    });
+
+    it("still refuses a continue that failed on a page-load timeout, or a non-Workday run with the network error", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await answeredWorkdayRun(database, dataDir);
+      logFailure(database, jobId, "page.goto: Timeout 30000ms exceeded.");
+      expect(answeredContinueBlocker(database, dataDir, run)).toBe("continuing it failed, and it has not changed since.");
+
+      database.close();
+
+      const plainDatabase = disposableDatabase();
+      const plainDir = disposableDirectory("internship-agent-continued-data-");
+      const plain = await answeredWithoutContinue(plainDatabase, plainDir, { clicked: false });
+      logFailure(plainDatabase, plain.jobId, "page.goto: net::ERR_CERT_VERIFIER_CHANGED at https://example.test/apply Call log: - navigating");
+      expect(answeredContinueBlocker(plainDatabase, plainDir, plain.run)).toBe("continuing it failed, and it has not changed since.");
+      plainDatabase.close();
+    });
+
+    it("reads only the listed passing network errors (pure)", () => {
+      for (const code of ["ERR_CERT_VERIFIER_CHANGED", "ERR_NETWORK_CHANGED", "ERR_INTERNET_DISCONNECTED", "ERR_NETWORK_IO_SUSPENDED", "ERR_CONNECTION_RESET",
+        "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT", "ERR_NAME_NOT_RESOLVED"]) {
+        expect(transientNetworkErrorCode(`page.goto: net::${code} at https://acme.wd5.myworkdayjobs.com/x`)).toBe(`net::${code}`);
+        expect(isTransientPageLoadFailure(`page.goto: net::${code} at https://acme.wd5.myworkdayjobs.com/x Call log: …`)).toBe(true);
+      }
+      for (const code of ["ERR_ABORTED", "ERR_BLOCKED_BY_CLIENT"]) {
+        expect(transientNetworkErrorCode(`page.goto: net::${code} at https://acme.wd5.myworkdayjobs.com/x`)).toBeNull();
+        expect(isTransientPageLoadFailure(`page.goto: net::${code} at https://acme.wd5.myworkdayjobs.com/x`)).toBe(false);
+      }
+      const stop = "Acme's Workday did not load in the agent's browser because of a network error (net::ERR_CERT_VERIFIER_CHANGED) on 4 tries in a day; the agent stops retrying.";
+      expect(isTransientPageLoadFailure(stop)).toBe(false);
+      expect(isTransientPageLoadFailure("page.goto: Timeout 30000ms exceeded.")).toBe(false);
+    });
   });
 
   it("continues and submits a run whose last open question was a self-identification stop the re-check settled from the saved answer (Track 91, fictional answer)", async () => {

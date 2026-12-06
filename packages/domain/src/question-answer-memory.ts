@@ -187,6 +187,14 @@ export function isWorkdayErrorPauseId(fieldId: string): boolean {
   return /::workday-errors$|::workday-error::|::workday-error-\d+$/.test(fieldId);
 }
 
+/** (Track 185) The walk's own halt text on a safeguard question (workday.ts), saved before Track 185 in the single "(Workday errors)" pause. */
+const WORKDAY_SAFEGUARD_HALT = /^Workday could not save (.+?): A safeguard challenge appeared on \1\.$/;
+
+/** (Track 185) A stored "<step> (Workday errors)" pause made only from the walk's safeguard halt (FHLB Indianapolis <run id>, 2026-12-05), not from any error Workday showed. */
+export function isWorkdaySafeguardHaltPause(pause: { fieldId: string; question?: string | null }): boolean {
+  return /::workday-errors$/.test(pause.fieldId) && WORKDAY_SAFEGUARD_HALT.test((pause.question ?? "").replace(/\s+/g, " ").trim());
+}
+
 /** (Track 122) The question text of a Workday error pause on a known field whose error says the field needs a value; the label is then the field's own. */
 export const WORKDAY_REQUIRED_QUESTION_PREFIX = "Workday says this field needs an answer: ";
 const WORKDAY_REQUIRED_TEXT = /^(?:the field .+ is required and must have a value|value required in field|this field is required(?: and must have a value)?)\.?$/i;

@@ -35,6 +35,7 @@ import {
 import { mayHaveSubmitted } from "./application-holds";
 import { profileLabel, type CompanyStanding } from "./company-policy";
 import { unverifiedRequirements } from "./fit-pursuit";
+import { isTransientPageLoadFailure } from "./run-errors";
 import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } from "./submit-evidence";
 
 /**
@@ -57,6 +58,8 @@ import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } 
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
 export const ANSWERED_CONTINUE_FAILURE = "Automatic browser run failed: the answered run could not be continued: ";
+/** (Track 185) Logged continue failures of a Workday run, each only a passing page-load network error, under which it is still tried again. */
+const TRANSIENT_CONTINUE_TRIES = 3;
 
 /** (Track 147) What `submitBrowserRun` throws when a Workday submit walk returns before Review (browser-orchestrator.ts, the same literal). */
 export const WORKDAY_BEFORE_REVIEW_ERROR = "Workday asked for more before Review. Answer the new questions, continue the run, and approve again.";
@@ -394,10 +397,13 @@ export function answeredContinueBlocker(
     return "its package changed or is no longer verified since the run was filled.";
   }
   // A failed continue throws before the run is updated, so a failure event at or after updatedAt means nothing changed since.
-  if (listApplicationEvents(database, run.jobId)
-    .some((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE) && event.createdAt >= run.updatedAt)) {
-    return "continuing it failed, and it has not changed since.";
-  }
+  const failures = listApplicationEvents(database, run.jobId)
+    .filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE) && event.createdAt >= run.updatedAt);
+  // (Track 185) A Workday continue that failed only on Playwright's page-load error for a passing network error (logged before
+  // Track 185 opened Workday pages through openWorkdayRunPage) is tried again, at most TRANSIENT_CONTINUE_TRIES failures in all.
+  const passing = parseWorkdayUrl(run.applicationUrl) !== null && failures.length < TRANSIENT_CONTINUE_TRIES
+    && failures.every((event) => isTransientPageLoadFailure(event.detail!.slice(ANSWERED_CONTINUE_FAILURE.length)));
+  if (failures.length > 0 && !passing) return "continuing it failed, and it has not changed since.";
   return null;
 }
 

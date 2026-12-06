@@ -7,7 +7,9 @@ import {
   listApplicationHolds, listApplicationHoldJobs, listBrowserRuns, logApplicationEvent, reconcileApplicationHolds,
   type ApplicationHold, type HoldObservation, type HoldReason
 } from "@internship-agent/db";
-import { atsKindNeedsApproval, isPossibleSubmissionNote, isWorkdayRequiredFieldPause, type BrowserRun } from "@internship-agent/domain";
+import {
+  atsKindNeedsApproval, isPossibleSubmissionNote, isWorkdayRequiredFieldPause, isWorkdaySafeguardHaltPause, type BrowserRun
+} from "@internship-agent/domain";
 
 import { isYearHoldStop } from "./company-policy";
 import { readJobEvidence } from "./submit-evidence";
@@ -45,6 +47,10 @@ export function classifyOpenPauses<T extends HoldPause>(pauses: ReadonlyArray<T>
     const workdayQuestion = isWorkdayRequiredFieldPause({ fieldId: pause.fieldId ?? "", label, question: pause.question, upload: pause.upload });
     // (Track 144) The submit-time form-changed hold is the agent's own check, not a challenge the site showed: an automation fault for the manager.
     const formChanged = pause.fieldId === FORM_CHANGED_FIELD_ID;
+    // (Track 185) A stored safeguard-halt echo is not a fault: dropped beside the safeguard pause it repeats, else read as the challenge.
+    if (isWorkdaySafeguardHaltPause({ fieldId: pause.fieldId ?? "", question: pause.question })) {
+      return pauses.some((other, at) => at !== index && other.status === "open" && other.safeguard) ? [] : [{ pause, index, kind: "challenge" as const }];
+    }
     const fault = formChanged || (!workdayQuestion && (!label || token || /^Unlabeled \S+ control \d+$/i.test(label)
       || /::workday-error(?:-|::)|^\(workday errors\)$/i.test(pause.fieldId ?? "")
       || /\(workday errors\)$|Workday did not answer/i.test(label) || pause.fieldId === "site-security-code"));

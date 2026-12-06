@@ -205,7 +205,7 @@ import { assertHandshakeSignedIn } from "./handshake-session-service";
 import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type VoiceDrafter } from "./voice-drafting";
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
 import { employerGreenhouseJobId, findGreenhouseEmbed, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
-import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
+import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, transientNetworkErrorCode, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
 import { clearanceNeverHeldSettles, postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usNoSponsorshipSettles, usRelocationSettles } from "./saved-answers";
 import {
   failureStop,
@@ -255,7 +255,7 @@ import {
 import { buildSpanBasis, verifyCitationRefs } from "./span-basis";
 import { revokedFactDecision } from "./stale-fact-decisions";
 import { continueSteppedRun, startSteppedRun, submitSteppedRun, type SteppedRunDeps } from "./stepped-form-run";
-import { blockedPause, walkWorkday, WorkdaySignInRequired, type WorkdayRunContext } from "./workday-run";
+import { blockedPause, walkWorkday, workdayNetworkError, WorkdaySignInRequired, type WorkdayRunContext } from "./workday-run";
 import { workdayAccountWait, type WorkdayAccountRuntime } from "./workday-account-service";
 import { getWorkdayAccount } from "./workday-account-store";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
@@ -2813,6 +2813,21 @@ function asWorkdayPage(page: BrowserPage): WorkdayPage {
   return page as WorkdayPage;
 }
 
+/**
+ * (Track 185) Opens a Workday run's page; a passing network error on the page load (transientNetworkErrorCode) is a wait the
+ * next pass retries, or after three in a day a stop (workdayNetworkError), never a fault that keeps an answered run from
+ * being continued.
+ */
+async function openWorkdayRunPage(database: DatabaseSync, jobId: string, company: string, openPage: PageFactory, url: string): Promise<WorkdayPage> {
+  try {
+    return asWorkdayPage(await openPage(url));
+  } catch (error) {
+    const code = transientNetworkErrorCode(error instanceof Error ? error.message : String(error));
+    if (code) throw workdayNetworkError(database, jobId, company, code);
+    throw error;
+  }
+}
+
 /** The orchestrator helpers the stepped several-page walk reuses (Track 74, stepped-form-run.ts). */
 function steppedRunDeps(database: DatabaseSync, input: {
   candidateId: string; candidate: ReturnType<typeof getCandidate>; dataDir: string; renderPdf: PdfRenderer; standing: StandingConsentSettings;
@@ -2893,11 +2908,13 @@ function workdayContext(
  * Run status and pauses after a walk. Workday's validation errors are one
  * open pause each (the walk made them); the single "(Workday errors)" pause is
  * added only when a blocked walk has none, e.g. Workday showed no error text.
+ * (Track 185) A walk that halted on a safeguard question adds none: Workday refused nothing, and the safeguard pause holds the run (FHLB Indianapolis <run id>, 2026-12-05).
  */
 function workdayOutcome(walk: WorkdayWalkResult, earlier: PauseRecord[] = []): { status: BrowserRun["status"]; pauses: PauseRecord[] } {
   const current = new Set(walk.pauses.map((pause) => pause.fieldId));
   const pauses = [...earlier.filter((pause) => pause.status === "answered" && !current.has(pause.fieldId)), ...walk.pauses];
-  if (walk.outcome === "blocked" && !walk.pauses.some((pause) => isWorkdayErrorPauseId(pause.fieldId) && pause.status === "open")) {
+  if (walk.outcome === "blocked" && !walk.pauses.some((pause) => isWorkdayErrorPauseId(pause.fieldId) && pause.status === "open")
+    && !walk.pauses.some((pause) => pause.safeguard && pause.status === "open")) {
     pauses.push(blockedPause(walk.steps.at(-1)?.name ?? "the application", walk.errors.length ? walk.errors : ["unknown error"]));
   }
   const open = pauses.some((pause) => pause.status === "open");
@@ -2921,7 +2938,7 @@ async function startWorkdayRun(
   }));
   const drafter = options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir: options.dataDir, database }) : options.voiceDrafter;
   const reviewer = options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database, candidateId: input.candidateId }) : options.pauseReviewer;
-  const page = asWorkdayPage(await openPage(input.applicationUrl));
+  const page = await openWorkdayRunPage(database, input.jobId, input.posting.companyName, openPage, input.applicationUrl);
   try {
     const context = workdayContext(database, {
       jobId: input.jobId, candidateId: input.candidateId, posting: input.posting, variantId: input.variantId,
@@ -2996,7 +3013,7 @@ async function continueWorkdayRun(
     && pause.span.basisVersion && pause.span.citations.length > 0
     ? [[pause.fieldId, { citations: pause.span.citations, basisVersion: pause.span.basisVersion }] as const]
     : []));
-  const page = asWorkdayPage(await openPage(run.applicationUrl));
+  const page = await openWorkdayRunPage(database, run.jobId, posting.companyName, openPage, run.applicationUrl);
   const context = workdayContext(database, {
     jobId: run.jobId, candidateId: LOCAL_CANDIDATE_ID, posting, variantId: run.variantId,
     packageAnswers: current.package.answers.map((answer) => ({ prompt: answer.prompt, text: answer.text }))

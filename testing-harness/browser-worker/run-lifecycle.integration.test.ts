@@ -2716,6 +2716,31 @@ describe("retrying a browser run", () => {
       database.close();
     });
 
+    it("halts on a Workday safeguard question with only the safeguard pause, no Workday error report (Track 185)", async () => {
+      // Modelled on FHLB Indianapolis <run id> (2026-12-05): a required list asking the applicant to prove they are human.
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const jobId = workdayJob(database);
+      approveApplication(jobId, { database });
+      const steps: Step[] = [
+        { name: "Application Questions", controls: [{
+          tag: "select", id: "formField-humanCheck", label: "Please verify you are human, count the number of q in qxqq.", required: true,
+          options: ["Select One", "1", "2", "3"]
+        }] },
+        { name: "Review", controls: [] }
+      ];
+      const base = fakeWorkday({ steps });
+      let moved = 0;
+      const page = { ...base, nextStep: async () => { moved += 1; return base.nextStep(); } };
+      const started = await startBrowserRun(jobId, siteUrl, { database, dataDir, voiceDrafter: null, openPage: async () => page });
+      expect(started.run.status).toBe("paused-needs-input");
+      expect(moved).toBe(0);
+      const open = started.run.pauses.filter((pause) => pause.status === "open");
+      expect(open).toEqual([expect.objectContaining({ fieldId: "Application Questions::formField-humanCheck", safeguard: true })]);
+      expect(started.run.pauses.some((pause) => pause.fieldId.endsWith("::workday-errors"))).toBe(false);
+      database.close();
+    });
+
     it("reads a Workday step again when its first read found no field, and walks on once its fields appear", async () => {
       const database = disposableDatabase();
       const dataDir = disposableDataDir();

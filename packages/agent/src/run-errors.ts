@@ -29,3 +29,22 @@ export class WorkdayAccountHeld extends WorkdaySignInRequired {}
  * retried once the hold allows (see `icimsAccountWait`).
  */
 export class IcimsAccountHeld extends Error {}
+
+/**
+ * (Track 185) Chromium network errors a page load hits while the machine's network or certificate setup changes (General
+ * Motors <run id>, 2026-12-05: net::ERR_CERT_VERIFIER_CHANGED); passing, so the next pass loads the page again.
+ */
+const TRANSIENT_NETWORK_CODES = "ERR_CERT_VERIFIER_CHANGED|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_IO_SUSPENDED|ERR_CONNECTION_RESET|ERR_CONNECTION_CLOSED|ERR_CONNECTION_TIMED_OUT|ERR_TIMED_OUT|ERR_NAME_NOT_RESOLVED";
+const TRANSIENT_NETWORK_ERROR = new RegExp(`\\bnet::(${TRANSIENT_NETWORK_CODES})\\b`);
+const TRANSIENT_PAGE_LOAD_FAILURE = new RegExp(`^page\\.goto: net::(${TRANSIENT_NETWORK_CODES})\\b`);
+
+/** The passing network error a page-load failure names ("net::ERR_…"), or null. */
+export function transientNetworkErrorCode(message: string): string | null {
+  const found = TRANSIENT_NETWORK_ERROR.exec(message);
+  return found ? `net::${found[1]}` : null;
+}
+
+/** (Track 185) Whether a logged continue failure's reason is Playwright's own page-load error for a passing network error (the shape logged before Track 185). */
+export function isTransientPageLoadFailure(reason: string): boolean {
+  return TRANSIENT_PAGE_LOAD_FAILURE.test(reason.trim());
+}

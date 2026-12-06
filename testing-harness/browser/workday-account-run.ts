@@ -29,7 +29,9 @@
  * after its form appears (the candidate's choice, 2026-11-24): under the
  * fixture's dwell mode, which drops a submit clicked under 500 ms after its
  * button mounts as Workday's sign-in widget does, the account is created and
- * the sign-in drawn right after it signs in (dwell). Since Track 76 (the
+ * the sign-in drawn right after it signs in (dwell). Since Track 185 an account form Workday redraws while the agent
+ * types (modelled) is typed once more and its submit waits one second from the redrawn form, so it signs in (redraw) or
+ * creates the account (redraw-create). Since Track 76 (the
  * candidate's choice, 2026-11-27) the Forgot Password submit and an
  * email-only resend form's submit wait the same way: under that mode the
  * reset request is counted and the account signs in (reset-dwell), and a
@@ -106,7 +108,7 @@ const COMPANY = "Fixture Aerospace";
 const SEEDED_PASSWORD = "Pending-Pass-1234!";
 const PASSWORD_RULE = /^(?=.*[A-HJ-NP-Z])(?=.*[a-km-z])(?=.*[2-9])(?=.*[!@#$%^&*])[A-HJ-NP-Za-km-z2-9!@#$%^&*]{16}$/;
 
-type FixtureAccount = { honeypotTyped: boolean; termsChecked: boolean; creates: number; signIns: number; emailMethodClicks: number; headerClicks: number; ignoredSubmits: number; submitDelays: number[] };
+type FixtureAccount = { honeypotTyped: boolean; termsChecked: boolean; creates: number; signIns: number; emailMethodClicks: number; headerClicks: number; ignoredSubmits: number; submitDelays: number[]; redraws?: number };
 
 /**
  * A virtual clock for the account step's waits: each sleep advances virtual
@@ -538,6 +540,39 @@ async function main(): Promise<void> {
     if (dwellState.honeypotTyped) failures.push("dwell: the robot honeypot was typed in");
     if (!events().includes(`Workday ${dwellHost}: account created with your email; the password is saved locally.`)) failures.push("dwell: no account-created event");
     await opensFlow("dwell", dwell.page);
+
+    // (Track 185, modelled on globalhr.wd5's 2026-12-05 capture) Workday redraws the account form while the agent types:
+    // the emptied boxes are read and typed once more, the submit waits one second from that read, and the account signs
+    // in (redraw) or is created (redraw-create) with one submit and nothing held.
+    const redrawHost = "fixture-redraw.wd1.myworkdayjobs.com";
+    seedAccount(redrawHost, "created");
+    await seedFixtureAccount(redrawHost, "login-redirect", { password: SEEDED_PASSWORD, verified: true, token: "redraw-token" });
+    const redraw = await scenario("redraw", redrawHost, "login-redirect&redraw=1&dwell=1");
+    if (redraw.result !== "signed-in") failures.push(`redraw: expected "signed-in", got ${redraw.result ?? redraw.error?.message}`);
+    const redrawState = await fixtureState(redraw.tab);
+    if (redrawState.redraws !== 1) failures.push(`redraw: the fixture redrew the form ${redrawState.redraws} times`);
+    const redrawPasswords = await signInPasswords(redraw.tab);
+    if (redrawPasswords.length !== 1 || redrawPasswords[0] !== SEEDED_PASSWORD) failures.push(`redraw: ${redrawPasswords.length} sign-in submits, not one with the saved password`);
+    if (redrawState.ignoredSubmits !== 0) failures.push(`redraw: ${redrawState.ignoredSubmits} submits dropped as too early`);
+    const redrawSignIn = (await dwellDelays(redraw.tab)).find((entry) => entry.action === "Sign In");
+    if (!redrawSignIn || redrawSignIn.ms < 1_000) failures.push(`redraw: the Sign In submit came ${redrawSignIn?.ms} ms after the redrawn form, not at least 1000`);
+    if (redrawState.honeypotTyped) failures.push("redraw: the robot honeypot was typed in");
+    const redrawEntry = getWorkdayAccount(file, redrawHost);
+    if (redrawEntry?.hold) failures.push(`redraw: the host is held (${redrawEntry.hold.kind})`);
+    await opensFlow("redraw", redraw.page);
+    const redrawCreateHost = "fixture-redraw-create.wd1.myworkdayjobs.com";
+    const redrawCreate = await scenario("redraw-create", redrawCreateHost, "create&redraw=1");
+    if (redrawCreate.result !== "created") failures.push(`redraw-create: expected "created", got ${redrawCreate.result ?? redrawCreate.error?.message}`);
+    const redrawCreateState = await fixtureState(redrawCreate.tab);
+    if (redrawCreateState.creates !== 1) failures.push(`redraw-create: ${redrawCreateState.creates} create submits`);
+    if (!redrawCreateState.termsChecked) failures.push("redraw-create: the terms checkbox was not checked");
+    if (redrawCreateState.redraws !== 1) failures.push(`redraw-create: the fixture redrew the form ${redrawCreateState.redraws} times`);
+    if (redrawCreateState.honeypotTyped) failures.push("redraw-create: the robot honeypot was typed in");
+    const redrawCreateEntry = getWorkdayAccount(file, redrawCreateHost);
+    if (!redrawCreateEntry?.password || (await storedAccount(redrawCreate.tab))?.password !== redrawCreateEntry.password) {
+      failures.push("redraw-create: Workday holds a different password than the saved one");
+    }
+    if (redrawCreateEntry?.hold) failures.push(`redraw-create: the host is held (${redrawCreateEntry.hold.kind})`);
 
     // The verification link for a host's unverified fixture account, from the (fake) mailbox.
     const linkFor = (host: string, tab: () => Page | null) => async (): Promise<MailMessage[]> => {

@@ -2477,6 +2477,24 @@ describe("daily auto-submit cap", () => {
       database.close();
     });
 
+    it("reads a stored Workday safeguard-halt echo as the challenge it repeats, never as a fault (Track 185)", () => {
+      // The pause shapes FHLB Indianapolis <run id> stored on 2026-12-05; the label is fictional.
+      const base = { suggestedKey: null, suggestedScope: null, sensitive: false, upload: false, status: "open" as const, answer: null, draft: null };
+      const safeguard: PauseRecord = {
+        ...base, fieldId: "Application Questions::formField-humanCheck", label: "Please verify you are human, count the number of q in qxqq.",
+        question: 'This application shows a safeguard challenge ("Please verify you are human, count the number of q in qxqq."). The run is halted rather than worked around.',
+        safeguard: true
+      };
+      const echo: PauseRecord = {
+        ...base, fieldId: "Application Questions::workday-errors", label: "Application Questions (Workday errors)",
+        question: "Workday could not save Application Questions: A safeguard challenge appeared on Application Questions.", safeguard: false
+      };
+      expect(classifyOpenPauses([safeguard, echo]).map(({ kind }) => kind)).toEqual(["challenge"]);
+      expect(classifyOpenPauses([echo]).map(({ kind }) => kind)).toEqual(["challenge"]);
+      const report: PauseRecord = { ...echo, question: "Workday could not save Application Questions: Phone Device Type: Select a value." };
+      expect(classifyOpenPauses([report]).map(({ kind }) => kind)).toEqual(["fault"]);
+    });
+
     it("reopens it with no receipt check, and the next pass submits a fresh run under the same policy", async () => {
       const database = disposableDatabase();
       const dataDir = disposableDirectory("internship-agent-form-changed-");

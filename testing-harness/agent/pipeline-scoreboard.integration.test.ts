@@ -344,6 +344,23 @@ describe("blocker board", () => {
     expect(result.blockers.map((blocker) => blocker.id)).not.toContain("b393e24a659");
   });
 
+  it("files a Workday run held on a safeguard question as a site safeguard, not a Workday error report (Track 185)", async () => {
+    // The pause shapes FHLB Indianapolis <run id> stored on 2026-12-05; the company and label are fictional.
+    seed((database) => {
+      candidate(database);
+      pausedJob(database, "Foxtrot Co", [
+        pause("Please verify you are human, count the number of q in qxqq.", { fieldId: "Application Questions::formField-humanCheck", safeguard: true, fieldKind: "select" }),
+        pause("Application Questions (Workday errors)", {
+          fieldId: "Application Questions::workday-errors",
+          question: "Workday could not save Application Questions: A safeguard challenge appeared on Application Questions."
+        })
+      ], { atsKind: "workday" });
+    });
+    const result = await board();
+    const blockers = result.blockers.filter((blocker) => blocker.companies.includes("Foxtrot Co"));
+    expect(blockers.map(({ label, category }) => [label, category])).toEqual([[expect.stringMatching(/^safeguard challenge: "/), "site-safeguard"]]);
+  });
+
   it("files a Workday error report that says a field needs a value under the field's own question, and other Workday errors as fixes (Track 122)", async () => {
     // The labels are the held runs' question text (PTC, Copart, UMB, Samsung, 2026-11-28 and 2026-11-30); the companies are fictional.
     const sge = "Have you ever served as a “Special Government Employee”? (A Special Government Employee is an employee of a private sector organization who is assigned to a federal agency or who is part of the Information Technology Exchange Program (“ITEP”))";
@@ -943,6 +960,26 @@ describe("candidate-entered values", () => {
     expect(claim.code).toBe(0);
     expectAbsent(claim.text, "claim message");
     expectAbsent(readFileSync(join(dataDir(), "scoreboard", "claims.json"), "utf8"), "claims.json");
+  });
+
+  it("prints a stop reason whose saved value sits only inside a URL, with the URL as <site> (Track 185)", async () => {
+    // General Motors <run id> (2026-12-05): a location word in the Workday job path matched a saved value; here a fictional high school.
+    const url = "https://acme.wd5.myworkdayjobs.com/External/job/Zephyrine-Ridge-High-School/Intern_R1";
+    seed((database) => {
+      seedValues(database);
+      const stopped = posting(database, "Network Co", "APPLYING");
+      run(database, stopped, "paused-needs-input", [pause("Earlier question", { status: "answered", answer: "Yes" })], { atsKind: "workday", applicationUrl: url });
+      event(database, stopped, "APPLYING", "APPLYING",
+        `${ANSWERED_CONTINUE_FAILURE}page.goto: net::ERR_CERT_VERIFIER_CHANGED at ${url} Call log: - navigating to "${url}", waiting until "load"`,
+        "2026-11-25T11:00:00.000Z");
+    });
+    const result = await board();
+    const stop = result.blockers.find((blocker) => blocker.companies.includes("Network Co"))!;
+    expect(stop.label).not.toContain(WITHHELD);
+    expect(stop.label).toContain("net::ERR_CERT_VERIFIER_CHANGED");
+    expect(stop.label).toContain("<site>");
+    expectAbsent(JSON.stringify(result), "JSON");
+    expectAbsent((await command(["--no-save"])).text, "text");
   });
 
   it("withholds a value held in an older snapshot's label from the changes", async () => {

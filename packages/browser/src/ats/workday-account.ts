@@ -22,6 +22,7 @@ import { ensureNameShim } from "../handshake-executor";
  * email opens, which completes the same request, and an email-only resend
  * form) wait the same one second as the account submits (the candidate's
  * choice, 2026-11-27); the links and controls that open them are plain clicks.
+ * (Track 185) A sign-in or create form Workday redraws while the agent types is read and typed once more, and its submit waits one second from that read.
  */
 export type WorkdayCredentials = { email: string; password: string };
 
@@ -273,6 +274,62 @@ async function typeInto(field: Locator, value: string, failure: string): Promise
   }
 }
 
+/** (Track 185) How long the agent lets a redrawn account form settle before it reads and types it again. */
+const FORM_REDRAW_SETTLE_MS = 750;
+
+type AccountBox = { field: Locator; value: string; failure: string };
+
+/** The fixed failure of the first box that no longer holds its typed value, or null; never returns or logs a value. */
+async function firstLostBox(boxes: AccountBox[]): Promise<string | null> {
+  for (const box of boxes) {
+    const value = await box.field.inputValue({ timeout: 2_000 }).catch(() => null);
+    if (value !== box.value) return box.failure;
+  }
+  return null;
+}
+
+/**
+ * (Track 185) Types the account form's boxes, waits SUBMIT_DWELL_MS from when the form was seen (waitAfterFormShown), and
+ * checks every box still holds its value. Workday may redraw the form just after it shows (globalhr.wd5, 2026-12-05: the
+ * password read back empty and the typed email was gone), so a value the page dropped, while typing or by the submit, is
+ * typed once more into a fresh read of the form after FORM_REDRAW_SETTLE_MS, and the one-second wait restarts from that
+ * read, since the redraw remounted the submit. `again` re-reads the page before retyping: null to type again, or the
+ * outcome to stop with. A second loss throws WorkdayAccountStepError with that box's fixed failure. Returns null when the
+ * form is typed and ready to submit.
+ */
+async function fillAccountForm(
+  page: Page,
+  boxes: () => Promise<AccountBox[]>,
+  shownAt: number,
+  again: () => Promise<WorkdayAccountOutcome | null>
+): Promise<WorkdayAccountOutcome | null> {
+  let since = shownAt;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const current = await boxes();
+    let lost: string | null = null;
+    for (const box of current) {
+      try {
+        await typeInto(box.field, box.value, box.failure);
+      } catch (error) {
+        if (attempt === 1 || !(error instanceof WorkdayAccountStepError)) throw error;
+        lost = box.failure;
+        break;
+      }
+    }
+    if (lost === null) {
+      await waitAfterFormShown(page, since);
+      lost = await firstLostBox(current);
+      if (lost === null) return null;
+    }
+    if (attempt === 1) throw new WorkdayAccountStepError(lost);
+    await page.waitForTimeout(FORM_REDRAW_SETTLE_MS);
+    const stop = await again();
+    if (stop) return stop;
+    since = Date.now();
+  }
+  return null;
+}
+
 /**
  * Waits until SUBMIT_DWELL_MS have passed since `shownAt`, the moment the agent first saw the form
  * (its own submit button, or the click filter over it, visible; for the Forgot your password? and resend forms, the form's email field visible), so time spent typing counts and a
@@ -485,9 +542,17 @@ export async function signInToWorkday(
   const email = visible(page, EMAIL).filter({ hasNot: page.locator(HONEYPOT) });
   const password = visible(page, PASSWORD);
   if ((await email.count()) !== 1 || (await password.count()) !== 1) return { result: "other", detail: "the sign-in form has unexpected fields" };
-  await typeInto(email.first(), credentials.email, "the email field could not be filled");
-  await typeInto(password.first(), credentials.password, "the password field could not be filled");
-  await waitAfterFormShown(page, shownAt);
+  const stopped = await fillAccountForm(page, async () => [
+    { field: email.first(), value: credentials.email, failure: "the email field could not be filled" },
+    { field: password.first(), value: credentials.password, failure: "the password field could not be filled" }
+  ], shownAt, async () => {
+    const again = await waitForScreen(page, ["sign-in"], 5_000);
+    if (!onHost(page, host)) return { result: "other", detail: "the page left the Workday site" };
+    if (again !== "sign-in") return screenOutcome(again);
+    if ((await email.count()) !== 1 || (await password.count()) !== 1) return { result: "other", detail: "the sign-in form has unexpected fields" };
+    return null;
+  });
+  if (stopped) return stopped;
   const before = await scopeText(page);
   return submitAccount(page, "sign-in", host, options, before);
 }
@@ -520,9 +585,23 @@ export async function createWorkdayAccount(
   if ((await email.count()) !== 1 || (await password.count()) !== 1 || verifyCount > 1) {
     return { outcome: { result: "other", detail: "the create-account form has unexpected fields" }, termsLabel: null };
   }
-  await typeInto(email.first(), credentials.email, "the email field could not be filled");
-  await typeInto(password.first(), credentials.password, "the password field could not be filled");
-  if (verifyCount === 1) await typeInto(verify.first(), credentials.password, "the verify-password field could not be filled");
+  const stopped = await fillAccountForm(page, async () => {
+    const boxes: AccountBox[] = [
+      { field: email.first(), value: credentials.email, failure: "the email field could not be filled" },
+      { field: password.first(), value: credentials.password, failure: "the password field could not be filled" }
+    ];
+    if ((await verify.count()) === 1) boxes.push({ field: verify.first(), value: credentials.password, failure: "the verify-password field could not be filled" });
+    return boxes;
+  }, shownAt, async () => {
+    const again = await waitForScreen(page, ["create-account"], 5_000);
+    if (!onHost(page, host)) return { result: "other", detail: "the page left the Workday site" };
+    if (again !== "create-account") return screenOutcome(again);
+    if ((await email.count()) !== 1 || (await password.count()) !== 1 || (await verify.count()) > 1) {
+      return { result: "other", detail: "the create-account form has unexpected fields" };
+    }
+    return null;
+  });
+  if (stopped) return { outcome: stopped, termsLabel: null };
   let termsLabel: string | null = null;
   const terms = visible(page, TERMS).first();
   if (await terms.count()) {
@@ -542,7 +621,6 @@ export async function createWorkdayAccount(
     }
     termsLabel = collapse(label).slice(0, 200) || "the terms checkbox";
   }
-  await waitAfterFormShown(page, shownAt);
   const before = await scopeText(page);
   return { outcome: await submitAccount(page, "create", host, options, before), termsLabel };
 }

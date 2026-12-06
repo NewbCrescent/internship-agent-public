@@ -365,7 +365,9 @@ function stopCause(detail: string | null | undefined, company: string, run: Brow
   const cleaned = reason ? normalizeStopReason(reason, company).label : "";
   let label = cleaned || runStopFallback(run);
   if (run && !startsWithAts(label)) label = `${run.atsKind}: ${label}`;
-  const rawText = reason ?? label;
+  // (Track 185) A URL is printed as <site> (cleanCauseText), so a saved value inside one (a location word in a Workday job
+  // path, General Motors <run id>) does not withhold the label; values in the printed words still do.
+  const rawText = (reason ?? label).replace(/https?:\/\/\S+/gi, "<site>");
   return guardCause({ kind: "stop", category: stopReasonCategory(label), label, causeText: label }, rawText, matches, run?.atsKind ?? "");
 }
 

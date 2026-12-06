@@ -49,6 +49,10 @@ const RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1_000;
 const WORKDAY_ACCOUNT_LOAD_MARK = "did not draw its Create Account/Sign In form because a request the page made to Workday failed (a network error)";
 /** Account-load waits in the window after which the next such entry stops the job. */
 const ACCOUNT_LOAD_WAITS = 3;
+/** (Track 185) The words every page-load network wait and stop carry; the count reads them back from the job's wait events. */
+const WORKDAY_NETWORK_MARK = "did not load in the agent's browser because of a network error";
+/** Page-load network waits in the window after which the next such load stops the job. */
+const NETWORK_WAITS = 3;
 
 /** Orchestrator helpers the Workday run reuses, passed in to keep one source of truth. */
 export type WorkdayRunDeps = {
@@ -96,7 +100,7 @@ export type WorkdayRunContext = {
 export { WorkdaySignInRequired };
 
 /** The job's wait events in the last 24 hours ("Automatic browser run waiting: …") that carry `mark`. */
-function recentWaits(context: WorkdayRunContext, mark: string): number {
+function recentWaits(context: Pick<WorkdayRunContext, "database" | "jobId">, mark: string): number {
   const since = Date.now() - RATE_LIMIT_WINDOW_MS;
   return listApplicationEvents(context.database, context.jobId).filter((event) => {
     const detail = event.detail ?? "";
@@ -127,6 +131,19 @@ function workdayAccountLoadError(context: WorkdayRunContext, company: string, ap
     return new WorkdayEntryStopped(`${company}'s Workday ${WORKDAY_ACCOUNT_LOAD_MARK} on ${waits + 1} tries in a day at ${applicationUrl}; the agent stops retrying. Open the posting in your own browser to apply.`);
   }
   return new SiteUnavailable(`${company}'s Workday ${WORKDAY_ACCOUNT_LOAD_MARK} at ${applicationUrl}; the agent waits, and the next pass tries again.`);
+}
+
+/**
+ * (Track 185) A Workday run's page load hit a passing Chromium network error (General Motors <run id>, 2026-12-05:
+ * net::ERR_CERT_VERIFIER_CHANGED): a wait the next pass retries (SiteUnavailable), until the job already waited this way
+ * NETWORK_WAITS times in the last 24 hours; then a stop for the candidate. Neither text carries the URL.
+ */
+export function workdayNetworkError(database: DatabaseSync, jobId: string, company: string, code: string): SiteUnavailable | WorkdayEntryStopped {
+  const waits = recentWaits({ database, jobId }, WORKDAY_NETWORK_MARK);
+  if (waits >= NETWORK_WAITS) {
+    return new WorkdayEntryStopped(`${company}'s Workday ${WORKDAY_NETWORK_MARK} (${code}) on ${waits + 1} tries in a day; the agent stops retrying. Open the posting in your own browser to apply.`);
+  }
+  return new SiteUnavailable(`${company}'s Workday ${WORKDAY_NETWORK_MARK} (${code}); the agent waits, and the next pass tries again.`);
 }
 
 /**

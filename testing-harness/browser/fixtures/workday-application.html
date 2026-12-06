@@ -70,6 +70,10 @@
     // &reset=page-silent (Track 108; the end state "Workday did not answer the password-reset submit within 20 seconds" is captured from five real hosts' events, 2026-11-30; the reset page and the drop are modelled): the reset page's submit is dropped with no message and the password unchanged; localStorage "fixture-workday-ignored-reset-submits" counts the drops.
     // &reset=page-quiet (Track 108, modelled): the reset page's submit sets the new password but leaves the page as it was, with no message.
     // Since Track 108 a ?dwell=1 given at the reset request carries to the reset page (the account's resetDwell), and a "Reset Password" submit clicked under 500 ms after resetPasswordSubmitButton mounted is dropped like the other account submits (modelled).
+    // &redraw=1 (Track 185, modelled: inferred from globalhr.wd5's 2026-12-05 capture, where both account boxes were empty
+    // after the agent typed them): the first input event in a password box of the account form (signInContent) redraws the
+    // sign-in or create form synchronously, so both boxes come back empty and its submit remounts; once per page load;
+    // window.fixtureAccount.redraws counts it.
     // Each sign-in submit appends the typed password to localStorage "fixture-workday-signin-passwords" (fixture test data only).
     // ?dwell=1 (like Workday's sign-in widget, candidate-experience-apply-flow 2026.47.19, read 2026-11-24): an account submit (Create Account, Sign In, and since Track 76 the Forgot Password and resend-form submits; the dwell on these two is modelled) clicked under 500 ms after its submit button mounted is dropped with no message; window.fixtureAccount counts the drops (ignoredSubmits) and records each submit's delay from its button's mount (submitDelays, ms); localStorage keeps them across reloads ("fixture-workday-early-submits" counts drops, "fixture-workday-submit-delays" lists { action, ms }).
     // Save and Continue validation draws Workday-style errors: an errorMessage alert inside each
@@ -159,7 +163,7 @@
     const forgotMode = params.has("forgot");
     const passwordReset = /\/passwordreset\/([A-Za-z0-9]+)/.exec(location.pathname);
     const bump = (key) => localStorage.setItem(key, String(Number(localStorage.getItem(key) || 0) + 1));
-    window.fixtureAccount = { honeypotTyped: false, termsChecked: false, creates: 0, signIns: 0, emailMethodClicks: 0, headerClicks: 0, ignoredSubmits: 0, submitDelays: [] };
+    window.fixtureAccount = { honeypotTyped: false, termsChecked: false, creates: 0, signIns: 0, emailMethodClicks: 0, headerClicks: 0, ignoredSubmits: 0, submitDelays: [], redraws: 0 };
     // Set up before the login and reset pages draw, so their submit buttons' mounts are seen (Track 108).
     const resetAccount = passwordReset ? Object.values(readAccounts()).find((entry) => entry.resetToken === passwordReset[1]) : undefined;
     const dwellMode = params.get("dwell") === "1" || Boolean(resetAccount && resetAccount.resetDwell);
@@ -171,6 +175,15 @@
         }
       }).observe(document.documentElement, { childList: true, subtree: true });
     }
+    // &redraw=1 (Track 185, modelled on globalhr.wd5's 2026-12-05 capture): the first password input on the account form redraws it.
+    let accountRedrawn = false;
+    document.addEventListener("input", (event) => {
+      if (params.get("redraw") !== "1" || accountRedrawn) return;
+      if (!event.target.matches('[data-automation-id="signInContent"] input[type="password"]')) return;
+      accountRedrawn = true;
+      window.fixtureAccount.redraws += 1;
+      renderAccount(document.querySelector('[data-automation-id="createAccountSubmitButton"]') ? "create" : "sign-in");
+    }, true);
     if (/\/login$/.test(location.pathname)) renderLoginPage();
     if (passwordReset) renderResetPage(passwordReset[1]);
     if (params.get("header") === "filter") {
