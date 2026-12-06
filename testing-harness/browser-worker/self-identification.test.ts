@@ -7,6 +7,7 @@ import {
   isCc305DisabilityQuestion,
   isIdentityQuestion,
   isOwnPronounsQuestion,
+  isSensitiveRole,
   matchSelfIdentificationOption,
   mentionsPronouns,
   planAutofill,
@@ -16,7 +17,10 @@ import {
   veteranClassificationLeftEmpty,
   type FieldResolution
 } from "@internship-agent/browser";
-import { SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON, type BrowserField, type PauseRecord, type SelfIdentificationAnswers } from "@internship-agent/domain";
+import {
+  SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON, UNCONFIRMED_SITE_VALUE_REASON, type BrowserField, type PauseRecord,
+  type SelfIdentificationAnswers
+} from "@internship-agent/domain";
 
 import { pauseReviewEligible } from "../../packages/agent/src/pause-recheck";
 import { OWN_PRONOUN_WORDINGS, THIRD_PARTY_PRONOUN_WORDINGS, UNLISTED_PRONOUN_WORDINGS } from "./pronoun-wordings";
@@ -198,17 +202,48 @@ describe("planning saved self-identification and saved answers", () => {
     expect(plan([shown], [[shown.id, heard("Online job board")]]).decisions[0]).toMatchObject({ action: "keep", value: "Job Board", reason: SITE_VALUE_KEPT_REASON });
   });
 
-  it("marks a value the site already shows as unconfirmed only when a recognized question has no saved answer that settles it", () => {
+  it("asks a value the site already shows when a recognized question has no saved answer that confirms it (Track 179)", () => {
     const country: BrowserField = { ...field("Country Phone Code", undefined), currentValue: "Fixtureland (+1)" };
     expect(plan([country], []).decisions[0]).toMatchObject({ action: "keep", value: "Fixtureland (+1)", reason: SITE_VALUE_KEPT_REASON });
     expect(plan([country], [[country.id, { status: "UNAVAILABLE" }]]).decisions[0]).toMatchObject({ action: "keep", reason: SITE_VALUE_KEPT_REASON });
-    expect(plan([country], [[country.id, { status: "UNAVAILABLE", held: true }]]).decisions[0]).toMatchObject({ action: "keep", reason: UNCONFIRMED_SITE_VALUE_REASON });
+    const held = plan([country], [[country.id, { status: "UNAVAILABLE", held: true }]]);
+    expect(held.decisions[0]).toMatchObject({
+      action: "pause", value: null, basis: null, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON,
+      pause: { question: 'How should "Country Phone Code" be answered?', key: null }
+    });
+    expect(held.pauses).toHaveLength(1);
+    expect(held.pauses[0]).toMatchObject({ label: "Country Phone Code", status: "open", suggestedKey: null, sensitive: false });
     const group: BrowserField = { ...field("Which shifts can you work?", ["Days", "Nights"], "checkbox"), currentValue: "Days" };
-    expect(plan([group], [[group.id, { status: "NEEDS_INPUT", key: "x", scope: "global" }]]).decisions[0])
-      .toMatchObject({ action: "keep", reason: UNCONFIRMED_SITE_VALUE_REASON });
-    // A saved answer that matches none of the options never lets the shown one through as settled.
-    expect(plan([group], [[group.id, { status: "RESOLVED", key: "x", scope: "global", display: "Weekends", value: "Weekends" }]]).decisions[0])
-      .toMatchObject({ action: "keep", reason: UNCONFIRMED_SITE_VALUE_REASON });
+    const needsInput = plan([group], [[group.id, { status: "NEEDS_INPUT", key: "x", scope: "global" }]]);
+    expect(needsInput.decisions[0]).toMatchObject({
+      action: "pause", basis: null, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON, pause: { key: "x", scope: "global", heldByRule: true }
+    });
+    expect(needsInput.pauses[0]).toMatchObject({ suggestedKey: "x", suggestedScope: "global", heldByRule: true, options: ["Days", "Nights"] });
+    // A saved answer that matches none of the options never lets the shown one through: it is asked.
+    const unfit = plan([group], [[group.id, { status: "RESOLVED", key: "x", scope: "global", display: "Weekends", value: "Weekends" }]]);
+    expect(unfit.decisions[0]).toMatchObject({ action: "pause", reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON, pause: { key: "x", heldByRule: true } });
+    for (const result of [held, needsInput, unfit]) {
+      const decision = result.decisions[0]!;
+      for (const text of [decision.reason, decision.pause?.question ?? "", result.pauses[0]?.question ?? ""]) {
+        expect(text).not.toMatch(/Fixtureland|Days|Weekends/);
+      }
+      expect(result.decisions.some((entry) => entry.reason === UNCONFIRMED_SITE_VALUE_REASON)).toBe(false);
+    }
+  });
+
+  it("keeps a shown value a saved question answer matches exactly as confirmed, and asks one it does not match (Track 179)", () => {
+    const answerId = "00000000-0000-4000-8000-000000000179";
+    const color: BrowserField = { ...field("Favorite fixture color", undefined, "text"), currentValue: "Teal" };
+    const saved = (answer: string): FieldResolution => ({ status: "REMEMBERED_ANSWER", answerId, answer, answerKey: "favorite fixture color", answerKind: "option" });
+    const matched = plan([color], [[color.id, saved("teal")]]);
+    expect(matched.pauses).toEqual([]);
+    expect(matched.decisions[0]).toMatchObject({ action: "keep", value: "Teal", reason: SITE_VALUE_CONFIRMED_REASON, basis: { kind: "question_answer", answerId } });
+    const other = plan([color], [[color.id, saved("Coral")]]);
+    expect(other.decisions[0]).toMatchObject({ action: "pause", basis: null, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON });
+    expect(other.pauses).toHaveLength(1);
+    for (const text of [other.decisions[0]!.reason, other.decisions[0]!.pause?.question ?? "", other.pauses[0]!.question]) {
+      expect(text).not.toMatch(/coral|teal/i);
+    }
   });
 
   it("matches saved pronouns to a longer option and fills free text", () => {
@@ -1202,6 +1237,31 @@ describe("the saved pronouns answer only the candidate's own pronoun question (T
       const optional = { ...field(label, undefined, "text"), id: `optional-${i}`, required: false };
       const optionalDecision = plan([optional], [[optional.id, pronouns]]).decisions[0];
       expect(optionalDecision, label).toMatchObject({ action: classifyFieldRole(optional) === "eeo" ? "pause" : "skip", value: null, basis: null });
+    });
+  });
+
+  it("asks a pronoun question off the allow-list that already shows a value, and keeps filling the candidate's own (Track 179, Littelfuse's shape, fictional values)", () => {
+    const offered = ["He/Him", "She/Her", "They/Them", "Prefer not to say"];
+    const fictional: FieldResolution = { status: "RESOLVED", key: "pronouns", scope: "global", display: "they/them", value: "they/them" };
+    const resolutions: FieldResolution[] = [fictional, { status: "UNAVAILABLE", held: true }];
+    // A label that names gender is a demographic question (planAutofill's sensitive branch), never this path.
+    const asked = notOwn.filter((label) => !isSensitiveRole(classifyFieldRole(field(label, offered))));
+    expect(asked.length).toBeGreaterThan(0);
+    asked.forEach((label, i) => {
+      for (const resolution of resolutions) {
+        const shown: BrowserField = { ...field(label, offered), id: `shown-${i}`, currentValue: "They/Them" };
+        const result = plan([shown], [[shown.id, resolution]]);
+        expect(result.decisions[0], `${label} ${resolution.status}`).toMatchObject({
+          action: "pause", value: null, basis: null, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON,
+          pause: { key: null, question: `How should "${label}" be answered?` }
+        });
+        expect(result.pauses, label).toHaveLength(1);
+        expect(result.pauses[0], label).toMatchObject({ label, status: "open", suggestedKey: null, options: offered });
+      }
+    });
+    OWN_PRONOUN_WORDINGS.forEach((label, i) => {
+      const shown: BrowserField = { ...field(label, offered), id: `own-shown-${i}`, currentValue: "He/Him" };
+      expect(plan([shown], [[shown.id, fictional]]).decisions[0], label).toMatchObject({ action: "choose", value: "They/Them", basis: { kind: "fact", key: "pronouns" } });
     });
   });
 

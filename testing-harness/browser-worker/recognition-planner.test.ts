@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, type BrowserField, type EducationRow, type FillDecision, type PauseRecord, type RecognizedForm, type WorkHistoryRow } from "@internship-agent/domain";
+import { BROWSER_FIELD_OPTIONS_MAX, promptSearchTerms, SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, type BrowserField, type EducationRow, type FillDecision, type PauseRecord, type RecognizedForm, type WorkHistoryRow } from "@internship-agent/domain";
 
 import {
   absentDecisionFields,
@@ -2963,6 +2963,18 @@ describe("live unrecognized forms (Track 37)", () => {
     ], [], { addressCountry: "United States" });
     expect(same.decisions[0]).toMatchObject({ action: "keep", value: US_PICKER });
     expect(matchCountryOption("Canada", PICKER_OPTIONS)).toBe("🇨🇦 (+1) Canada");
+  });
+
+  it("keeps a recognized phone-country picker the profile country confirms as confirmed (Track 179)", () => {
+    const id = "Contact_Information_phone-country-code-picker";
+    const picker = control({ tag: "select", id, label: "Country code picker", value: US_PICKER, options: PICKER_OPTIONS });
+    const confirmed = plan([picker], [[id, { status: "UNAVAILABLE", held: true }]], { addressCountry: "United States" });
+    expect(confirmed.pauses).toEqual([]);
+    expect(confirmed.decisions[0]).toMatchObject({
+      action: "keep", value: US_PICKER, reason: SITE_VALUE_CONFIRMED_REASON, basis: { kind: "profile", field: "addressCountry" }
+    });
+    const unrecognized = plan([picker], [], { addressCountry: "United States" });
+    expect(unrecognized.decisions[0]).toMatchObject({ action: "keep", value: US_PICKER, reason: SITE_VALUE_KEPT_REASON, basis: null });
   });
 
   it("picks the one single-set pronoun option the saved pronouns start, never a combined one", () => {

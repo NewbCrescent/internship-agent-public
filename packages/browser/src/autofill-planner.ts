@@ -5,7 +5,7 @@ import type {
   PauseRecord,
   RecognizedForm
 } from "@internship-agent/domain";
-import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
+import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace, type WorkHistoryRow } from "@internship-agent/domain";
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
@@ -431,7 +431,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     // A phone-country picker that already shows the profile's country ("🇺🇸 (+1) United States of America") is
     // kept, never retyped: typing into it first clears the country it shows (Track 37). A bare "+1" names no country.
     if (contact.key === "addressCountry" && field.currentValue && matchCountryOption(contact.value, [field.currentValue])) {
-      return keepShown(field, resolution);
+      return keepShown(field, resolution, { kind: "profile", field: "addressCountry" });
     }
     if (field.widget === "autocomplete") {
       // A Country type-ahead searches by the country's name: a "US" / "USA" profile value types "United States".
@@ -1297,24 +1297,47 @@ function fill(
 }
 
 /**
- * Leaves the value a field already shows. Only a field no saved answer of the
- * candidate's applies to (or "How did you hear about us?", answered by its own
- * rule) is marked as the site's shown value, which does not hold an automatic
- * submission; a recognized question that nothing saved settles, or one whose
- * saved answer did not fit, is marked unconfirmed (submission-mode.ts).
+ * Leaves the value a field already shows, or asks it. A field no saved answer of the candidate's applies to (or "How
+ * did you hear about us?", answered by its own rule) is kept as the site's shown value, which does not hold an
+ * automatic submission. On a recognized question that nothing saved settles, or one whose saved answer did not fit,
+ * (Track 179) a saved value that matches what the site shows (the profile value the caller matched, or a saved
+ * question answer that is exactly the shown value) keeps it as confirmed, which does not hold an automatic submission
+ * either; otherwise the question is asked (unconfirmedShownPause), never kept silently (submission-mode.ts).
  */
-function keepShown(field: BrowserField, resolution: FieldResolution | undefined): FillDecision {
+function keepShown(field: BrowserField, resolution: FieldResolution | undefined, confirmedBy?: NonNullable<FillDecision["basis"]>): FillDecision {
   const settledByNothing = resolution === undefined ||
     (resolution.status === "UNAVAILABLE" && !resolution.held) ||
     (resolution.status === "RESOLVED" && resolution.key === "how_heard");
-  return {
-    fieldId: field.id,
-    action: "keep",
-    value: field.currentValue ?? null,
-    basis: null,
-    reason: settledByNothing ? SITE_VALUE_KEPT_REASON : UNCONFIRMED_SITE_VALUE_REASON,
-    pause: null
-  };
+  const value = field.currentValue ?? null;
+  if (settledByNothing) return { fieldId: field.id, action: "keep", value, basis: null, reason: SITE_VALUE_KEPT_REASON, pause: null };
+  // (Track 179) A saved value that matches what the site shows confirms it: the profile value the caller matched, or a
+  // saved question-memory answer that is exactly the shown value (matchOfferedOption, the same one-match rule as options).
+  const remembered: NonNullable<FillDecision["basis"]> | null = resolution.status === "REMEMBERED_ANSWER" && value !== null && matchOfferedOption([value], resolution.answer) !== null
+    ? { kind: "question_answer", answerId: resolution.answerId }
+    : null;
+  const confirmed = confirmedBy ?? remembered;
+  if (confirmed) return { fieldId: field.id, action: "keep", value, basis: confirmed, reason: SITE_VALUE_CONFIRMED_REASON, pause: null };
+  return unconfirmedShownPause(field, resolution);
+}
+
+/**
+ * (Track 179) A recognized question whose shown value no saved answer confirms is asked, never kept silently: the
+ * standard question with the field's options (pauseRecord), and a reason saying the site shows a value none of the
+ * saved answers confirms. A resolved or needs-input fact keeps its key and scope as held by rule. Never echoes the
+ * shown value or a saved answer.
+ */
+function unconfirmedShownPause(field: BrowserField, resolution: FieldResolution | undefined): FillDecision {
+  const linked = resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT" ? resolution : null;
+  const key = linked?.key ?? null;
+  const scope = key !== null ? linked?.scope ?? null : null;
+  const decision = pauseDecision(field, {
+    question: `How should "${field.label}" be answered?`,
+    key,
+    scope,
+    safeguard: false,
+    ...(key !== null ? { heldByRule: true as const } : {})
+  });
+  return { ...decision, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON };
 }
 
 /**
@@ -2104,7 +2127,8 @@ function namedSchoolDecision(field: BrowserField, inputs: PlannerInputs, resolut
  * (Track 92b) Saved pronouns answer only the candidate's own pronoun question (isOwnPronounsQuestion, ats/field-roles.ts).
  * On any other label a `pronouns` resolution is dropped and the field is held like a recognized question nothing saved
  * settles (required: it pauses; optional: it stays empty). The question mapper already refuses such a label; this keeps
- * the planner safe on its own.
+ * the planner safe on its own. (Track 179) One that already shows a value is asked as a question (it pauses), because
+ * nothing saved confirms the shown value.
  */
 function ownPronounsOnly(field: BrowserField, resolution: FieldResolution | undefined): FieldResolution | undefined {
   return (resolution?.status === "RESOLVED" || resolution?.status === "NEEDS_INPUT") && resolution.key === "pronouns" && !isOwnPronounsQuestion(field.label)

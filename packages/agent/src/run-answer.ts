@@ -51,6 +51,7 @@ import { pipelineSettings } from "./pipeline-orchestrator";
 import { SAVED_MATCH_KINDS, type SavedMatchKind } from "./pause-recheck";
 import { citationNames } from "./span-basis";
 import { WorkdaySignInRequired } from "./run-errors";
+import { retryUnconfirmedShownRuns, type UnconfirmedShownRun } from "./automatic-retry";
 
 /**
  * `pnpm run:questions`, `pnpm run:answer`, and `pnpm profile:answers`: answer
@@ -596,6 +597,8 @@ export type QuestionsRecheckDeps = {
  * rules tie to a different saved fact (or none) or hold by rule, and counts them.
  * (Track 136) Under the attestation setting it settles a Workday error pause on the CC-305 signature date once per run
  * (`Q<n> signature_date`, with its own count line), keeping no date.
+ * (Track 179) It also lists held runs that keep a shown value no saved answer confirms (retryUnconfirmedShownRuns);
+ * `--apply` retries each once so the next fill asks it as a question. Nothing is printed for them when there are none.
  * Prints counts and question labels only, never an answer.
  */
 export async function runQuestionsRecheckCommand(argv: string[], deps: Partial<QuestionsRecheckDeps> = {}): Promise<number> {
@@ -619,6 +622,7 @@ export async function runQuestionsRecheckCommand(argv: string[], deps: Partial<Q
     const database = io.openReadOnly(profile);
     try {
       printRecheck(io.log, database, await recheckPausedRuns(database, { apply: false }), false);
+      printUnconfirmedShown(io.log, database, retryUnconfirmedShownRuns(database, { apply: false }), false);
       return 0;
     } finally {
       io.closeReadOnly(database);
@@ -638,11 +642,33 @@ export async function runQuestionsRecheckCommand(argv: string[], deps: Partial<Q
   try {
     const database = io.open(profile);
     printRecheck(io.log, database, await recheckPausedRuns(database, { apply: true }), true);
+    printUnconfirmedShown(io.log, database, retryUnconfirmedShownRuns(database, { apply: true }), true);
     return 0;
   } finally {
     io.close(profile);
     release();
   }
+}
+
+/**
+ * (Track 179) One line per held run that keeps a shown value no saved answer confirms, then a summary; nothing when
+ * there are none. Counts and labels only, never a value.
+ */
+function printUnconfirmedShown(log: (line: string) => void, database: DatabaseSync, results: UnconfirmedShownRun[], applied: boolean): void {
+  if (results.length === 0) return;
+  let retried = 0;
+  for (const result of results) {
+    const posting = getJobPosting(database, result.jobId);
+    const name = posting ? `${clip(posting.companyName, 120)} — ${clip(posting.title, 120)}` : "Unknown posting";
+    const outcome = result.outcome === "retried"
+      ? "retried: the next pass asks it as a question"
+      : result.outcome === "would-retry"
+        ? "would be retried so the next pass asks it as a question"
+        : `not retried (${result.reason ?? "refused"})`;
+    if (result.outcome !== "refused") retried += 1;
+    log(`Run ${ref(result.runId)}: ${name}: ${result.fields} shown value(s) no saved answer confirms; ${outcome}`);
+  }
+  log(`Held runs keeping a shown value no saved answer confirms: ${results.length}; ${applied ? "retried" : "would be retried"}: ${retried}; left as they are: ${results.length - retried}.`);
 }
 
 function printRecheck(log: (line: string) => void, database: DatabaseSync, results: RecheckRunResult[], applied: boolean): void {

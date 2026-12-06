@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { aiReviewMatchLabel, aiReviewMatchReason, atsConfirmationCaptured, autoSubmitBlockers, hasApplicationContent, isAiReviewMatchReason, isPossibleSubmissionNote, autoSubmitSettings, manualOnly, NO_APPLICATION_CONTENT_BLOCKER, POSSIBLE_SUBMISSION_NOTE, SITE_VALUE_KEPT_REASON, uncapturedSiteRun, UNCONFIRMED_SITE_VALUE_REASON } from "@internship-agent/domain";
+import { aiReviewMatchLabel, aiReviewMatchReason, atsConfirmationCaptured, autoSubmitBlockers, hasApplicationContent, isAiReviewMatchReason, isPossibleSubmissionNote, autoSubmitSettings, manualOnly, NO_APPLICATION_CONTENT_BLOCKER, POSSIBLE_SUBMISSION_NOTE, SITE_VALUE_KEPT_REASON, uncapturedSiteRun, UNCONFIRMED_SITE_VALUE_REASON,
+  isUnconfirmedSiteValueReason, SITE_VALUE_CONFIRMED_REASON, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
 
 /** Track 80: the candidate's name and email from the profile, the application content an unconfirmed run needs. */
 const NAME_AND_EMAIL = [
@@ -104,6 +105,21 @@ describe("auto-submit policy", () => {
     expect(autoSubmitBlockers({ ...keep(SITE_VALUE_KEPT_REASON), pauses: [{ safeguard: false, status: "open" }] })).toEqual([
       "The form has unanswered questions waiting for you."
     ]);
+  });
+
+  it("does not hold a shown value a saved answer confirms, and still holds unconfirmed and legacy keeps (Track 179)", () => {
+    const clean = { status: "awaiting-approval", atsConfirmed: true, pauses: [], decisions: [{ action: "fill", basis: { kind: "fact" } }] };
+    const keep = (reason: string, basis: { kind: string; field?: string } | null = null) => ({ ...clean, decisions: [...clean.decisions, { action: "keep", basis, reason }] });
+    expect(autoSubmitBlockers(keep(SITE_VALUE_CONFIRMED_REASON, { kind: "profile", field: "addressCountry" }))).toEqual([]);
+    expect(autoSubmitBlockers(keep(SITE_VALUE_CONFIRMED_REASON, { kind: "question_answer" }))).toEqual([]);
+    expect(autoSubmitBlockers(keep(UNCONFIRMED_SITE_VALUE_REASON))).toEqual([UNCONFIRMED_SITE_VALUE_BLOCKER]);
+    expect(autoSubmitBlockers(keep("The site already shows this value."))).toEqual([UNCONFIRMED_SITE_VALUE_BLOCKER]);
+    expect(UNCONFIRMED_SITE_VALUE_BLOCKER).toBe("The site already shows an answer that none of your saved answers confirms; you review those.");
+    expect(isUnconfirmedSiteValueReason(UNCONFIRMED_SITE_VALUE_REASON)).toBe(true);
+    expect(isUnconfirmedSiteValueReason("The site already shows this value.")).toBe(true);
+    for (const reason of [SITE_VALUE_KEPT_REASON, SITE_VALUE_CONFIRMED_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON, undefined]) {
+      expect(isUnconfirmedSiteValueReason(reason), String(reason)).toBe(false);
+    }
   });
 
   it("holds only SmartRecruiters for its site type (Track 80)", () => {

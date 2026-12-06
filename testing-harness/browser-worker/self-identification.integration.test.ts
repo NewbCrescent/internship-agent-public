@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   analyzeSemanticFit,
+  answerRunPause,
   approveApplication,
   cancelBrowserRun,
   confirmRunAts,
@@ -33,7 +34,10 @@ import {
   updateBrowserRun,
   type SaveCandidateFactInput
 } from "@internship-agent/db";
-import { autoSubmitBlockers, type BrowserField, type BrowserRun, type FactScope } from "@internship-agent/domain";
+import {
+  autoSubmitBlockers, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_PAUSE_REASON, UNCONFIRMED_SITE_VALUE_REASON, type BrowserField, type BrowserRun,
+  type FactScope
+} from "@internship-agent/domain";
 
 import type { ModelProvider, StructuredRequest } from "../../packages/agent/src/model/provider";
 
@@ -339,6 +343,38 @@ describe("saved voluntary self-identification answers in browser runs", () => {
       expect(pause.draft, pause.fieldId).toBeNull();
       expect(pause.suggestedKey, pause.fieldId).not.toBe("pronouns");
     }
+    database.close();
+  });
+
+  it("asks a pronoun question off the allow-list that already shows a value, then uses the candidate's answer once (Track 179, Littelfuse's shape)", async () => {
+    // Fictional saved pronouns and options; the shown value is one an earlier run might have chosen.
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database, (db) => saveFact(db, "pronouns", { kind: "global" }, "xe/xem"));
+    const options = ["He/Him", "She/Her", "Xe/Xem", "Prefer not to say"];
+    const shown: RawControl = { tag: "select", id: "pronoun-choice", label: "Pronouns of choice", required: true, options, value: "Xe/Xem" };
+    const controls: RawControl[] = [shown, START, SUBMIT];
+    const dataDir = disposableDataDir();
+    const started = await startBrowserRun(jobId, GREENHOUSE_URL, { database, dataDir, openPage: async () => fakePage(controls), voiceDrafter: null });
+    if (!started.run.atsConfirmed) confirmRunAts(started.run.id, "greenhouse", { database });
+    const held = getBrowserRun(database, started.run.id)!;
+    expect(held.status).toBe("paused-needs-input");
+    expect(decision(held, "pronoun-choice")).toMatchObject({ action: "pause", basis: null, value: null, reason: UNCONFIRMED_SITE_VALUE_PAUSE_REASON });
+    expect(held.decisions.some((entry) => entry.reason === UNCONFIRMED_SITE_VALUE_REASON)).toBe(false);
+    expect(held.pauses).toEqual([expect.objectContaining({
+      fieldId: "pronoun-choice", label: "Pronouns of choice", question: 'How should "Pronouns of choice" be answered?', status: "open", options, suggestedKey: null
+    })]);
+    const savedBefore = getCurrentFact(database, LOCAL_CANDIDATE_ID, "pronouns", { kind: "global" });
+    expect(savedBefore).not.toBeNull();
+
+    await answerRunPause(held.id, "pronoun-choice", "Prefer not to say", true, { database });
+    const page = fakePage(controls);
+    const continued = await continueBrowserRun(held.id, { database, dataDir, openPage: async () => page });
+    expect(page.filled.get("pronoun-choice")).toBe("Prefer not to say");
+    expect(decision(continued.run, "pronoun-choice")).toMatchObject({ action: "choose", value: "Prefer not to say" });
+    expect(continued.run.status).toBe("awaiting-approval");
+    expect(autoSubmitBlockers(continued.run)).not.toContain(UNCONFIRMED_SITE_VALUE_BLOCKER);
+    // Answered for this run only: the saved pronouns are unchanged.
+    expect(getCurrentFact(database, LOCAL_CANDIDATE_ID, "pronouns", { kind: "global" })).toEqual(savedBefore);
     database.close();
   });
 

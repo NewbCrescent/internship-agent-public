@@ -57,12 +57,34 @@ export const SITE_VALUE_KEPT_REASON = "The site already shows this value, and no
  * The same on a question the catalog recognized but no saved answer settles
  * (a fact with no saved answer, one needing confirmation, an ambiguous one,
  * or a saved answer that is not one of the field's options). It holds an
- * automatic submission as unconfirmed.
+ * automatic submission as unconfirmed. Since Track 179 the planner no longer
+ * produces it (it asks such a question instead); it stays on runs planned
+ * before, which still hold.
  */
 export const UNCONFIRMED_SITE_VALUE_REASON = "The site already shows this value; none of your saved answers confirms it.";
 
+/**
+ * (Track 179) A shown value a saved answer of the candidate's (the profile or a saved question answer) matches; it does
+ * not hold an automatic submission.
+ */
+export const SITE_VALUE_CONFIRMED_REASON = "The site already shows this value, and your saved answer matches it.";
+
+/**
+ * (Track 179) The reason of the pause the planner makes instead of keeping a shown value no saved answer confirms; the
+ * answers page shows it.
+ */
+export const UNCONFIRMED_SITE_VALUE_PAUSE_REASON = "The site already shows a value here that none of your saved answers confirms; your answer confirms or replaces it.";
+
+/** The auto-submit blocker of a run that keeps a shown value no saved answer confirms. */
+export const UNCONFIRMED_SITE_VALUE_BLOCKER = "The site already shows an answer that none of your saved answers confirms; you review those.";
+
 /** Runs planned before 2026-11-25 used this for every shown value, so it stays held as unconfirmed. */
 const LEGACY_SITE_VALUE_REASON = "The site already shows this value.";
+
+/** (Track 179) Whether a keep's reason marks a shown value no saved answer confirms (the current or the legacy reason). */
+export function isUnconfirmedSiteValueReason(reason: string | undefined): boolean {
+  return reason === UNCONFIRMED_SITE_VALUE_REASON || reason === LEGACY_SITE_VALUE_REASON;
+}
 
 type RunForAutoSubmit = {
   status: string;
@@ -134,10 +156,10 @@ export function autoSubmitBlockers(run: RunForAutoSubmit): string[] {
   // once the candidate answers it (with the draft or their own text) it is the candidate's answer, as with voice drafts.
   if (run.pauses.some((pause) => pause.draft?.source === "pause_review" && pause.status === "open")) blockers.push("AI review suggested a draft; you review those.");
   const kept = run.decisions.filter((decision) => decision.action === "keep");
-  const unconfirmed = (reason: string | undefined) => reason === UNCONFIRMED_SITE_VALUE_REASON || reason === LEGACY_SITE_VALUE_REASON;
-  if (kept.some((decision) => unconfirmed(decision.reason))) blockers.push("The site already shows an answer that none of your saved answers confirms; you review those.");
+  const unconfirmed = isUnconfirmedSiteValueReason;
+  if (kept.some((decision) => unconfirmed(decision.reason))) blockers.push(UNCONFIRMED_SITE_VALUE_BLOCKER);
   // Only a kept attachment (Handshake's attached resume, or any keep the planner did not mark as a field's shown value) holds the run as an attachment.
-  if (kept.some((decision) => decision.reason !== SITE_VALUE_KEPT_REASON && !unconfirmed(decision.reason))) blockers.push("The site kept an attachment you need to confirm.");
+  if (kept.some((decision) => decision.reason !== SITE_VALUE_KEPT_REASON && decision.reason !== SITE_VALUE_CONFIRMED_REASON && !unconfirmed(decision.reason))) blockers.push("The site kept an attachment you need to confirm.");
   return blockers;
 }
 

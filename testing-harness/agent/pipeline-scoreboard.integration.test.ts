@@ -18,7 +18,9 @@ import {
   saveCandidateFact,
   saveQuestionAnswer
 } from "@internship-agent/db";
-import { normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, type BrowserRun, type FillDecision, type PauseRecord } from "@internship-agent/domain";
+import {
+  normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_REASON, type BrowserRun, type FillDecision, type PauseRecord
+} from "@internship-agent/domain";
 
 import type { BrowserPage } from "@internship-agent/browser";
 import { savePostSubmitEvidence, signInChoicesReason } from "@internship-agent/agent";
@@ -41,6 +43,7 @@ import {
   snapshotFileName,
   stopReasonCategory,
   submitHoldCategory,
+  UNCONFIRMED_SHOWN_VALUE_LABEL,
   YEAR_HOLD_RULED_OUT,
   type Scoreboard
 } from "../../packages/agent/src/pipeline-scoreboard";
@@ -451,6 +454,29 @@ describe("blocker board", () => {
     const text = (await command(["--no-save"])).text;
     expect(text).toContain("[waiting for the AI fit] Fit: no current AI judgment");
     expect(text).toContain("waiting for the AI fit 1");
+  });
+
+  it("files a held run keeping a shown value no saved answer confirms as a fix with its remedy, not as the candidate's (Track 179)", async () => {
+    // Fictional field and value; the run has no question the candidate could answer.
+    const decisions: FillDecision[] = [
+      { fieldId: "name", action: "fill", value: "Fixture Person", basis: { kind: "profile", field: "fullName" }, reason: "Your name.", pause: null },
+      { fieldId: "pronoun-of-choice", action: "keep", value: "Fixture option", basis: null, reason: UNCONFIRMED_SITE_VALUE_REASON, pause: null }
+    ];
+    let held = "";
+    seed((database) => {
+      held = posting(database, "Shown Co", "APPLYING");
+      run(database, held, "awaiting-approval", [], { decisions });
+    });
+    writeFileSync(join(dataDir(), "pipeline-status.json"), JSON.stringify({
+      finishedAt: "2026-11-26T11:00:00.000Z", submitted: [], held: [{ jobId: held, reasons: [UNCONFIRMED_SITE_VALUE_BLOCKER] }]
+    }));
+    const result = await board();
+    expect(result.blockers.map(({ label, category, kind, applications, companies }) => ({ label, category, kind, applications, companies }))).toEqual([
+      { label: UNCONFIRMED_SHOWN_VALUE_LABEL, category: "needs-fix", kind: "submit-hold", applications: 1, companies: ["Shown Co"] }
+    ]);
+    expect(result.byCategory["needs-candidate"]).toBe(0);
+    expect(result.byCategory["needs-fix"]).toBe(1);
+    expect(JSON.stringify(result)).not.toContain("Fixture option");
   });
 
   it("shows a failed submit a CAPTCHA blocked as a site safeguard and a never-clicked one as a fix, not as unconfirmed (Track 100)", async () => {

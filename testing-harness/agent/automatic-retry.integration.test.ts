@@ -36,7 +36,10 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, POSSIBLE_SUBMISSION_NOTE, runStartedByPipeline, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import {
+  AUTO_SUBMIT_EVENT, POSSIBLE_SUBMISSION_NOTE, runStartedByPipeline, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_REASON, type BrowserRun, type FillDecision,
+  type PauseRecord
+} from "@internship-agent/domain";
 import {
   ASHBY_BUSY_DETAIL,
   ASHBY_NOT_SENT_DETAIL,
@@ -86,12 +89,14 @@ import {
   reopenedWorkdayWaits,
   resolveWorkdayAccounts,
   retryAutomaticRun,
+  retryUnconfirmedShownRuns,
   runRetryCommand,
   savePostSubmitEvidence,
   saveStopEvidenceQuietly,
   startBrowserRun,
   submitBrowserRun,
   SWEEP_HELD_PREFIX,
+  UNCONFIRMED_SHOWN_RETRY_REASON,
   UnavailableModelProvider,
   unsubmittedEvidence,
   unsubmittedEvidenceRefusal,
@@ -107,6 +112,7 @@ import {
 
 import { classifyOpenPauses, FORM_CHANGED_FIELD_ID, mayHaveSubmitted, refreshApplicationHolds } from "../../packages/agent/src/application-holds";
 import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
+import { runQuestionsRecheckCommand } from "../../packages/agent/src/run-answer";
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
 import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
@@ -276,7 +282,7 @@ const CANDIDATE_START = "Browser run started from the approved package.";
 /** A synthetic applying posting with a held run started by the pipeline or the candidate (for the command's selection). */
 function syntheticHeldRun(database: DatabaseSync, input: {
   company: string; by: "pipeline" | "candidate"; status?: BrowserRun["status"]; pauses?: PauseRecord[];
-  applicationUrl?: string; atsKind?: BrowserRun["atsKind"];
+  applicationUrl?: string; atsKind?: BrowserRun["atsKind"]; decisions?: BrowserRun["decisions"];
 }): BrowserRun {
   const title = "Software Engineering Intern";
   const sourceUrl = `https://example.test/internships/${input.company.toLowerCase().replace(/\W+/g, "-")}`;
@@ -295,7 +301,7 @@ function syntheticHeldRun(database: DatabaseSync, input: {
   return saveBrowserRun(database, {
     id: randomUUID(), jobId, applicationUrl: input.applicationUrl ?? sourceUrl, status: input.status ?? "paused-needs-input", packageId, variantId: null,
     baseResumeId: null, applicationProfile: "default", atsKind: input.atsKind ?? "greenhouse", atsConfidence: 1, suggestedAtsKind: null, atsConfirmed: true,
-    decisions: [], pauses: input.pauses ?? [], submittedAnswers: null, confirmationText: null, submissionApprovedAt: null, createdAt: now, updatedAt: now
+    decisions: input.decisions ?? [], pauses: input.pauses ?? [], submittedAnswers: null, confirmationText: null, submissionApprovedAt: null, createdAt: now, updatedAt: now
   });
 }
 
@@ -3496,6 +3502,85 @@ describe("a reopened Workday account gate (Track 108)", () => {
     expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([jobId]);
     database.prepare("UPDATE jobs SET status = 'APPLYING' WHERE id = ?").run(jobId);
     expect(reopened("2026-11-30T02:30:38.000Z", "2026-11-30T03:10:00.000Z")).toEqual([]);
+    database.close();
+  });
+});
+
+describe("(Track 179) held runs that keep an unconfirmed shown value", () => {
+  // Fictional fields and values; no saved or site-shown value of the candidate's is used.
+  const filled: FillDecision = { fieldId: "name", action: "fill", value: "Fixture Person", basis: { kind: "profile", field: "fullName" }, reason: "Your name.", pause: null };
+  const unconfirmedKeep: FillDecision = { fieldId: "pronoun-of-choice", action: "keep", value: "Fixture option", basis: null, reason: UNCONFIRMED_SITE_VALUE_REASON, pause: null };
+  const keptKeep: FillDecision = { fieldId: "phone-code", action: "keep", value: "Fixtureland (+1)", basis: null, reason: SITE_VALUE_KEPT_REASON, pause: null };
+  const heldWith = (database: DatabaseSync, company: string, decisions: FillDecision[], by: "pipeline" | "candidate" = "pipeline") =>
+    syntheticHeldRun(database, { company, by, status: "awaiting-approval", decisions });
+
+  it("lists a pipeline-started held run with such a keep, retries it once with --apply, and leaves others", () => {
+    const database = disposableDatabase();
+    const run = heldWith(database, "Fixture Fuse Works", [filled, unconfirmedKeep, keptKeep]);
+    heldWith(database, "Fixture Kept Only", [filled, keptKeep]);
+    const before = snapshot(database);
+    expect(retryUnconfirmedShownRuns(database, { apply: false })).toEqual([
+      { runId: run.id, jobId: run.jobId, fields: 1, outcome: "would-retry", reason: null }
+    ]);
+    expect(snapshot(database)).toEqual(before);
+
+    expect(retryUnconfirmedShownRuns(database, { apply: true })).toEqual([
+      { runId: run.id, jobId: run.jobId, fields: 1, outcome: "retried", reason: null }
+    ]);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(statusOf(database, run.jobId)).toBe("READY_FOR_REVIEW");
+    expect(details(database, run.jobId)).toContain(`Automatic run retried after a fix: ${UNCONFIRMED_SHOWN_RETRY_REASON}`);
+
+    // A later automatic run of the same job that still keeps one is not retried a second time for this reason.
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: "READY_FOR_REVIEW", toStatus: "APPLYING", detail: AUTO_START });
+    database.prepare("UPDATE jobs SET status = 'APPLYING' WHERE id = ?").run(run.jobId);
+    const now = new Date(Date.now() + 1_000).toISOString();
+    const later = saveBrowserRun(database, { ...run, id: randomUUID(), status: "awaiting-approval", createdAt: now, updatedAt: now });
+    const refused = retryUnconfirmedShownRuns(database, { apply: true });
+    expect(refused).toEqual([{ runId: later.id, jobId: run.jobId, fields: 1, outcome: "refused", reason: "it was already retried once for a shown value no saved answer confirms." }]);
+    expect(getBrowserRun(database, later.id)?.status).toBe("awaiting-approval");
+    database.close();
+  });
+
+  it("leaves a run the candidate started as it is, with automaticRetryBlocker's reason", () => {
+    const database = disposableDatabase();
+    const run = heldWith(database, "Fixture Hand Started", [filled, unconfirmedKeep], "candidate");
+    const before = snapshot(database);
+    expect(retryUnconfirmedShownRuns(database, { apply: true })).toEqual([
+      { runId: run.id, jobId: run.jobId, fields: 1, outcome: "refused", reason: "you started it yourself; only runs the pipeline started are retried." }
+    ]);
+    expect(snapshot(database)).toEqual(before);
+    database.close();
+  });
+
+  it("pnpm questions:recheck lists such runs in its dry run, writes nothing, and retries them with --apply", async () => {
+    const database = disposableDatabase();
+    const run = heldWith(database, "Fixture Fuse Works", [filled, unconfirmedKeep]);
+    const output: string[] = [];
+    const lock = { taken: 0 };
+    const deps = {
+      openReadOnly: () => database, closeReadOnly: () => {}, open: () => database, close: () => {},
+      dataDir: () => "/nonexistent/recheck-test", acquireLock: () => { lock.taken += 1; return () => {}; }, log: (line: string) => output.push(line)
+    };
+    const before = snapshot(database);
+    expect(await runQuestionsRecheckCommand(["--profile", "demo"], deps)).toBe(0);
+    const name = "Fixture Fuse Works — Software Engineering Intern";
+    expect(output.slice(1)).toEqual([
+      `Run ${run.id.slice(0, 8)}: ${name}: 1 shown value(s) no saved answer confirms; would be retried so the next pass asks it as a question`,
+      "Held runs keeping a shown value no saved answer confirms: 1; would be retried: 1; left as they are: 0."
+    ]);
+    expect(output[0]).toMatch(/^open pauses: 0;/);
+    expect(snapshot(database)).toEqual(before);
+    expect(output.join("\n")).not.toContain("Fixture option");
+
+    output.length = 0;
+    expect(await runQuestionsRecheckCommand(["--profile", "demo", "--apply"], deps)).toBe(0);
+    expect(lock.taken).toBe(1);
+    expect(output.slice(1)).toEqual([
+      `Run ${run.id.slice(0, 8)}: ${name}: 1 shown value(s) no saved answer confirms; retried: the next pass asks it as a question`,
+      "Held runs keeping a shown value no saved answer confirms: 1; retried: 1; left as they are: 0."
+    ]);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
     database.close();
   });
 });

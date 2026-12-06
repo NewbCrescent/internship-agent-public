@@ -33,6 +33,7 @@ import { FORM_CHANGED_FIELD, isGreenhouseBoardUrl, SECURITY_CODE_FIELD_ID } from
 import {
   AUTO_SUBMIT_EVENT,
   isPossibleSubmissionNote,
+  isUnconfirmedSiteValueReason,
   manualOnly,
   mentionsCompany,
   POSSIBLE_SUBMISSION_NOTE,
@@ -978,6 +979,49 @@ export function listHeldRuns(database: DatabaseSync): BrowserRun[] {
   return listJobSummaries(database)
     .filter((job) => job.status === "APPLYING")
     .flatMap((job) => listBrowserRuns(database, job.id).filter((run) => HELD.has(run.status)));
+}
+
+/** (Track 179) The retry reason for a held run that keeps a shown value no saved answer confirms; the next fill asks it as a question. */
+export const UNCONFIRMED_SHOWN_RETRY_REASON = "Track 179: a value the site showed that none of your saved answers confirms is asked as a question on the next fill.";
+
+export type UnconfirmedShownRun = { runId: string; jobId: string; fields: number; outcome: "retried" | "would-retry" | "refused"; reason: string | null };
+
+/**
+ * (Track 179) Held runs on applying jobs (listHeldRuns) whose decisions keep a shown value no saved answer confirms
+ * (isUnconfirmedSiteValueReason; only runs planned before Track 179 have one, and no question was recorded for it).
+ * Each is retried once (retryAutomaticRun, questions the stop re-check answered from saved answers not counting as the
+ * candidate's) so the next fill asks it; one automaticRetryBlocker refuses, or one already retried for this reason,
+ * is left as it is. With apply false nothing is written. Oldest run first. Never reads or returns a value.
+ */
+export function retryUnconfirmedShownRuns(database: DatabaseSync, options: { apply: boolean }): UnconfirmedShownRun[] {
+  const results: UnconfirmedShownRun[] = [];
+  const runs = [...listHeldRuns(database)].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  for (const run of runs) {
+    const fields = run.decisions.filter((decision) => decision.action === "keep" && isUnconfirmedSiteValueReason(decision.reason)).length;
+    if (fields === 0) continue;
+    let blocker = automaticRetryBlocker(database, run, { savedAnswerPauses: true });
+    if (blocker === null && listApplicationEvents(database, run.jobId)
+      .some((event) => (event.detail ?? "").startsWith(AUTOMATIC_RETRY_PREFIX + UNCONFIRMED_SHOWN_RETRY_REASON))) {
+      blocker = "it was already retried once for a shown value no saved answer confirms.";
+    }
+    const base = { runId: run.id, jobId: run.jobId, fields };
+    if (blocker !== null) {
+      results.push({ ...base, outcome: "refused", reason: blocker });
+      continue;
+    }
+    if (!options.apply) {
+      results.push({ ...base, outcome: "would-retry", reason: null });
+      continue;
+    }
+    try {
+      retryAutomaticRun(database, run.id, { reason: UNCONFIRMED_SHOWN_RETRY_REASON, savedAnswerPauses: true });
+      results.push({ ...base, outcome: "retried", reason: null });
+    } catch (error) {
+      if (!(error instanceof AutomaticRetryRefused)) throw error;
+      results.push({ ...base, outcome: "refused", reason: error.message });
+    }
+  }
+  return results;
 }
 
 /** Workday account hosts held as "unexpected", which `--held` releases; sorted by host. Throws WorkdayAccountsFileError. */

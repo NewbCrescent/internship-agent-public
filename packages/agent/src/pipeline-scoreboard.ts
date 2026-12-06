@@ -11,7 +11,8 @@ import {
 } from "@internship-agent/db";
 import {
   ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, isQuestionCutOff, normalizeAnswerText, normalizeCompanyName,
-  normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, workdayRequiredFieldLabel, type BrowserRun, type PauseRecord
+  normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, UNCONFIRMED_SITE_VALUE_BLOCKER, workdayRequiredFieldLabel, type BrowserRun,
+  type PauseRecord
 } from "@internship-agent/domain";
 
 import {
@@ -370,6 +371,11 @@ function stopCause(detail: string | null | undefined, company: string, run: Brow
 
 const RUN_NOT_AT_SUBMIT = /^The run is \S+, not waiting at the submit step\.$/;
 const OPEN_QUESTIONS_REASON = "The form has unanswered questions waiting for you.";
+/**
+ * (Track 179) A held run planned before Track 179 that keeps a shown value no saved answer confirms has no question on
+ * the answers page, so the candidate cannot clear it: it is filed as needs-fix with its remedy.
+ */
+export const UNCONFIRMED_SHOWN_VALUE_LABEL = "a shown value no saved answer confirms, with no question asking it: pnpm questions:recheck --apply retries the run so the next fill asks it";
 
 function submitHoldCauses(
   reason: "approval" | "form-review", run: BrowserRun, passReasons: ReadonlyArray<string>, company: string, matches: ValueMatcher
@@ -377,6 +383,13 @@ function submitHoldCauses(
   const causes = new Map<string, Cause>();
   for (const text of [...passReasons, ...autoSubmitBlockers(run)]) {
     if (RUN_NOT_AT_SUBMIT.test(text) || text === OPEN_QUESTIONS_REASON) continue;
+    if (text.trim() === UNCONFIRMED_SITE_VALUE_BLOCKER) {
+      const key = blockerKey("submit-hold", UNCONFIRMED_SHOWN_VALUE_LABEL);
+      if (!causes.has(key)) {
+        causes.set(key, { kind: "submit-hold", category: "needs-fix", label: UNCONFIRMED_SHOWN_VALUE_LABEL, causeText: UNCONFIRMED_SHOWN_VALUE_LABEL });
+      }
+      continue;
+    }
     const label = cleanCauseText(text, company);
     if (!label) continue;
     const cause = guardCause({ kind: "submit-hold", category: submitHoldCategory(label), label, causeText: label }, text, matches);
