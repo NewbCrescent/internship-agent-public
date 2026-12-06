@@ -9,6 +9,7 @@ import {
   applicationWallReason,
   ATS_UNOWNED_CEILING,
   atsFlowFor,
+  chooseAcceptOnlyControl,
   chooseApplyEntry,
   chooseConsentControl,
   chooseNavigationEntry,
@@ -17,6 +18,7 @@ import {
   classifyFieldRole,
   closedPostingNotice,
   COOKIE_CONSENT_ROOTS,
+  cookieNoticeOffersOptIn,
   finalSubmitHoldReason,
   greenhouseEmbedTarget,
   hasApplicationFields,
@@ -496,6 +498,51 @@ describe("cookie consent is rejected, never accepted", () => {
       ])).toEqual({ index: 1, kind: "reject", text: label });
     }
     expect(chooseConsentControl([consent({ index: 0, texts: ["I consent"] })])).toBeNull();
+  });
+});
+
+describe("Track 178: an accept-only cookie notice is accepted only when nothing else is offered", () => {
+  const consent = (overrides: Partial<ConsentCandidate> & Pick<ConsentCandidate, "index">): ConsentCandidate => ({
+    id: "", className: "", texts: [], optionalGroupsOff: false, ...overrides
+  });
+  const only = (...texts: string[]) => [consent({ index: 0, texts })];
+
+  it("accepts Worthington's captured notice (Learn more and ACCEPT), which the reject-first choice leaves alone", () => {
+    const worthington = [
+      consent({ index: 0, className: "cookie-consent__read-more", texts: ["Learn more", "Learn more about the cookie policy", "Learn more about the cookie policy"] }),
+      consent({ index: 1, className: "cookie-consent__button button accept app-dialog__footer-button large", texts: ["ACCEPT"] })
+    ];
+    expect(chooseConsentControl(worthington)).toBeNull();
+    expect(chooseAcceptOnlyControl(worthington)).toEqual({ index: 1, kind: "accept", text: "ACCEPT" });
+  });
+
+  it("accepts nothing when a reject, necessary-only, close, or Confirm My Choices control exists", () => {
+    expect(chooseAcceptOnlyControl([
+      consent({ index: 0, className: "cookie-consent__read-more", texts: ["Learn more"] }),
+      consent({ index: 1, className: "cookie-consent__button button accept app-dialog__footer-button large", texts: ["I CONSENT"] }),
+      consent({ index: 2, className: "cookie-consent__button button decline app-dialog__footer-button large", texts: ["I DECLINE"] })
+    ])).toBeNull();
+    const accept = consent({ index: 0, id: "onetrust-accept-btn-handler", texts: ["Accept All Cookies"] });
+    expect(chooseAcceptOnlyControl([accept, consent({ index: 1, texts: ["Necessary only"] })])).toBeNull();
+    expect(chooseAcceptOnlyControl([accept, consent({ index: 1, texts: ["Close"] })])).toBeNull();
+    expect(chooseAcceptOnlyControl([accept, consent({ index: 1, texts: ["Confirm My Choices"], optionalGroupsOff: true })])).toBeNull();
+  });
+
+  it("accepts a plain accept, never a settings link, an empty notice, or a newsletter or marketing opt-in", () => {
+    for (const label of ["Allow all", "Got it", "I agree"]) expect(chooseAcceptOnlyControl(only(label))).toEqual({ index: 0, kind: "accept", text: label });
+    expect(chooseAcceptOnlyControl([consent({ index: 0, id: "onetrust-accept-btn-handler", texts: ["Accept All Cookies"] })]))
+      .toEqual({ index: 0, kind: "accept", text: "Accept All Cookies" });
+    expect(chooseAcceptOnlyControl([consent({ index: 0, id: "onetrust-pc-btn-handler", className: "cookie-setting-link", texts: ["Cookies Settings"] })])).toBeNull();
+    expect(chooseAcceptOnlyControl([])).toBeNull();
+    expect(chooseAcceptOnlyControl(only("Accept and subscribe to our newsletter"))).toBeNull();
+    expect(chooseAcceptOnlyControl(only("Subscribe"))).toBeNull();
+    expect(chooseAcceptOnlyControl(only("Accept", "Accept marketing emails"))).toBeNull();
+  });
+
+  it("reads a notice's text as an opt-in only for newsletter, subscription, or marketing-message wording", () => {
+    expect(cookieNoticeOffersOptIn("We use cookies for analytics and marketing purposes.")).toBe(false);
+    expect(cookieNoticeOffersOptIn("Accept to receive our newsletter")).toBe(true);
+    expect(cookieNoticeOffersOptIn("fixture-robotics.example uses cookies to store information on your computer. Learn more Accept")).toBe(false);
   });
 });
 

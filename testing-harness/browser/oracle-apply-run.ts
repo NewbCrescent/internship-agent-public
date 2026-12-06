@@ -112,6 +112,18 @@
  * its parts and no typed email (31); and a link that does not open the form
  * is clicked once and stops with its fixed reason and a capture (32).
  *
+ * Track 178 (oracle-ce-easy-apply.html's __COOKIEMODE__, modelled from
+ * Worthington's 2026-12-05 run trace, where the accept-only notice's pulse
+ * intercepted every click on Next): under the data-consent setting a notice
+ * whose pulse covers all of Next is accepted once and Next clicked once
+ * (33); with the setting off nothing is accepted and the step stops with
+ * the Next-button reason (34, the setting-off guard, which passes on old and
+ * new code); a notice shown only when the pointer reaches Next refuses the
+ * first click, is accepted, and the click is tried once more (35); and a
+ * start run behind the covering notice logs the acceptance once with the
+ * button, heading, and notice text (36). (33), (35), and (36) fail on the
+ * old code.
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -137,13 +149,15 @@ import {
   createPlaywrightPage,
   invalidFieldPauses,
   ensureNameShim,
+  OracleApplyStepError,
   oracleApplySteps,
   readOracleInspectionIn,
   recognizeForm,
   stopEvidenceRoot,
   submitAndConfirm,
   SubmissionNeedsInput,
-  type InvalidField
+  type InvalidField,
+  type OracleCookieAcceptance
 } from "@internship-agent/browser";
 import {
   createDatabase,
@@ -296,6 +310,8 @@ async function main(): Promise<void> {
     let easyView: "import" | "fixer" = "import";
     let easyLink: "1" | "0" | "stuck" = "1";
     let easyDrawMs = LATE_MS;
+    /** (Track 178) The cookie notice on the Easy Apply email step: the captured geometry, covering all of Next, or shown only when the pointer reaches Next. */
+    let easyCookie: "partial" | "covering" | "late" = "partial";
     const EASY_ROUTES = { email: "job-details.quick-email-verification", pin: "job-details.quick-pin-verification", flow: "quick-apply-flow", exists: "job-details.quick-existing-submission" } as const;
     const easyDocument = (page: keyof typeof EASY_ROUTES) => {
       let html = easyTemplate;
@@ -303,7 +319,8 @@ async function main(): Promise<void> {
         if (other !== page) html = html.replace(new RegExp(`<!--PAGE:${other}-->[\\s\\S]*?<!--/PAGE:${other}-->`), "");
       }
       return html.replaceAll("__PAGE__", page).replaceAll("__ROUTE__", EASY_ROUTES[page]).replaceAll("__FLOW__", easyFlow).replaceAll("__CODE__", CODE)
-        .replaceAll("__EASYVIEW__", easyView).replaceAll("__EASYLINK__", easyLink).replaceAll("__DRAWMS__", String(easyDrawMs));
+        .replaceAll("__EASYVIEW__", easyView).replaceAll("__EASYLINK__", easyLink).replaceAll("__DRAWMS__", String(easyDrawMs))
+        .replaceAll("__COOKIEMODE__", easyCookie);
     };
     let scenario: Scenario = { flow: "new", terms: TENANT_TERMS, captcha: false, pagination: "single" };
     const cookieMarkup = (mode: Scenario["cookie"]) => {
@@ -1011,8 +1028,9 @@ async function main(): Promise<void> {
       const record = JSON.parse(localStorage.getItem("fixture-oracle-easy") || "{}") as { typed?: number; imports?: number; standardClicks?: number };
       return { typed: record.typed ?? 0, imports: record.imports ?? 0, standardClicks: record.standardClicks ?? 0 };
     });
-    const openEasy = async (url: string, flow: "new" | "pin" = "new") => {
+    const openEasy = async (url: string, flow: "new" | "pin" = "new", cookie: typeof easyCookie = "partial") => {
       easyFlow = flow;
+      easyCookie = cookie;
       codeRequestedAt = null;
       const tab = await context.newPage();
       await tab.goto(url);
@@ -1026,9 +1044,10 @@ async function main(): Promise<void> {
      */
     const startEasy = async (
       name: string, url: string, flow: "new" | "pin", view: "import" | "fixer" = "import", link: "1" | "0" | "stuck" = "1", drawMs = LATE_MS,
-      sessionEmail?: string
+      sessionEmail?: string, cookie: typeof easyCookie = "partial"
     ) => {
       easyFlow = flow;
+      easyCookie = cookie;
       easyView = view;
       easyLink = link;
       easyDrawMs = drawMs;
@@ -1233,6 +1252,88 @@ async function main(): Promise<void> {
       const record = tab ? await easyRecord(tab) : null;
       check(record?.standardClicks === 1 && record.typed === 0 && record.imports === 0, `easy stuck: Easy Apply record ${JSON.stringify(record)}`);
       check(captures.some((folder) => folder.endsWith("-job-step-transition")), `easy stuck: captures ${JSON.stringify(captures)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // Track 178: the fixture's accept-only notice text (the collapsed text of its dialog).
+    const EASY_NOTICE = "fixture-robotics.example uses cookies to store information on your computer. Learn more Accept";
+    const EASY_COOKIE_ACCEPTED: OracleCookieAcceptance = { control: "next", text: "Accept", heading: "Cookie Consent Message", notice: EASY_NOTICE };
+
+    // (33) Track 178: an accept-only notice whose pulse covers all of Next is accepted once under the data-consent
+    // setting, and Next is clicked once.
+    scenarios += 1;
+    {
+      const tab = await openEasy(EASY_EMAIL, "new", "covering");
+      const accepted: OracleCookieAcceptance[] = [];
+      try {
+        const result = await oracleApplySteps(tab).submitEmail(EMAIL, (statement) => standingStatementDecision(statement, DATA).verdict === "accept", STEP_WAIT,
+          { acceptOnly: true, onAccepted: (each) => accepted.push(each) });
+        check(result.result === "next" && result.screen === "easy-apply" && result.accepted === DEFAULT_TERMS, `easy covering cookie: ${JSON.stringify(result)}`);
+      } catch (error) {
+        failures.push(`easy covering cookie: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      check(JSON.stringify(accepted) === JSON.stringify([EASY_COOKIE_ACCEPTED]), `easy covering cookie: acceptances ${JSON.stringify(accepted)}`);
+      const after = await easyState(tab);
+      check(after.cookieClicks === 1 && after.nextClicks === 1 && after.email === EMAIL && after.terms, `easy covering cookie: fixture state ${JSON.stringify(after)}`);
+      await tab.close();
+    }
+
+    // (34) Track 178: with the setting off the same notice is never accepted, and the step stops with the Next-button reason.
+    scenarios += 1;
+    {
+      const tab = await openEasy(EASY_EMAIL, "new", "covering");
+      const accepted: OracleCookieAcceptance[] = [];
+      let thrown: unknown = null;
+      try {
+        const result = await oracleApplySteps(tab).submitEmail(EMAIL, (statement) => standingStatementDecision(statement, DATA).verdict === "accept", STEP_WAIT,
+          { acceptOnly: false, onAccepted: (each) => accepted.push(each) });
+        failures.push(`easy covering cookie off: the step went on: ${JSON.stringify(result)}`);
+      } catch (error) {
+        thrown = error;
+      }
+      check(thrown instanceof OracleApplyStepError && thrown.message === "the email step's Next button could not be clicked",
+        `easy covering cookie off: ${thrown instanceof Error ? thrown.message : String(thrown)}`);
+      check(accepted.length === 0, `easy covering cookie off: acceptances ${JSON.stringify(accepted)}`);
+      const after = await easyState(tab);
+      check(after.cookieClicks === 0 && after.nextClicks === 0, `easy covering cookie off: fixture state ${JSON.stringify(after)}`);
+      await tab.close();
+    }
+
+    // (35) Track 178: a notice shown only when the pointer reaches Next refuses the first click; it is accepted under the
+    // setting, and the click is tried once more.
+    scenarios += 1;
+    {
+      const tab = await openEasy(EASY_EMAIL, "new", "late");
+      const accepted: OracleCookieAcceptance[] = [];
+      try {
+        const result = await oracleApplySteps(tab).submitEmail(EMAIL, (statement) => standingStatementDecision(statement, DATA).verdict === "accept", STEP_WAIT,
+          { acceptOnly: true, onAccepted: (each) => accepted.push(each) });
+        check(result.result === "next" && result.screen === "easy-apply" && result.accepted === DEFAULT_TERMS, `easy late cookie: ${JSON.stringify(result)}`);
+      } catch (error) {
+        failures.push(`easy late cookie: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      check(JSON.stringify(accepted) === JSON.stringify([EASY_COOKIE_ACCEPTED]), `easy late cookie: acceptances ${JSON.stringify(accepted)}`);
+      const after = await easyState(tab);
+      check(after.cookieClicks === 1 && after.nextClicks === 1 && after.email === EMAIL && after.terms, `easy late cookie: fixture state ${JSON.stringify(after)}`);
+      await tab.close();
+    }
+
+    // (36) Track 178: a start run behind the covering notice accepts it once, logs the acceptance with the button, heading,
+    // and notice text, and goes on to the section.
+    scenarios += 1;
+    {
+      const { database, caught, report, events } = await startEasy("easy-cookie", EASY_EMAIL, "new", "import", "1", LATE_MS, undefined, "covering");
+      check(caught === null, `easy cookie run: stopped: ${caught?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval", `easy cookie run: status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
+      const cookieEvent = `Accepted data consent: 'Accept' on the cookie notice "Cookie Consent Message" covering the email step's Next (Oracle Cloud HCM email step at ${HOST}; the notice offered no reject, necessary-only, or close choice). Notice text: '${EASY_NOTICE}'`;
+      const acceptedEvents = JSON.stringify(events.filter((detail) => detail.startsWith("Accepted")));
+      check(events.filter((detail) => detail === EASY_CONSENT).length === 1, `easy cookie run: consent events ${acceptedEvents}`);
+      check(events.filter((detail) => detail === cookieEvent).length === 1, `easy cookie run: cookie events ${acceptedEvents}`);
+      check(events.filter((detail) => detail === EASY_OPENED_EVENT).length === 1, `easy cookie run: link events ${JSON.stringify(events.filter((detail) => detail.startsWith("Opened")))}`);
+      const tab = tabs.at(-1);
+      const after = tab ? await easyState(tab) : null;
+      check(after?.cookieClicks === 1 && after.nextClicks === 1, `easy cookie run: fixture state ${JSON.stringify(after)}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }

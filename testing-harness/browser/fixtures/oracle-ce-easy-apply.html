@@ -28,6 +28,12 @@
     .cookie-consent__pulse { position: absolute; inset: 0; border: 1px solid #ccc; border-radius: 4px; }
     .cookie-consent__content { position: absolute; left: 14px; top: 16px; width: 380px; height: 180px; background: #fff; border: 1px solid #000; box-sizing: border-box; padding: 20px; }
     .cookie-consent__button { display: block; width: 100%; height: 60px; margin-top: 16px; }
+    /* Track 178 (MODELLED from trace call@65751 of 2026-12-05, where `.cookie-consent__pulse` inside `.cookie-consent-modal`
+       intercepted every click on Next): `covering` widens the pulse rings so they cover all of Next; `late` does the same
+       but keeps the notice hidden until the pointer first reaches Next (a notice that covers Next only after its free
+       point was read). */
+    .cookie-consent-modal[data-cookie-mode="covering"] .cookie-consent__pulse, .cookie-consent-modal[data-cookie-mode="late"] .cookie-consent__pulse { inset: -60px; }
+    .cookie-consent-modal[data-waiting] { display: none; }
   </style>
 </head>
 <body data-route="__ROUTE__" data-page="__PAGE__">
@@ -58,6 +64,11 @@
     300 ms after its click; 0: no link; stuck: the link opens nothing), and __DRAWMS__ (how long after load the
     screen is drawn; 0 draws it at once). "fixture-oracle-easy" also counts profile imports and link clicks
     ({ typed, imports, standardClicks }).
+    Track 178: __COOKIEMODE__ (partial | covering | late), MODELLED from a 2026-12-05 run trace: partial keeps the
+    captured geometry (the notice covers Next's centre, Next's top edge stays free); covering widens the notice's pulse
+    rings over all of Next; late does the same but shows the notice only when the pointer first reaches Next. Oracle
+    remembering the choice is modelled too: once the notice's Accept was clicked, pages other than the email page
+    (which resets the state and always shows the notice) draw no notice.
   -->
   <div id="fixture" data-flow="__FLOW__" data-code="__CODE__" data-view="__EASYVIEW__" data-link="__EASYLINK__" data-draw="__DRAWMS__"></div>
   <div class="app__viewport">
@@ -222,7 +233,7 @@
     </div>
   </div>
 
-  <div class="cookie-consent-modal cookie-consent-site narrow" tabindex="-1">
+  <div class="cookie-consent-modal cookie-consent-site narrow" tabindex="-1" data-cookie-mode="__COOKIEMODE__">
     <div class="cookie-consent__pulse"></div>
     <div class="cookie-consent__pulse"></div>
     <div class="cookie-consent__pulse"></div>
@@ -253,6 +264,19 @@
         update((state) => { state.cookieClicks += 1; });
         document.querySelector(".cookie-consent-modal").remove();
       });
+      // Track 178: a late notice shows only when the pointer first reaches Next; Oracle remembers an accepted notice on later pages.
+      const modal = document.querySelector(".cookie-consent-modal");
+      if (page === "email" && modal.dataset.cookieMode === "late") {
+        modal.setAttribute("data-waiting", "");
+        const next = document.querySelector("#email-form footer button[type=submit]");
+        const reveal = () => {
+          modal.removeAttribute("data-waiting");
+          for (const name of ["pointerover", "pointermove", "mouseover", "mousemove"]) next.removeEventListener(name, reveal);
+        };
+        for (const name of ["pointerover", "pointermove", "mouseover", "mousemove"]) next.addEventListener(name, reveal);
+      } else if (page !== "email" && load().cookieClicks > 0) {
+        modal.remove();
+      }
 
       if (page === "email") {
         const model = { email: "" };

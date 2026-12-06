@@ -10,6 +10,8 @@ import {
   siteWallReason,
   type BrowserPage,
   type OracleApplyScreen,
+  type OracleCookieAcceptance,
+  type OracleCookieConsent,
   type OracleWaitOptions
 } from "@internship-agent/browser";
 import { standingStatementDecision, type RecognizedForm, type StandingBasisSetting, type StandingConsentSettings } from "@internship-agent/domain";
@@ -33,6 +35,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * Track 114: in a dashboard CAPTCHA session a CAPTCHA on the email step goes to the candidate and the step continues; Next is never clicked again.
  * Track 120: Oracle's Easy Apply application (`/job/<id>/easy-apply`) is recognized after the email (and any code) step, or when the run opens there.
  * Track 142: the flow is awaited until drawn, then Oracle's own link to its standard application is followed once and the standard form returned; with no link, or a link that does not open the form, the step stops with a fixed reason (captured).
+ * Track 178: a cookie notice covering Next or Verify that offers only accept is accepted under the data-consent setting (never in manual checklist mode or with the setting off), each acceptance logged with its button, heading, and notice text (oracleCookieAcceptedEvent).
  */
 export type OracleEmailStepSettings = {
   mailbox: VerificationMailboxFactory | null;
@@ -57,6 +60,13 @@ const SETTING_WORDS: Record<StandingBasisSetting, string> = {
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname; } catch { return "the Oracle site"; }
+}
+
+/** (Track 178) The timeline line for a cookie notice accepted under the data-consent setting on Oracle's email or code step. */
+export function oracleCookieAcceptedEvent(host: string, accepted: OracleCookieAcceptance): string {
+  const control = accepted.control === "verify" ? "code step's Verify" : "email step's Next";
+  const step = accepted.control === "verify" ? "code step" : "email step";
+  return `Accepted data consent: '${accepted.text}' on the cookie notice "${accepted.heading || "without a heading"}" covering the ${control} (Oracle Cloud HCM ${step} at ${host}; the notice offered no reject, necessary-only, or close choice). Notice text: '${accepted.notice}'`.slice(0, 1_000);
 }
 
 function pathOf(url: string): string {
@@ -156,6 +166,14 @@ export async function passOracleEmailStep(
     return stopped(`Oracle Cloud HCM at ${host} would email its one-time code to your profile email, which is not the mailbox the agent reads (INTERNSHIP_AGENT_GMAIL_ADDRESS). Nothing was typed. Apply in your own browser.`);
   }
 
+  // Track 178: a cookie notice covering Next or Verify that offers only accept is accepted under the data-consent setting (the manager's decision of 2026-12-05), each acceptance logged with its exact text.
+  const cookies: OracleCookieConsent = {
+    acceptOnly: input.standing.acceptDataConsent,
+    onAccepted: (accepted) => {
+      const status = getJobPosting(database, input.jobId)?.status ?? "READY_FOR_REVIEW";
+      logApplicationEvent(database, { jobId: input.jobId, fromStatus: status, toStatus: status, detail: oracleCookieAcceptedEvent(host, accepted) });
+    }
+  };
   // The setting that covered the terms statement, for the timeline entry.
   const covered: { setting: StandingBasisSetting | null } = { setting: null };
   const accept = (statement: string): boolean => {
@@ -186,7 +204,7 @@ export async function passOracleEmailStep(
   type EmailResult = Awaited<ReturnType<typeof page.oracle.submitEmail>>;
   const submit = async (): Promise<EmailResult | OracleEmailStepOutcome> => {
     try {
-      return await page.oracle.submitEmail(email, accept, settings.stepWait);
+      return await page.oracle.submitEmail(email, accept, settings.stepWait, cookies);
     } catch (error) {
       if (error instanceof OracleApplyStepError) return stopped(`Oracle Cloud HCM at ${host}: ${error.message}; nothing was submitted. Apply in your own browser.`);
       return stopped(`Oracle Cloud HCM at ${host}: its email step could not be completed; nothing was submitted. Apply in your own browser.`);
@@ -257,7 +275,7 @@ export async function passOracleEmailStep(
   if (found.kind === "ambiguous") {
     return stopped(`Oracle Cloud HCM at ${host} emailed you a one-time code, and more than one code arrived, so none was entered. Apply in your own browser.`);
   }
-  const entered = await page.oracle.enterCode(found.code, settings.stepWait);
+  const entered = await page.oracle.enterCode(found.code, settings.stepWait, cookies);
   switch (entered.result) {
     case "wrong-code":
       return stopped(`Oracle Cloud HCM at ${host} did not accept the emailed code. The agent does not try again (Oracle locks the email after repeated wrong codes); apply in your own browser.`);

@@ -18,6 +18,7 @@ import {
 } from "@internship-agent/db";
 import type { BrowserField, StandingConsentSettings } from "@internship-agent/domain";
 import type { BrowserPage, OracleApplyScreen, OracleApplySteps, OracleEmailResult, OraclePinResult, RawControl } from "@internship-agent/browser";
+import { OracleApplyStepError } from "@internship-agent/browser";
 import {
   answerRunPause,
   approveApplication,
@@ -145,20 +146,22 @@ type Script = {
   screen?: OracleApplyScreen;
   /** Track 142: the Easy Apply flow's standard-application link opens the section (`form`), does not (`stuck`), or is absent (`none`, the default). */
   standard?: "form" | "stuck" | "none";
+  /** Track 178: a cookie notice offering only accept covers Next. */
+  cookie?: boolean;
 };
 
 /** An in-memory page at Oracle's email step whose `oracle` steps follow the script and switch to the section form. */
 function oraclePage(script: Script = {}) {
   const filled = new Map<string, string>();
   const state = { url: EMAIL_STEP, controls: EMAIL_CONTROLS, body: "You don't need to have an account\nEmail Address\nNext", submitted: false };
-  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0, attempts: 0, easyReady: 0, standard: 0 };
+  const calls = { submitEmail: [] as string[], statements: [] as string[], enterCode: [] as string[], formReady: 0, attempts: 0, easyReady: 0, standard: 0, cookieAcceptOnly: [] as boolean[] };
   if (script.lateSection) Object.assign(state, { url: SECTION, controls: [] as RawControl[], body: "Job application form" });
   if (script.at) Object.assign(state, script.at);
   const toForm = () => Object.assign(state, { url: SECTION, controls: script.section ?? SECTION_CONTROLS, body: "Contact Information\nFirst Name\nSubmit" });
   let screen: OracleApplyScreen = script.screen ?? "email";
   const oracle: OracleApplySteps = {
     screen: async () => screen,
-    async submitEmail(email, accept): Promise<OracleEmailResult> {
+    async submitEmail(email, accept, _wait, cookies): Promise<OracleEmailResult> {
       calls.attempts += 1;
       if (script.email === "captcha-before") return { result: "captcha" };
       if (script.email === "unexpected") return { result: "unexpected" };
@@ -168,6 +171,12 @@ function oraclePage(script: Script = {}) {
         calls.statements.push(terms);
         if (!accept(terms)) return { result: "terms-declined", statement: terms };
         accepted = terms;
+      }
+      calls.cookieAcceptOnly.push(cookies?.acceptOnly ?? false);
+      // Track 178: the notice is accepted only under the setting; otherwise Next cannot be clicked.
+      if (script.cookie) {
+        if (!cookies?.acceptOnly) throw new OracleApplyStepError("the email step's Next button could not be clicked");
+        cookies.onAccepted?.({ control: "next", text: "ACCEPT", heading: "Cookie Consent Message", notice: "fixture uses cookies. Learn more ACCEPT" });
       }
       calls.submitEmail.push(email);
       const clickedAt = new Date();
@@ -702,6 +711,32 @@ describe("Track 175", () => {
     expect(occurrences(after, OTHER_TENANT_CODE)).toBe(occurrences(before, OTHER_TENANT_CODE));
     expect(JSON.stringify(report)).not.toContain(CODE);
     expect(JSON.stringify(report)).not.toContain(OTHER_TENANT_CODE);
+    database.close();
+  });
+});
+
+describe("Track 178: an accept-only cookie notice on Oracle's email step", () => {
+  const COOKIE_EVENT = `Accepted data consent: 'ACCEPT' on the cookie notice "Cookie Consent Message" covering the email step's Next (Oracle Cloud HCM email step at ${HOST}; the notice offered no reject, necessary-only, or close choice). Notice text: 'fixture uses cookies. Learn more ACCEPT'`;
+
+  it("passes the data-consent setting as acceptOnly and logs the accepted notice once", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "qualified");
+    const { page, calls } = oraclePage({ email: "form", cookie: true });
+    const { run } = await start(database, jobId, page, true, settings(fakeMailbox([CODE]).factory), DATA);
+    expect(run.status).toBe("awaiting-approval");
+    expect(calls.cookieAcceptOnly).toEqual([true]);
+    expect(eventDetails(database, jobId).filter((detail) => detail === COOKIE_EVENT)).toHaveLength(1);
+    database.close();
+  });
+
+  it("with the setting off accepts nothing and stops with the Next-button reason", async () => {
+    const database = disposableDatabase();
+    const jobId = externalJob(database, "approved");
+    const { page, calls } = oraclePage({ email: "form", cookie: true, terms: null });
+    const stopped = start(database, jobId, page, false, settings(fakeMailbox([CODE]).factory), OFF);
+    await expect(stopped).rejects.toHaveProperty("message", `Oracle Cloud HCM at ${HOST}: the email step's Next button could not be clicked; nothing was submitted. Apply in your own browser.`);
+    expect(calls.cookieAcceptOnly).toEqual([false]);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
     database.close();
   });
 });

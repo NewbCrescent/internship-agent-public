@@ -2,7 +2,7 @@ import type { Page } from "playwright-core";
 
 import { createCandidateReads, stillUnsolved, type CandidateReads } from "../candidate-reads";
 import { findVisibleChallengeIn } from "../challenge";
-import { rejectCookieConsent } from "../cookie-consent";
+import { dismissCookieConsent, rejectCookieConsent } from "../cookie-consent";
 import { ensureNameShim } from "../handshake-executor";
 import type { StopPartTarget } from "../stop-evidence";
 
@@ -44,6 +44,15 @@ import type { StopPartTarget } from "../stop-evidence";
  * reject-first cookie dismissal (`rejectCookieConsent`) so direct-entry or
  * late-rendered cookie banners are rejected before clicking Next or Verify,
  * never clicking Accept.
+ *
+ * Track 178: under the data-consent setting (the `cookies` argument of
+ * `submitEmail` and `enterCode`), a cookie notice that leaves Next or Verify
+ * no uncovered point, or still covers it after a refused click, and offers
+ * no reject, necessary-only, or close control is accepted once
+ * (`dismissCookieConsent` with `acceptOnly`; never a marketing or newsletter
+ * opt-in), reported through `onAccepted`, and the click is tried once more.
+ * With the setting off nothing is accepted and the step fails as before (the
+ * manager's decision of 2026-12-05, Worthington's ACCEPT-only notice).
  *
  * Track 142: the live stop capture of 2026-12-02 (Worthington, job <run id>)
  * showed only the Easy Apply flow's undrawn shell, taken about 10 ms after
@@ -237,16 +246,33 @@ export type OracleStandardLinkResult = { result: "form" } | { result: "no-link" 
 
 export type OraclePinResult = { result: "next"; screen: OracleApplyScreen } | { result: "wrong-code" } | { result: "not-entered" } | { result: "stuck" };
 
+/** Track 178: an accepted cookie notice that covered Next ("next") or Verify ("verify"). */
+export type OracleCookieAcceptance = { control: "next" | "verify"; text: string; heading: string; notice: string };
+
+/** Track 178: what a cookie notice that blocks Next or Verify may get. */
+export type OracleCookieConsent = {
+  /** INTERNSHIP_AGENT_ACCEPT_DATA_CONSENT: a notice covering the control with no reject, necessary-only, or close control may be accepted. */
+  acceptOnly: boolean;
+  /** Called once per accepted notice, right after its click, before the control is clicked. */
+  onAccepted?: (accepted: OracleCookieAcceptance) => void;
+};
+
+const REJECT_ONLY: OracleCookieConsent = { acceptOnly: false };
+
 export type OracleApplySteps = {
   screen(): Promise<OracleApplyScreen>;
   /**
    * Types the email into Oracle's email step, ticks its terms box only when
    * `accept(statement)` says so (asked before anything is typed), and clicks
-   * Next once.
+   * Next once. `cookies` (Track 178; default reject-only) says whether a
+   * cookie notice covering Next that offers only accept may be accepted.
    */
-  submitEmail(email: string, accept: (statement: string) => boolean, wait?: OracleWaitOptions): Promise<OracleEmailResult>;
-  /** Types the code into the PIN boxes and clicks Verify once; never Resend. */
-  enterCode(code: string, wait?: OracleWaitOptions): Promise<OraclePinResult>;
+  submitEmail(email: string, accept: (statement: string) => boolean, wait?: OracleWaitOptions, cookies?: OracleCookieConsent): Promise<OracleEmailResult>;
+  /**
+   * Types the code into the PIN boxes and clicks Verify once; never Resend.
+   * `cookies` as in submitEmail (Track 178; default reject-only).
+   */
+  enterCode(code: string, wait?: OracleWaitOptions, cookies?: OracleCookieConsent): Promise<OraclePinResult>;
   /**
    * Waits until a section page shows its form controls (outside the profile
    * import box and the chatbot), the same count three reads in a row: true;
@@ -423,17 +449,67 @@ export function visiblePointIn(element: Element): { x: number; y: number } | nul
   return points.find((point) => hits(point.x, point.y)) ?? null;
 }
 
-/** Clicks the element once, at a point of it the page shows when one exists (rejecting a covering cookie banner first if needed, else a plain click); never another element. */
-async function clickVisible(page: Page, locator: ReturnType<typeof tagged>): Promise<void> {
-  await locator.scrollIntoViewIfNeeded({ timeout: 10_000 });
-  await ensureNameShim(page);
-  let point = await locator.evaluate(visiblePointIn);
-  if (!point && (await rejectCookieConsent(page)) !== null) {
+/**
+ * Runs in the page (Track 178): whether a cookie notice is on top of
+ * `element` at any of the points visiblePointIn tries (the centre, then the
+ * 9 x 5 grid inset 3 px): the top element there is neither the element nor
+ * inside it and sits inside `[id*="cookie" i]`, `[class*="cookie" i]`,
+ * `[aria-label*="cookie" i]`, or `#onetrust-consent-sdk`. False for an empty
+ * box. Worthington's trace of 2026-12-05 (call@65751) showed
+ * `.cookie-consent__pulse` intercepting every click on Next. Self-contained.
+ */
+export function coveredByCookieNoticeIn(element: Element): boolean {
+  const box = element.getBoundingClientRect();
+  if (box.width <= 0 || box.height <= 0) return false;
+  const covers = (x: number, y: number): boolean => {
+    const top = element.ownerDocument.elementFromPoint(box.left + x, box.top + y);
+    if (top === null || top === element || element.contains(top)) return false;
+    return top.closest('[id*="cookie" i], [class*="cookie" i], [aria-label*="cookie" i], #onetrust-consent-sdk') !== null;
+  };
+  const points: Array<{ x: number; y: number }> = [{ x: box.width / 2, y: box.height / 2 }];
+  for (let row = 0; row <= 4; row += 1) {
+    for (let column = 0; column <= 8; column += 1) {
+      points.push({ x: 3 + ((box.width - 6) * column) / 8, y: 3 + ((box.height - 6) * row) / 4 });
+    }
+  }
+  return points.some((point) => covers(point.x, point.y));
+}
+
+/**
+ * Clicks the element once, at a point of it the page shows when one exists;
+ * never another element, and never a cookie notice except the control its
+ * dismissal chose. With no uncovered point, a cookie notice is dismissed
+ * first (rejected, else, under `consent.acceptOnly` and only when it covers
+ * the element, accepted; Track 178). A click refused while a cookie notice
+ * covers the element is retried at most once, only after that notice was
+ * dismissed.
+ */
+async function clickVisible(page: Page, locator: ReturnType<typeof tagged>, control: OracleCookieAcceptance["control"] | "standard", consent: OracleCookieConsent = REJECT_ONLY): Promise<void> {
+  const look = async () => {
     await locator.scrollIntoViewIfNeeded({ timeout: 10_000 });
     await ensureNameShim(page);
-    point = await locator.evaluate(visiblePointIn);
+    return locator.evaluate(visiblePointIn);
+  };
+  const covered = async () => {
+    await ensureNameShim(page).catch(() => undefined);
+    return locator.evaluate(coveredByCookieNoticeIn).catch(() => false);
+  };
+  const dismiss = async (mayAccept: boolean): Promise<boolean> => {
+    const done = await dismissCookieConsent(page, { acceptOnly: consent.acceptOnly && mayAccept });
+    if (done && done.kind === "accept" && control !== "standard") consent.onAccepted?.({ control, text: done.text, heading: done.heading, notice: done.notice });
+    return done !== null;
+  };
+  // The check right before the click (Track 126; Track 178 also accepts a covering accept-only notice under the setting).
+  let point = await look();
+  if (!point && (await dismiss(await covered()))) point = await look();
+  try {
+    await locator.click({ timeout: 10_000, ...(point ? { position: point } : {}) });
+  } catch (error) {
+    // Track 178: a click refused while a cookie notice covers the control (Worthington's pulsing notice, 2026-12-05): dismissed once, clicked once more.
+    if (!(await covered()) || !(await dismiss(true))) throw error;
+    point = await look();
+    await locator.click({ timeout: 10_000, ...(point ? { position: point } : {}) });
   }
-  await locator.click({ timeout: 10_000, ...(point ? { position: point } : {}) });
 }
 
 async function step<T>(failure: string, action: () => Promise<T>): Promise<T> {
@@ -468,7 +544,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
 
   return {
     screen,
-    async submitEmail(email, accept, wait = {}) {
+    async submitEmail(email, accept, wait = {}, cookies = REJECT_ONLY) {
       let current = await read(page, reads);
       if (current.screen === "captcha") return { result: "captcha" };
       const hasNext = (inspection: OracleInspection) => inspection.emailNext || inspection.emailNextDisabled;
@@ -512,7 +588,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
         await page.waitForTimeout(pollMs).catch(() => undefined);
       }
       const clickedAt = new Date();
-      await step("the email step's Next button could not be clicked", () => clickVisible(page, tagged(page, "next")));
+      await step("the email step's Next button could not be clicked", () => clickVisible(page, tagged(page, "next"), "next", cookies));
       const settled = await settle("email", wait);
       if (settled) return { result: "next", screen: settled.screen, clickedAt, accepted };
       let detail = "";
@@ -524,7 +600,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
       }
       return { result: "stuck", detail, accepted };
     },
-    async enterCode(code, wait = {}) {
+    async enterCode(code, wait = {}, cookies = REJECT_ONLY) {
       const current = await read(page, reads);
       if (current.screen !== "pin" || current.inspection.pinInputs === 0 || current.inspection.pinLocked) return { result: "not-entered" };
       try {
@@ -547,7 +623,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
         if (typed !== code) return { result: "not-entered" };
         const again = await read(page, reads);
         if (again.screen !== "pin" || (await page.locator(`[${MARK}="verify"]`).count()) === 0) return { result: "not-entered" };
-        await clickVisible(page, tagged(page, "verify"));
+        await clickVisible(page, tagged(page, "verify"), "verify", cookies);
       } catch {
         return { result: "not-entered" };
       }
@@ -620,7 +696,7 @@ export function oracleApplySteps(page: Page, reads: CandidateReads = createCandi
       }
       if (!found) return { result: "no-link" };
       try {
-        await clickVisible(page, tagged(page, "standard"));
+        await clickVisible(page, tagged(page, "standard"), "standard");
       } catch {
         return { result: "not-opened", screen: await screen() };
       }

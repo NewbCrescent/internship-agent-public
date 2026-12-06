@@ -110,6 +110,7 @@ Workable application forms (`apply.workable.com`, Track 77) are the `workable` k
 
 `testing-harness/browser/fixtures/oracle-ce-easy-apply.html` (Track 120; the quick email step's markup and the Next and cookie-notice geometry captured read-only 2026-12-01, the PIN, Easy Apply, and already-applied pages derived from Oracle's public CE bundle 2607.26) is Oracle's Easy Apply email step behind an accept-only cookie notice and the pages it leads to, driven by `oracle-apply-run.ts`.
 Track 142 replaced its Easy Apply page with the undrawn shell captured 2026-12-02 and two drawn screens derived from the bundle (an "Import your profile" screen and a contact-information block, drawn after a delay), with or without Oracle's link to the standard application, which leads to the base section.
+Track 178 adds its `__COOKIEMODE__` switch (partial, the captured geometry; covering, the pulse rings over all of Next; late, the same notice shown only when the pointer reaches Next; modelled from a 2026-12-05 run trace) and Oracle's remembered cookie choice on later pages.
 
 `testing-harness/browser/fixtures/oracle-ce-email.html` also carries Track 126's optional `"I DECLINE"` / `"I CONSENT"` cookie banner switch (banner classes and labels from Cantor Fitzgerald's 2026-12-02 capture, overlay and late-reveal behaviour modelled) to exercise email-step cookie rejection (`cookie-consent.ts`, `oracle-apply.ts`) in `oracle-apply-run.ts`.
 
