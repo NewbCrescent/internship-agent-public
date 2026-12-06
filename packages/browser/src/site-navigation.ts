@@ -1,4 +1,4 @@
-import type { Frame, Page } from "playwright-core";
+import type { Frame, Page, Request } from "playwright-core";
 
 import { parseWorkdayUrl, type BrowserField, type FieldRole } from "@internship-agent/domain";
 
@@ -257,9 +257,10 @@ const MAX_HOPS = 4;
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
  * iCIMS's "either does not exist or is no longer open" notice, which iCIMS draws in its same-host content frame, SmartRecruiters'
  * "This job has expired", and Phenom career sites' expired-job views (Cisco's "We are not accepting new applications for this role",
- * MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130)).
+ * MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130)), and Eightfold's
+ * "The position <title> is not valid. Please select a different position and try again" (captured 2026-12-05, Track 186).
  */
-const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this job is no longer (?:open|available|accepting applications)|this job has expired|this (?:position|posting|job) (?:has been filled|is closed|has closed|is no longer available)|no longer accepting applications|(?:that|this) job does not exist or is not currently active|this job may be no longer available|the page you are looking for no longer exists|the job (?:that )?you were looking for (?:either )?does not exist or is no longer open|(?:we are|we're) not accepting new applications for this (?:role|position|job)|the job you are trying to apply for is no longer available|the job posting you(?:'re| are) looking for might have closed,? or (?:it )?has been removed)\b/i;
+const CLOSED_POSTING = /\b(?:the job you are looking for is no longer open|this job is no longer (?:open|available|accepting applications)|this job has expired|this (?:position|posting|job) (?:has been filled|is closed|has closed|is no longer available)|no longer accepting applications|(?:that|this) job does not exist or is not currently active|this job may be no longer available|the page you are looking for no longer exists|the job (?:that )?you were looking for (?:either )?does not exist or is no longer open|(?:we are|we're) not accepting new applications for this (?:role|position|job)|the job you are trying to apply for is no longer available|the job posting you(?:'re| are) looking for might have closed,? or (?:it )?has been removed|the position .{1,200}? is not valid\.? please select a different position)\b/i;
 
 /**
  * Ashby's page for a posting or job board it no longer serves ("The page you requested was not found", seen 2026-11-26 on a board
@@ -285,12 +286,87 @@ export function ripplingClosedPostingNotice(url: string, bodyText: string): stri
   return RIPPLING_REMOVED_TEXT.exec(bodyText.replace(/\s+/g, " "))?.[0] ?? null;
 }
 
+const GREENHOUSE_BOARD_HOSTS = new Set([
+  "boards.greenhouse.io",
+  "job-boards.greenhouse.io",
+  "boards.eu.greenhouse.io",
+  "job-boards.eu.greenhouse.io",
+]);
+
+/**
+ * (Track 186) Greenhouse's job board address with `error=true`, where Greenhouse redirects a job it no longer lists
+ * (`<board>?error=true`, or the embedded board `embed/job_board?...&error=true`; DriveWealth's closed posting, read 2026-12-06).
+ * No protocol check. Pure.
+ */
+export function isGreenhouseClosedJobRedirect(url: string): boolean {
+  const parsed = parsedUrl(url);
+  if (!parsed || !GREENHOUSE_BOARD_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  if (parsed.searchParams.get("error") !== "true") return false;
+  return /^\/[A-Za-z0-9_-]+\/?$/.test(parsed.pathname) || /^\/embed\/job_board\/?$/.test(parsed.pathname);
+}
+
+/** A Greenhouse job's own address: `<board>/jobs/<id>` or the embedded application `embed/job_app`. Pure. */
+function isGreenhouseJobAddress(url: string): boolean {
+  const parsed = parsedUrl(url);
+  if (!parsed || !GREENHOUSE_BOARD_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  return /^\/[A-Za-z0-9_-]+\/jobs\/\d+\/?$/.test(parsed.pathname) || /^\/embed\/job_app\/?$/.test(parsed.pathname);
+}
+
+/**
+ * (Track 186) The first navigation hop that is Greenhouse's closed-job redirect (`isGreenhouseClosedJobRedirect`) and comes after
+ * a hop to a Greenhouse job's own address, or null. Pure.
+ */
+export function closedJobRedirectIn(hops: readonly string[]): string | null {
+  let sawJob = false;
+  for (const hop of hops) {
+    if (sawJob && isGreenhouseClosedJobRedirect(hop)) return hop;
+    if (isGreenhouseJobAddress(hop)) sawJob = true;
+  }
+  return null;
+}
+
+/** (Track 186) A navigation that failed after Greenhouse redirected the job to its board's `error=true` address. */
+export class ClosedJobRedirect extends Error {
+  constructor(
+    readonly url: string,
+    readonly hops: readonly string[],
+    options?: { cause?: unknown },
+  ) {
+    super(`Greenhouse redirected the posting to ${parsedUrl(url)?.hostname.toLowerCase() ?? url}'s job board with error=true and the page never opened.`, options);
+    this.name = "ClosedJobRedirect";
+  }
+}
+
+/**
+ * (Track 186) `page.goto(url)` with Playwright's defaults, noting the main frame's navigation hops. When the navigation fails after
+ * Greenhouse redirected the job to its board's `error=true` address (DriveWealth's closed posting, 2026-12-06: the board itself
+ * redirects in a loop, so the goto ends in net::ERR_TOO_MANY_REDIRECTS before any page loads), it throws ClosedJobRedirect;
+ * any other failure is rethrown unchanged, and a navigation that succeeds never throws.
+ */
+export async function gotoNoticingClosedJobRedirect(page: Page, url: string): Promise<void> {
+  const hops: string[] = [];
+  const onRequest = (request: Request): void => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) hops.push(request.url());
+  };
+  page.on("request", onRequest);
+  try {
+    await page.goto(url);
+  } catch (error) {
+    const closed = closedJobRedirectIn(hops);
+    if (closed) throw new ClosedJobRedirect(closed, [...hops], { cause: error });
+    throw error;
+  } finally {
+    page.off("request", onRequest);
+  }
+}
+
 /**
  * A posting page saying the job is closed or gone (Greenhouse's "no longer open", Garmin's careers 404, Paylocity's Job Not Found,
  * iCIMS's frame notice, SmartRecruiters' "This job has expired", Phenom career sites' expired-job views (Cisco's "We are not accepting
  * new applications for this role", MITRE's "the job you are trying to apply for is no longer available"; captured 2026-12-02, Track 130),
  * Lever's 404 page for a posting it no longer serves ("The job posting you're looking for might have closed, or it has been removed",
- * captured 2026-12-05, Track 172),
+ * captured 2026-12-05, Track 172), Eightfold's "The position <title> is not valid. Please select a different position and try again"
+ * (captured 2026-12-05, Track 186),
  * and, on ats.rippling.com, Rippling's job board shown for a removed posting (`ripplingClosedPostingNotice`, Track 181),
  * and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
  * pages: "The page you requested was not found" and "The job you requested was not found"); the matched words, or null. Pure.

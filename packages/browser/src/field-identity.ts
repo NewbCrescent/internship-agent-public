@@ -16,8 +16,21 @@ function optionsDigest(field: BrowserField): string | undefined {
   return createHash("sha256").update(JSON.stringify(field.options.map(identityText))).digest("hex").slice(0, 16);
 }
 
+/**
+ * (Track 186) A file picker's button words change once a file is attached (Workable restores an earlier upload from its saved
+ * draft and its "Choose file" becomes "Replace file"), so they are not part of a file field's identity.
+ */
+const FILE_PICKER_WORDS = /\b(?:(?:choose|replace|select|upload|browse(?:\s+for)?)\s+(?:a\s+)?files?|(?:or\s+)?drag\s+(?:and|&)\s+drop(?:\s+(?:it\s+)?here)?)\b/g;
+
+/** The label an identity is compared by: a file field's label without its picker words (the whole label if nothing else is left). */
+function keyLabel(label: string, kind: BrowserField["kind"]): string {
+  if (kind !== "file") return label;
+  const stripped = label.replace(FILE_PICKER_WORDS, " ").replace(/\s+/g, " ").trim();
+  return stripped || label;
+}
+
 function groupKey(identity: Omit<FieldIdentity, "occurrence">): string {
-  return JSON.stringify([identity.label, identity.kind, identity.options ?? null, identity.multiple === true]);
+  return JSON.stringify([keyLabel(identity.label, identity.kind), identity.kind, identity.options ?? null, identity.multiple === true]);
 }
 
 function identityKey(identity: FieldIdentity): string {

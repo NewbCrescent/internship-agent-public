@@ -57,6 +57,9 @@
  * successfully." is confirmed. Its resume input, drawn with a new random id
  * on every load, keeps one field id (workable-file-resume) across loads, so a
  * planned upload is never read as no longer on the form (Track 94).
+ * A reload that restores Workable's saved draft (localStorage evergreen-persistence-<shortcode>, captured 2026-12-06,
+ * Track 186) relabels the resume drop zone "Replace file": the approved upload still counts as on the form, the run's
+ * fields re-key one to one, and the upload reaches the reloaded input.
  * Lever (fixtures/lever-application.html, derived) labels carry no "✱" or
  * widget status text; Full name and Phone map; a radio question is one field
  * and the right radio is checked; the data-retention consent checkbox pauses
@@ -175,6 +178,7 @@ import { chromium, type Page } from "playwright-core";
 import {
   absentDecisionFields,
   applyDecisions,
+  formRemap,
   atsFlowFor,
   choicesNotTaken,
   classifyAts,
@@ -197,6 +201,7 @@ import {
   SubmissionRefused,
   SubmissionUnconfirmed,
   UNLABELED_CONTROL_LABEL,
+  withFieldIdentities,
   type FieldResolution
 } from "@internship-agent/browser";
 import { greenhouseSecurityCodeLookup, type MailMessage, type VerificationMailboxFactory } from "@internship-agent/agent";
@@ -1339,6 +1344,41 @@ async function main(): Promise<void> {
       check(JSON.stringify(absentDecisionFields(secondForm, [...planned, { fieldId: "input_files_input_gone", action: "upload", value: null, basis: null, reason: "fixture", pause: null }])) === JSON.stringify(["input_files_input_gone"]),
         "Workable reload: a decision for a field not on the form was not read as absent");
       await secondTab.close();
+    }
+
+    // Workable's saved draft (Track 186: Pacific Defense's auto-approved submit stopped with "1 answer(s) the approval covered
+    // are no longer on the application form"): Workable restores an earlier upload from localStorage on every reload, and
+    // its drop zone then says "Replace file" where the fill load said "Choose file". The approved upload, stamped with the
+    // fill load's identity, is still on the form, the fields re-key one to one, and the upload goes to the reloaded input.
+    {
+      const draftTab = await open(WORKABLE);
+      const fillForm = await recognizeCurrentForm(createPlaywrightPage(draftTab));
+      const fillFile = fillForm.fields.find((field) => field.kind === "file");
+      check(/choose file/i.test(fillFile?.label ?? ""), `Workable draft: the fill load's resume label: ${fillFile?.label}`);
+      const approved = withFieldIdentities(fillForm, planAutofill(fillForm, {
+        profile: { ...PROFILE, legalFirstName: "Jordan", legalLastName: "Rivera" }, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID
+      }).decisions);
+      check(approved.some((decision) => decision.action === "upload" && decision.fieldId === "workable-file-resume"),
+        `Workable draft: no upload planned: ${JSON.stringify(approved.map((decision) => [decision.fieldId, decision.action]))}`);
+      // A synthetic draft, as Workable saves one (names fictional; the real draft's values were never read).
+      await draftTab.evaluate(() => localStorage.setItem("evergreen-persistence-FIXTURE001", JSON.stringify({
+        firstname: "Jordan", lastname: "Rivera", resume: { url: "https://files.fixture.example/tmp/resume-fixture.pdf", name: "resume-fixture.pdf" }
+      })));
+      await draftTab.reload();
+      const reloadedPage = createPlaywrightPage(draftTab);
+      const reloadedForm = await recognizeCurrentForm(reloadedPage);
+      const reloadedFile = reloadedForm.fields.find((field) => field.kind === "file");
+      check(reloadedFile?.id === "workable-file-resume" && /replace file/i.test(reloadedFile.label),
+        `Workable draft: the reloaded resume field: ${JSON.stringify(reloadedFile)}`);
+      const absent = absentDecisionFields(reloadedForm, approved);
+      check(absent.length === 0, `Workable draft: approved answers read as no longer on the form: ${JSON.stringify(absent)}`);
+      check(formRemap(reloadedForm, approved) !== null, "Workable draft: the reloaded form's fields did not re-key one to one");
+      const uploaded = await applyDecisions(reloadedPage, reloadedForm, approved.filter((decision) => decision.action === "upload"), () => resumePdf);
+      check(uploaded.unfilled.length === 0, `Workable draft unfilled: ${JSON.stringify(uploaded.unfilled)}`);
+      const draftUploads = await draftTab.evaluate(() => (window as unknown as { fixture: { uploads: Record<string, string | null> } }).fixture.uploads);
+      check(JSON.stringify(draftUploads) === JSON.stringify({ resume: "resume.pdf" }), `Workable draft uploads: ${JSON.stringify(draftUploads)}`);
+      await draftTab.evaluate(() => localStorage.removeItem("evergreen-persistence-FIXTURE001"));
+      await draftTab.close();
     }
 
     // Dover's Turnstile (2026-11-24 real runs): its frame sits in a closed shadow root the page's own DOM read never

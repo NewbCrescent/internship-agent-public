@@ -58,8 +58,10 @@ import { readSubmitEvidence, SUBMIT_EVIDENCE_EVENT, type StoredSubmitEvidence } 
 
 /** Logged by the pass when an answered held run could not be continued (Track 78); the same run is tried again only after it changes. */
 export const ANSWERED_CONTINUE_FAILURE = "Automatic browser run failed: the answered run could not be continued: ";
-/** (Track 185) Logged continue failures of a Workday run, each only a passing page-load network error, under which it is still tried again. */
-const TRANSIENT_CONTINUE_TRIES = 3;
+/** (Track 186) A logged continue failure whose page load ran into a redirect loop; since Track 186 Greenhouse's closed-job redirect behind it reads as Posting closed. */
+const REDIRECT_LOOP_PAGE_LOAD = /^page\.goto: net::ERR_TOO_MANY_REDIRECTS\b/;
+/** (Tracks 185 and 186) How many logged continue failures since the run last changed, each a page load a later fix reads differently (retriedPageLoadFailure), before the run waits for a change. */
+export const PAGE_OPEN_CONTINUE_ATTEMPTS = 3;
 
 /** (Track 147) What `submitBrowserRun` throws when a Workday submit walk returns before Review (browser-orchestrator.ts, the same literal). */
 export const WORKDAY_BEFORE_REVIEW_ERROR = "Workday asked for more before Review. Answer the new questions, continue the run, and approve again.";
@@ -361,6 +363,17 @@ function lastAttemptSentence(run: Pick<BrowserRun, "createdAt">, timeline: Reado
   return ` Its last automatic submit (${newest.createdAt}) logged: ${text}`;
 }
 
+/**
+ * (Tracks 185 and 186) Whether a logged continue failure's reason is a page load that a later fix reads differently, so the
+ * continue is tried again: Playwright's page-load error for a passing network error on a Workday run (since Track 185 such an
+ * error is a wait), or a redirect loop on any site (since Track 186 Greenhouse's closed-job redirect reads as Posting closed).
+ * A page-load timeout, and a passing network error elsewhere, still wait for the run to change.
+ */
+function retriedPageLoadFailure(run: BrowserRun, reason: string): boolean {
+  const trimmed = reason.trim();
+  return REDIRECT_LOOP_PAGE_LOAD.test(trimmed) || (parseWorkdayUrl(run.applicationUrl) !== null && isTransientPageLoadFailure(trimmed));
+}
+
 /** Why the pass would not continue this held run (the first reason found), or null when every question is answered and it may be continued. */
 export function answeredContinueBlocker(
   database: DatabaseSync,
@@ -397,13 +410,13 @@ export function answeredContinueBlocker(
     return "its package changed or is no longer verified since the run was filled.";
   }
   // A failed continue throws before the run is updated, so a failure event at or after updatedAt means nothing changed since.
+  // (Tracks 185 and 186) A failed continue whose every logged failure since then is a page load a later fix reads differently
+  // (retriedPageLoadFailure) is tried again, up to PAGE_OPEN_CONTINUE_ATTEMPTS failures in all; any other failure waits for a change.
   const failures = listApplicationEvents(database, run.jobId)
     .filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE) && event.createdAt >= run.updatedAt);
-  // (Track 185) A Workday continue that failed only on Playwright's page-load error for a passing network error (logged before
-  // Track 185 opened Workday pages through openWorkdayRunPage) is tried again, at most TRANSIENT_CONTINUE_TRIES failures in all.
-  const passing = parseWorkdayUrl(run.applicationUrl) !== null && failures.length < TRANSIENT_CONTINUE_TRIES
-    && failures.every((event) => isTransientPageLoadFailure(event.detail!.slice(ANSWERED_CONTINUE_FAILURE.length)));
-  if (failures.length > 0 && !passing) return "continuing it failed, and it has not changed since.";
+  const retried = failures.length < PAGE_OPEN_CONTINUE_ATTEMPTS
+    && failures.every((event) => retriedPageLoadFailure(run, (event.detail ?? "").slice(ANSWERED_CONTINUE_FAILURE.length)));
+  if (failures.length > 0 && !retried) return "continuing it failed, and it has not changed since.";
   return null;
 }
 

@@ -4040,6 +4040,27 @@ describe("posting pages behind an Apply link", () => {
     database.close();
   });
 
+  it("reads a closed posting's notice before following its Apply entry (Track 186: Cisco's expired view keeps an Apply Now link)", async () => {
+    const database = disposableDatabase();
+    const jobId = qualifiedExternalJob(database);
+    // Shaped like Cisco's Phenom expired view (read 2026-12-06; company fictional): the notice and a visible "Apply Now" link to an
+    // apply page with an empty jobSeqNo, which no longer says the posting closed.
+    const start: Step = {
+      url: "https://careers.fixturenetworks.example/global/en/job/FIXNETGLOBAL0000001EXTERNALENGLOBAL/Security-Engineer-Intern",
+      controls: [{ tag: "button", label: "Apply Now" }],
+      body: "Security Engineer Intern\nThanks for your interest in Fixture Networks. We are not accepting new applications for this role at this time. Please check back later for updates or explore other opportunities with us.\nApply Now"
+    };
+    const next: Step = { url: "https://careers.fixturenetworks.example/global/en/hvhapply?jobSeqNo=", controls: [], body: "Careers Home\nLogin" };
+    const page = postingPage(next, start);
+    const stopped = automaticStart(database, jobId, page);
+    await expect(stopped).rejects.toBeInstanceOf(PostingClosed);
+    await expect(stopped).rejects.toThrow(/^The posting page at careers\.fixturenetworks\.example says "We are not accepting new applications for this role": the posting looks closed/);
+    expect(page.follows).toEqual([]);
+    expect(page.filled.size).toBe(0);
+    expect(getBrowserRuns(jobId, database)).toEqual([]);
+    database.close();
+  });
+
   it("stops an automatic run at iCIMS's account step with the reason, typing nothing and saving no run", async () => {
     const database = disposableDatabase();
     const jobId = qualifiedExternalJob(database);

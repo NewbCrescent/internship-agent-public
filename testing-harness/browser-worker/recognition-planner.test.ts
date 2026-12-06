@@ -2723,6 +2723,25 @@ describe("Read-back before the submit click (Track 25)", () => {
       // A decision that puts nothing on the page is never absent.
       expect(absentDecisionFields(shifted, [{ ...decision("field-19", "skip", null), field: RIPPLING_DECISIONS[0]!.field! }])).toEqual([]);
     });
+
+    it("leaves a file field's picker words out of its identity (Track 186: Workable's restored draft says Replace file)", () => {
+      expect(sameFieldIdentity({ label: "resume choose file", kind: "file", occurrence: 0 }, { label: "resume replace file", kind: "file", occurrence: 0 })).toBe(true);
+      expect(sameFieldIdentity({ label: "photo choose file", kind: "file", occurrence: 0 }, { label: "resume choose file", kind: "file", occurrence: 0 })).toBe(false);
+      expect(sameFieldIdentity({ label: "choose file", kind: "text", occurrence: 0 }, { label: "replace file", kind: "text", occurrence: 0 })).toBe(false);
+      // A Workable-shaped form (ids synthetic): the fill load's dropzone says "Choose file", a reload with the saved draft "Replace file".
+      const workable = (dropzone: string): RecognizedForm => formOf(
+        field("firstname", "First name", "text"),
+        field("email", "Email", "email"),
+        field("workable-file-resume", `Resume ${dropzone}`, "file"),
+        field("CA_00001", "Are you able to work on site?", "radio", YES_NO)
+      );
+      const decisions = stamped(workable("Choose file"), [
+        ["firstname", "fill", "Ada"], ["email", "fill", "ada@example.test"], ["workable-file-resume", "upload", "resume.pdf"], ["CA_00001", "choose", "Yes"]
+      ]);
+      const reloaded = workable("Replace file");
+      expect(absentDecisionFields(reloaded, decisions)).toEqual([]);
+      expect(fieldIdRemap(reloaded, decisions)).not.toBeNull();
+    });
   });
 
   describe("Oracle control names (Track 171)", () => {

@@ -49,6 +49,7 @@ import {
   claimedSiteHoldReason,
   classifyAts,
   classifyFieldRole,
+  ClosedJobRedirect,
   closedPostingNotice,
   createApplicationPage,
   createWorkdayPage,
@@ -60,6 +61,7 @@ import {
   hasIcimsSteps,
   icimsChallengeHandOff,
   hasJobviteConsent,
+  gotoNoticingClosedJobRedirect,
   hasPostingClosedNotice,
   hasSiteNavigation,
   hasStepButtons,
@@ -386,11 +388,13 @@ async function openProfilePage<T extends BrowserPage>(url: string, dataDir: stri
     pruneRunTraces(dataDir);
   };
   try {
-    await page.goto(url);
+    await gotoNoticingClosedJobRedirect(page, url);
   } catch (error) {
     // A page that never opened keeps its trace, and its browser is closed.
     await finishTrace();
     await context.close().catch(() => undefined);
+    // (Track 186) Greenhouse redirected the job to its board's error=true address and the board looped (DriveWealth): closed.
+    if (error instanceof ClosedJobRedirect) throw new PostingClosed(closedJobRedirectReason(error.url));
     throw error;
   }
   const adapter = adapt(page);
@@ -786,6 +790,14 @@ export function closedPostingReason(url: string, notice: string): string {
   return `The posting page at ${hostOf(url)} says "${notice}": the posting looks closed, so no application form was found and nothing was filled. Check the posting on the site.`;
 }
 
+/**
+ * (Track 186) A posting whose address Greenhouse redirected to its board's error=true address, where it sends a job it no longer
+ * lists, while the page never opened (DriveWealth, 2026-12-05: the board itself redirected in a loop).
+ */
+export function closedJobRedirectReason(url: string): string {
+  return `The posting's address redirected to ${hostOf(url)}'s job board with error=true, where Greenhouse sends a job it no longer lists, and the page never opened: the posting looks closed, so no application form was found and nothing was filled. Check the posting on the site.`;
+}
+
 /** The closed-posting words on a no-form page: the application page reads its same-host frames too (iCIMS draws its job in one); another page, its body text. */
 async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
   if (hasPostingClosedNotice(page)) return page.postingClosedNotice().catch(() => null);
@@ -1074,6 +1086,16 @@ export async function startBrowserRun(
     const inDialog = await enterHandshakeDialog(page, posting.source.applicationType);
     let form = await recognizeCurrentForm(page);
     let formUrl = startUrl;
+    // (Track 186) A closed posting's page can still show its own Apply entry (Cisco's Phenom expired view keeps a visible
+    // "Apply Now" to an apply page with an empty jobSeqNo), and the page behind it no longer says the posting closed:
+    // a posting page with no application field is read for its closed-posting notice before any entry is followed or walked.
+    if (!inDialog && !onHandshakeHost(page.url()) && !hasApplicationFields(form.fields)) {
+      const closedHere = await closedNoticeOn(page);
+      if (closedHere) {
+        const reason = closedPostingReason(page.url(), closedHere);
+        throw automatic ? new PostingClosed(reason) : new Error(reason);
+      }
+    }
     // A posting page with no form: follow its own Apply entry once (never on
     // Handshake, whose Quick apply dialog is enterHandshakeDialog's job), and
     // save the form's address, so continue and submit reopen the form itself.

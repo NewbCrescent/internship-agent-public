@@ -32,6 +32,11 @@
   field filled and both questions answered, draws the thank-you text in place
   of the form, and otherwise shows "This field is required." under each empty
   field and records nothing. State is on window.fixture.
+  Captured 2026-12-06 (Track 186, a read-only headless load with a synthetic draft): Workable keeps
+  the application as a draft in localStorage (evergreen-persistence-<shortcode>) and restores it on
+  every reload; with a restored resume the drop zone shows its file name and its "Choose file" label
+  says "Replace file". The script below does the same when evergreen-persistence-FIXTURE001 holds a
+  resume object (the restored file is shown, not put in the file input).
 -->
 <html lang="en">
 <head>
@@ -188,6 +193,15 @@
     for (const label of document.querySelectorAll('label[for="input_files_input_fixture01"]')) label.htmlFor = `input_files_input_${suffix}`;
     const resumeInput = document.querySelector('input[type="file"][data-ui="resume"]');
     resumeInput.setAttribute("aria-labelledby", resumeInput.getAttribute("aria-labelledby").replace("fixture01", suffix));
+    // Workable's saved draft (Track 186): a restored resume relabels the drop zone "Replace file" and shows its file name.
+    let draft = null;
+    try { draft = JSON.parse(localStorage.getItem("evergreen-persistence-FIXTURE001") ?? "null"); } catch { draft = null; }
+    if (draft && typeof draft.resume === "object" && draft.resume !== null) {
+      document.getElementById(`description_input_${suffix}`).textContent = "Replace file";
+      const restored = document.createElement("span");
+      restored.textContent = String(draft.resume.name ?? "");
+      document.querySelector('[data-role="preview"]').appendChild(restored);
+    }
     const state = { uploads: {}, choices: {}, cookies: null, submitted: false };
     window.fixture = state;
     document.addEventListener("change", (event) => {

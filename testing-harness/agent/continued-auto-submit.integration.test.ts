@@ -57,6 +57,8 @@ import {
   FORM_CHANGED_RECHECK_LIMIT,
   formChangedApprovalsNeverSubmitted,
   formChangedRecheckBlocker,
+  closedJobRedirectReason,
+  PAGE_OPEN_CONTINUE_ATTEMPTS,
   PostingClosed,
   prepareApplication,
   readSubmitEvidence,
@@ -159,6 +161,23 @@ const closedAshbyPage = (): BrowserPage => ({ ...fakePage({ controls: [] }), url
 const LEVER_POSTING_GONE_URL = "https://jobs.lever.co/fixturerobotics/00000000-0000-4000-8000-0000000000e1/apply";
 const LEVER_POSTING_GONE_TEXT = "Sorry, we couldn't find anything here\nThe job posting you're looking for might have closed, or it has been removed. (404 error).\nJobs powered by";
 const closedLeverPage = (): BrowserPage => ({ ...fakePage({ controls: [] }), url: () => LEVER_POSTING_GONE_URL, bodyText: async () => LEVER_POSTING_GONE_TEXT });
+
+/**
+ * (Track 186) Eightfold's job search shown for a position it no longer serves (Lockheed Martin <run id>'s stop capture of 2026-12-05;
+ * host and title fictional): a search box and a location box, and the notice at the end of the page.
+ */
+const EIGHTFOLD_SEARCH_URL = "https://fixture.eightfold.example/careers?start=0&location=United+States&sort_by=";
+const EIGHTFOLD_POSITION_GONE_TEXT = "Search for job title or keywords\nLocation\n0 jobs\nThe position Fixture Software Intern is not valid. Please select a different position and try again";
+const closedEightfoldPage = (): BrowserPage => ({
+  ...fakePage({
+    controls: [
+      { tag: "input", type: "text", id: "main-search-box", label: "Search for job title or keywords" },
+      { tag: "input", type: "text", id: "location-search-box", label: "Location" }
+    ]
+  }),
+  url: () => EIGHTFOLD_SEARCH_URL,
+  bodyText: async () => EIGHTFOLD_POSITION_GONE_TEXT
+});
 
 function saveFact(
   database: DatabaseSync,
@@ -1144,6 +1163,73 @@ describe("answered held runs (Track 78)", () => {
     database.close();
   });
 
+  it("tries a continue whose page load ran into a redirect loop again at later passes, up to three failures since the run last changed (Track 186)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+    let opened = 0;
+    const redirectLoop: PageFactory = async () => {
+      opened += 1;
+      throw new Error("page.goto: net::ERR_TOO_MANY_REDIRECTS at https://boards.greenhouse.io/fixtureboard/jobs/4000001\nCall log:\n  - navigating to \"https://boards.greenhouse.io/fixtureboard/jobs/4000001\", waiting until \"load\"");
+    };
+    const failures = () => listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE));
+
+    expect(PAGE_OPEN_CONTINUE_ATTEMPTS).toBe(3);
+    for (let attempt = 1; attempt <= PAGE_OPEN_CONTINUE_ATTEMPTS; attempt += 1) {
+      const report = await pass(database, dataDir, redirectLoop);
+      expect(opened).toBe(attempt);
+      expect(report.continued).toEqual([]);
+      expect(failures()).toHaveLength(attempt);
+      const held = getBrowserRun(database, run.id)!;
+      expect(held.status).toBe("paused-needs-input");
+      expect(answeredContinueBlocker(database, dataDir, held))
+        .toBe(attempt < PAGE_OPEN_CONTINUE_ATTEMPTS ? null : "continuing it failed, and it has not changed since.");
+    }
+
+    await pass(database, dataDir, redirectLoop);
+    expect(opened).toBe(PAGE_OPEN_CONTINUE_ATTEMPTS);
+    expect(failures()).toHaveLength(PAGE_OPEN_CONTINUE_ATTEMPTS);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("closes the job when a retried continue finds Greenhouse's closed-job redirect, and never retries it (Track 186)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+    // The continue that failed before the fix: its page never opened.
+    await pass(database, dataDir, async () => {
+      throw new Error("page.goto: net::ERR_TOO_MANY_REDIRECTS at https://boards.greenhouse.io/fixtureboard/jobs/4000001");
+    });
+    expect(answeredContinueBlocker(database, dataDir, getBrowserRun(database, run.id)!)).toBeNull();
+
+    const second = await pass(database, dataDir, async () => {
+      throw new PostingClosed(closedJobRedirectReason("https://job-boards.greenhouse.io/fixtureboard?error=true"));
+    });
+    const mine = <T extends { jobId: string }>(entries: T[] | undefined) => (entries ?? []).filter((entry) => entry.jobId === jobId);
+    expect(mine(second.continued)).toEqual([]);
+    expect(mine(second.stopped)).toEqual([]);
+    const skipped = mine(second.skipped);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reasons[0]!.startsWith("Posting closed: The posting's address redirected to job-boards.greenhouse.io's job board with error=true")).toBe(true);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
+
+    let opened = 0;
+    await pass(database, dataDir, async () => {
+      opened += 1;
+      return fakePage({ controls: [] });
+    });
+    expect(opened).toBe(0);
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
   it("a continue that finds Ashby's Job not found page throws PostingClosed and leaves the run as it was (Track 132)", async () => {
     stubPolicyEnv();
     const database = disposableDatabase();
@@ -1251,6 +1337,29 @@ describe("answered held runs (Track 78)", () => {
     const runs = listBrowserRuns(database, jobId);
     expect(runs).toHaveLength(1);
     expect(runs[0]!.status).toBe("cancelled");
+    expect(flag.clicked).toBe(false);
+    database.close();
+  });
+
+  it("the pass closes the answered run whose continue finds Eightfold's 'position is not valid' notice as Posting closed (Track 186)", async () => {
+    stubPolicyEnv();
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-continued-data-");
+    const flag = { clicked: false };
+    const { jobId, run } = await answeredWithoutContinue(database, dataDir, flag);
+
+    const second = await pass(database, dataDir, async () => closedEightfoldPage());
+    const mine = <T extends { jobId: string }>(entries: T[] | undefined) => (entries ?? []).filter((entry) => entry.jobId === jobId);
+    expect(mine(second.continued)).toEqual([]);
+    expect(mine(second.stopped)).toEqual([]);
+    const skipped = mine(second.skipped);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]!.reasons[0]!.startsWith(
+      'Posting closed: The posting page at fixture.eightfold.example says "The position Fixture Software Intern is not valid. Please select a different position"')).toBe(true);
+    expect(listApplicationEvents(database, jobId).filter((event) => event.detail?.startsWith(ANSWERED_CONTINUE_FAILURE))).toHaveLength(0);
+    expect(getBrowserRun(database, run.id)?.status).toBe("cancelled");
+    expect(getJobPosting(database, jobId)?.status).toBe("READY_FOR_REVIEW");
+    expect(getDiscoverySkip(database, jobId)?.reason).toBe(QUICK_SKIP_REASONS.closed);
     expect(flag.clicked).toBe(false);
     database.close();
   });
@@ -1396,6 +1505,28 @@ describe("answered held runs (Track 78)", () => {
       const stop = "Acme's Workday did not load in the agent's browser because of a network error (net::ERR_CERT_VERIFIER_CHANGED) on 4 tries in a day; the agent stops retrying.";
       expect(isTransientPageLoadFailure(stop)).toBe(false);
       expect(isTransientPageLoadFailure("page.goto: Timeout 30000ms exceeded.")).toBe(false);
+    });
+
+    it("shares one cap with the redirect-loop retry, and a redirect loop is retried off Workday too (Tracks 185 and 186)", async () => {
+      stubPolicyEnv();
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-continued-data-");
+      const { jobId, run } = await answeredWorkdayRun(database, dataDir);
+      logFailure(database, jobId, `page.goto: net::ERR_CERT_VERIFIER_CHANGED at ${WD_URL} Call log: - navigating`);
+      logFailure(database, jobId, `page.goto: net::ERR_TOO_MANY_REDIRECTS at ${WD_URL} Call log: - navigating`);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBeNull();
+      logFailure(database, jobId, `page.goto: net::ERR_CERT_VERIFIER_CHANGED at ${WD_URL} Call log: - navigating`);
+      expect(answeredContinueBlocker(database, dataDir, run)).toBe("continuing it failed, and it has not changed since.");
+      database.close();
+
+      const plainDatabase = disposableDatabase();
+      const plainDir = disposableDirectory("internship-agent-continued-data-");
+      const plain = await answeredWithoutContinue(plainDatabase, plainDir, { clicked: false });
+      logFailure(plainDatabase, plain.jobId, "page.goto: net::ERR_TOO_MANY_REDIRECTS at https://example.test/apply Call log: - navigating");
+      expect(answeredContinueBlocker(plainDatabase, plainDir, plain.run)).toBeNull();
+      logFailure(plainDatabase, plain.jobId, "page.goto: net::ERR_CONNECTION_RESET at https://example.test/apply Call log: - navigating");
+      expect(answeredContinueBlocker(plainDatabase, plainDir, plain.run)).toBe("continuing it failed, and it has not changed since.");
+      plainDatabase.close();
     });
   });
 

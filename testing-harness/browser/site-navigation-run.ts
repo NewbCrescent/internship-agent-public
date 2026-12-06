@@ -57,12 +57,17 @@
  * "Country" and "State", not their shown value or placeholder; a Country
  * already showing the profile country is kept, never retyped; State picks the
  * one suggestion matching the profile region; and with that state not offered
- * State is left unfilled ("no suggestion matched"), never guessed. No followed
- * page reaches another site.
+ * State is left unfilled ("no suggestion matched"), never guessed. (x) Greenhouse's redirect of a job it no longer lists to its board's error=true
+ * address, whose board then redirects in a loop (DriveWealth's chain, read 2026-12-06, Track 186; board and job
+ * fictional; served over http by a local server both Greenhouse hosts resolve to), makes gotoNoticingClosedJobRedirect
+ * throw ClosedJobRedirect naming that hop over Chromium's net::ERR_TOO_MANY_REDIRECTS, a loop with no error=true hop
+ * rethrows Playwright's own error, and an error=true board that opens is no error. No followed page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -75,6 +80,8 @@ import {
   createApplicationPage,
   createPlaywrightPage,
   dismissCookieBanner,
+  ClosedJobRedirect,
+  gotoNoticingClosedJobRedirect,
   hasApplicationFields,
   multiStepStopReason,
   planAutofill,
@@ -552,6 +559,66 @@ async function main(): Promise<void> {
     });
     check(thirdParty.length === 0, `a followed entry reached another site: ${thirdParty.join(", ")}`);
     await context.close();
+
+    // (x) Greenhouse's closed-job redirect behind a failed navigation (Track 186). DriveWealth's chain (read with curl
+    // 2026-12-06; board and job fictional): boards.greenhouse.io/<board>/jobs/<id> 301 to job-boards, which 302s a job it
+    // no longer lists to /<board>?error=true, which 302s to boards.greenhouse.io/<board>, which 301s back to job-boards,
+    // and so on until Chromium gives up. "loopboard" loops without the error=true hop; "openboard" serves its error board.
+    // Chromium does not route the requests a fulfilled redirect leads to, so the chain is served over http by a local
+    // server that both Greenhouse hosts resolve to in a browser of its own (the reader does not check the protocol).
+    {
+      const server = createServer((request, response) => {
+        const host = (request.headers.host ?? "").split(":")[0] ?? "";
+        const address = new URL(request.url ?? "/", "http://fixture.invalid");
+        const redirect = (status: number, location: string) => { response.writeHead(status, { location }); response.end(); };
+        const job = /^\/([a-z]+)\/jobs\/(\d+)$/.exec(address.pathname);
+        const board = /^\/([a-z]+)$/.exec(address.pathname)?.[1];
+        if (host !== "boards.greenhouse.io" && host !== "job-boards.greenhouse.io") { response.writeHead(404); response.end(); return; }
+        if (job && host === "boards.greenhouse.io") return redirect(301, `http://job-boards.greenhouse.io${address.pathname}${address.search}`);
+        if (job) return redirect(302, job[1] === "loopboard" ? "http://boards.greenhouse.io/loopboard" : `http://job-boards.greenhouse.io/${job[1]}?error=true`);
+        if (board === "openboard" && address.searchParams.get("error") === "true") {
+          response.writeHead(200, { "content-type": "text/html" });
+          response.end("<!doctype html><title>Jobs at Fixture Open</title><h1>Current openings</h1>");
+          return;
+        }
+        if (board && host === "boards.greenhouse.io") return redirect(301, `http://job-boards.greenhouse.io/${board}`);
+        if (board) return redirect(302, `http://boards.greenhouse.io/${board}`);
+        response.writeHead(404);
+        response.end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = (server.address() as AddressInfo).port;
+      const greenhouseBrowser = await chromium.launch({
+        args: [`--host-resolver-rules=MAP boards.greenhouse.io 127.0.0.1:${port}, MAP job-boards.greenhouse.io 127.0.0.1:${port}, MAP * ~NOTFOUND`]
+      });
+      try {
+        const outcome = async (address: string): Promise<unknown> => {
+          const tab = await greenhouseBrowser.newPage();
+          try {
+            await gotoNoticingClosedJobRedirect(tab, address);
+            return null;
+          } catch (error) {
+            return error;
+          } finally {
+            await tab.close();
+          }
+        };
+        const closed = await outcome("http://boards.greenhouse.io/fixtureboard/jobs/4000001?gh_jid=4000001");
+        check(closed instanceof ClosedJobRedirect && closed.url === "http://job-boards.greenhouse.io/fixtureboard?error=true",
+          `Greenhouse closed-job redirect: ${closed instanceof Error ? `${closed.constructor.name}: ${closed.message}` : String(closed)}`);
+        const cause = closed instanceof ClosedJobRedirect ? closed.cause : null;
+        check(cause instanceof Error && cause.message.includes("net::ERR_TOO_MANY_REDIRECTS"),
+          `Greenhouse closed-job redirect cause: ${cause instanceof Error ? cause.message.slice(0, 200) : String(cause)}`);
+        const looped = await outcome("http://boards.greenhouse.io/loopboard/jobs/4000002");
+        check(looped instanceof Error && !(looped instanceof ClosedJobRedirect) && looped.message.includes("net::ERR_TOO_MANY_REDIRECTS"),
+          `Greenhouse loop without error=true: ${looped instanceof Error ? `${looped.constructor.name}: ${looped.message.slice(0, 200)}` : String(looped)}`);
+        const opened = await outcome("http://job-boards.greenhouse.io/openboard/jobs/4000003");
+        check(opened === null, `Greenhouse error=true board that opens: ${opened instanceof Error ? opened.message.slice(0, 200) : String(opened)}`);
+      } finally {
+        await greenhouseBrowser.close();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    }
   } finally {
     await browser.close();
     if (basename(temp).startsWith(PREFIX)) rmSync(temp, { recursive: true, force: true });
@@ -560,7 +627,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":15}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":16}`);
 }
 
 main().catch((error) => {

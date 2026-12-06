@@ -16,6 +16,7 @@ import {
   claimedSiteHoldReason,
   classifyAts,
   classifyFieldRole,
+  closedJobRedirectIn,
   closedPostingNotice,
   COOKIE_CONSENT_ROOTS,
   cookieNoticeOffersOptIn,
@@ -23,6 +24,7 @@ import {
   greenhouseEmbedTarget,
   hasApplicationFields,
   isCookieBannerCandidate,
+  isGreenhouseClosedJobRedirect,
   isOracleEasyApplyFormPath,
   isSensitiveRole,
   multiStepStopReason,
@@ -383,6 +385,35 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
       .toBe("The job posting you're looking for might have closed, or it has been removed");
     expect(closedPostingNotice(LEVER_GONE.replace(/'/g, "’"))).toBe("The job posting you're looking for might have closed, or it has been removed");
     expect(closedPostingNotice("Sorry, we couldn't find anything here\nJobs powered by")).toBeNull();
+  });
+
+  it("reads Eightfold's 'position is not valid' notice as closed (Track 186; captured 2026-12-05, title fictional)", () => {
+    const EIGHTFOLD_GONE = "Search for job title or keywords\nLocation\n0 jobs\nThe position Fixture Software Intern is not valid. Please select a different position and try again";
+    expect(closedPostingNotice(EIGHTFOLD_GONE, "https://fixture.eightfold.example/careers?start=0&location=United+States&sort_by="))
+      .toBe("The position Fixture Software Intern is not valid. Please select a different position");
+    expect(closedPostingNotice(EIGHTFOLD_GONE)).toBe("The position Fixture Software Intern is not valid. Please select a different position");
+    expect(closedPostingNotice("This position is not valid for remote work.\nApply")).toBeNull();
+  });
+
+  it("names Greenhouse's redirect of a job it no longer lists to its board's error=true address (Track 186)", () => {
+    expect(isGreenhouseClosedJobRedirect("https://job-boards.greenhouse.io/fixtureboard?error=true")).toBe(true);
+    expect(isGreenhouseClosedJobRedirect("https://boards.greenhouse.io/embed/job_board?for=fixtureboard&error=true")).toBe(true);
+    expect(isGreenhouseClosedJobRedirect("https://job-boards.greenhouse.io/fixtureboard")).toBe(false);
+    expect(isGreenhouseClosedJobRedirect("https://job-boards.greenhouse.io/fixtureboard/jobs/4000001?error=true")).toBe(false);
+    expect(isGreenhouseClosedJobRedirect("https://careers.fixture.example/x?error=true")).toBe(false);
+    // DriveWealth's chain, read 2026-12-06 (board and job fictional).
+    const loop = [
+      "https://boards.greenhouse.io/fixtureboard/jobs/4000001?gh_jid=4000001",
+      "https://job-boards.greenhouse.io/fixtureboard/jobs/4000001?gh_jid=4000001",
+      "https://job-boards.greenhouse.io/fixtureboard?error=true",
+      "https://boards.greenhouse.io/fixtureboard",
+      "https://job-boards.greenhouse.io/fixtureboard",
+      "https://boards.greenhouse.io/fixtureboard",
+      "https://job-boards.greenhouse.io/fixtureboard"
+    ];
+    expect(closedJobRedirectIn(loop)).toBe("https://job-boards.greenhouse.io/fixtureboard?error=true");
+    expect(closedJobRedirectIn(loop.filter((hop) => !hop.includes("error=true")))).toBeNull();
+    expect(closedJobRedirectIn(loop.slice(2))).toBeNull();
   });
 
   it("reads Rippling's job board shown for a removed posting as closed, only on ats.rippling.com (Track 181)", () => {
