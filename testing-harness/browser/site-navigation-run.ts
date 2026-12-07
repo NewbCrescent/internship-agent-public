@@ -70,7 +70,12 @@
  * typed street without a suggestion picked; State, Paylocity's own Select
  * (modelled from its public bundle: USPS-code options in a body-level
  * `role="list"`), is picked by the state's code, and with that state not
- * offered is left unfilled ("no suggestion matched"), never guessed. No followed
+ * offered is left unfilled ("no suggestion matched"), never guessed. (Track 195)
+ * Paylocity's education entry "Did you Graduate?" (the same react-widgets list)
+ * reads its options with no shown value for "--" (or "Yes" with Degree Obtained
+ * and Graduation Date drawn, as the resume parse leaves it, `?parsed=1`), is
+ * answered No from a graduation date still ahead, never kept at Yes, the pick is
+ * kept, and Degree Obtained and Graduation Date are no longer drawn. No followed
  * page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
@@ -619,6 +624,30 @@ async function main(): Promise<void> {
       const shortValues = await shortTab.evaluate(() => (window as unknown as { fixture: ListsState }).fixture);
       check(shortValues.values.state === null, `Paylocity short lists State picked: ${JSON.stringify(shortValues)}`);
       await shortTab.close();
+
+      // (Track 195) "Did you Graduate?" in Paylocity's education entry follows the saved graduation date (still ahead: No), whatever the site shows.
+      type GraduatedState = { values: { graduated: string | null } };
+      const education = { school: "Fixture State University", graduation: { date: "2031-05-15", basis: { kind: "profile" as const, field: "graduationDate" } } };
+      const standing = { acceptDataConsent: false, signAttestations: false, today: "2026-12-06" };
+      for (const parsed of [false, true]) {
+        const gradTab = await open(parsed ? `${PAYLOCITY_LISTS}?parsed=1` : PAYLOCITY_LISTS);
+        const gradPage = createApplicationPage(gradTab);
+        const gradForm = await recognizeCurrentForm(gradPage);
+        const graduated = gradForm.fields.find((candidate) => candidate.id === "educationHistory.didYouGraduate.0");
+        check(graduated?.label === "Did you Graduate?" && graduated.kind === "select" && JSON.stringify(graduated.options) === JSON.stringify(["--", "Yes", "No"])
+          && (parsed ? graduated.currentValue === "Yes" : !graduated.currentValue), `Paylocity Did you Graduate? read (parsed ${parsed}): ${JSON.stringify(graduated)}`);
+        check(gradForm.fields.some((candidate) => candidate.id === "educationHistory.graduationDate.0") === parsed, `Paylocity Graduation Date drawn (parsed ${parsed}): ${JSON.stringify(gradForm.fields.map((candidate) => candidate.id))}`);
+        const gradPlan = planAutofill(gradForm, { profile: listsProfile, resolutions: new Map(), packageAnswers: [], variantId: VARIANT_ID, education, standing });
+        const gradDecision = gradPlan.decisions.find((decision) => decision.fieldId === "educationHistory.didYouGraduate.0");
+        check(gradDecision?.action === "choose" && gradDecision.value === "No" && JSON.stringify(gradDecision.basis) === JSON.stringify(education.graduation.basis)
+          && !gradPlan.pauses.some((pause) => pause.fieldId === "educationHistory.didYouGraduate.0"), `Paylocity Did you Graduate? decision (parsed ${parsed}): ${JSON.stringify(gradDecision)}`);
+        const gradApplied = await applyDecisions(gradPage, gradForm, gradDecision ? [gradDecision] : [], () => null);
+        check(gradApplied.unfilled.length === 0, `Paylocity Did you Graduate? unfilled (parsed ${parsed}): ${JSON.stringify(gradApplied.unfilled)}`);
+        const gradState = await gradTab.evaluate(() => (window as unknown as { fixture: GraduatedState }).fixture);
+        const detailsGone = await gradTab.evaluate(() => !document.getElementById("educationHistory.degreeId.0") && !document.getElementById("educationHistory.graduationDate.0"));
+        check(gradState.values.graduated === "No" && detailsGone, `Paylocity Did you Graduate? kept (parsed ${parsed}): ${JSON.stringify(gradState)}, details gone ${detailsGone}`);
+        await gradTab.close();
+      }
     }
 
     const thirdParty = documentRequests.filter((href) => {

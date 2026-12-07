@@ -10,7 +10,7 @@ import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type Educat
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
-import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
+import { bachelorKind, booleanOption, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { exportLicenseOption, neverHeldClearanceOption } from "@internship-agent/domain";
 import { mentionsProtectedTopic, normalizeAnswerText } from "@internship-agent/domain";
 import { sponsorshipListOption } from "@internship-agent/domain";
@@ -389,8 +389,11 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   }
 
   // A question that names high school or asks for every school comes first, so the contact and college rules never answer it; it returns null for every other label, so field-of-study and current-location lists still reach profileListDecision below.
-  const school = schoolQuestionDecision(field, inputs.schools, resolution);
+  const school = schoolQuestionDecision(field, inputs.schools, resolution, inputs.standing?.today);
   if (school) return school;
+  // (Track 195) An education entry's "Did you Graduate?" follows the saved graduation date, whatever the site shows.
+  const graduatedEntry = graduatedEntryDecision(field, inputs.education, inputs.standing?.today);
+  if (graduatedEntry) return graduatedEntry;
   // (Track 124) A graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date.
   if (resolution?.status === "RESOLVED" && resolution.key === "graduation_date" &&
     otherDegreeGraduationQuestion(question, inputs.education?.degree && bachelorKind(inputs.education.degree) ? "bachelor" : null)) {
@@ -1606,6 +1609,50 @@ const EDUCATION_DATE_LABEL = /^(start|end) date (month|year)$/;
 /** (Track 83) Ashby's unlabeled education month and year lists, as the executor labels them ("Education End Date year"). */
 const ASHBY_EDUCATION_DATE_LABEL = /^education (start|end) date (month|year)$/;
 const STILL_STUDENT_LABEL = /^(?:still (?:a )?student|currently (?:a )?student|currently attending|currently enrolled)\??$/;
+/** (Track 195) An education entry's graduated question (Paylocity's "Did you Graduate?"), asked as Yes or No. */
+const GRADUATED_LABEL = /^(?:did you graduate|have you graduated|graduated|degree completed|degree complete|completed degree|(?:did|have) you complete(?:d)? (?:the|this|your) degree)\??$/;
+/** (Track 195) A field id naming an education entry (Paylocity's `educationHistory.didYouGraduate.0`). */
+const EDUCATION_ENTRY_ID = /educat/i;
+/** (Track 195) A trailing entry index past the first ("….1", "--2", "_3", "[4]"): the agent fills only the first entry, with the profile's school. */
+const LATER_ENTRY_ID = /(?:[._-]|\[)([1-9]\d*)\]?$/;
+/** (Track 195) "Did you graduate from high school?", "Are you a high school graduate?". */
+const HIGH_SCHOOL_GRADUATED_LABEL = /^(?:(?:did|have) you graduated? (?:from )?(?:a |your )?(?:high|secondary) school|(?:are you a )?(?:high|secondary) school graduate)\??$/;
+
+/** (Track 195) The Yes or No option a graduated question offers for `graduated`, or null unless Yes and No are its only answers. */
+function graduatedOption(field: BrowserField, graduated: boolean): string | null {
+  if ((field.kind !== "select" && field.kind !== "radio") || field.multiple || field.widget === "autocomplete") return null;
+  const answers = (field.options ?? []).filter((option) => /[\p{L}\p{N}]/u.test(option) && !/^(?:select|please select|choose)\b/i.test(option.trim()));
+  if (answers.length !== 2) return null;
+  const yes = booleanOption(true, answers);
+  const no = booleanOption(false, answers);
+  if (!yes || !no || yes === no) return null;
+  return booleanOption(graduated, answers);
+}
+
+/**
+ * (Track 195) The first education entry is the profile's university (educationDecision fills its School), so its
+ * graduated question ("Did you Graduate?") follows the run profile's graduation date against today: a date still
+ * ahead picks No and a date passed picks Yes, never the site's shown value. The same day, a later entry, or a list
+ * with answers other than Yes and No returns null and is left to the usual rules.
+ */
+function graduatedEntryDecision(field: BrowserField, education: EducationInputs | undefined, today: string | undefined): FillDecision | null {
+  if (!education?.graduation || !today) return null;
+  if (!EDUCATION_ENTRY_ID.test(field.id) || LATER_ENTRY_ID.test(field.id)) return null;
+  if (!GRADUATED_LABEL.test(normalizedLabel(field.label))) return null;
+  const date = education.graduation.date;
+  if (date === today) return null;
+  const graduated = date < today;
+  const option = graduatedOption(field, graduated);
+  if (!option) return null;
+  return {
+    fieldId: field.id,
+    action: "choose",
+    value: option,
+    basis: education.graduation.basis,
+    reason: graduated ? "Your graduation date has passed, so you have graduated." : "Your graduation date is still ahead, so you have not graduated yet.",
+    pause: null
+  };
+}
 
 /** (Track 83) An education block's "Still Student?" box (Ashby's `_systemfield_education_history-isCurrent`). */
 function isStillStudentBox(field: BrowserField): boolean {
@@ -1920,6 +1967,28 @@ function exactOption(value: string, options: string[]): string | undefined {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** (Track 195) "Did you graduate from high school?" as Yes or No: the saved high school's graduation year against today's year; the same year (month unknown) returns null. */
+function highSchoolGraduatedDecision(field: BrowserField, label: string, rows: EducationRow[], today: string | undefined): FillDecision | null {
+  if (!HIGH_SCHOOL_GRADUATED_LABEL.test(label) || !today) return null;
+  const endYear = rows.find((row) => row.key === "high_school")?.endYear;
+  if (endYear === null || endYear === undefined) return null;
+  const year = Number(today.slice(0, 4));
+  if (endYear === year) return null;
+  const graduated = endYear < year;
+  const option = graduatedOption(field, graduated);
+  if (!option) return null;
+  return {
+    fieldId: field.id,
+    action: "choose",
+    value: option,
+    basis: { kind: "profile", field: HIGH_SCHOOL_BASIS.endYear },
+    reason: graduated
+      ? "Your high school's saved graduation year has passed, so you graduated (asked for by name; your rule of 2026-11-26)."
+      : "Your high school's saved graduation year is still ahead, so you have not graduated yet.",
+    pause: null
+  };
+}
+
 /**
  * The candidate's rule (2026-11-26) for questions about schools: a question
  * asking for every school attended gets one line per school (the college,
@@ -1928,9 +1997,10 @@ function exactOption(value: string, options: string[]): string | undefined {
  * state, ZIP code, or "City, State" — typed, searched, or the one option that
  * fits. Nothing saved, or no fitting option, pauses when required and skips
  * when optional; a high-school question never takes the college's graduation
- * date. Null leaves the field to the other rules.
+ * date; (Track 195) a "Did you graduate from high school?" Yes/No takes the saved high-school graduation year
+ * against today's year. Null leaves the field to the other rules.
  */
-function schoolQuestionDecision(field: BrowserField, schools: SchoolInputs | undefined, resolution: FieldResolution | undefined): FillDecision | null {
+function schoolQuestionDecision(field: BrowserField, schools: SchoolInputs | undefined, resolution: FieldResolution | undefined, today?: string): FillDecision | null {
   const label = normalizedLabel(field.label);
   const rows = schools?.rows ?? [];
   const place = schools?.highSchoolPlace ?? {};
@@ -1942,6 +2012,8 @@ function schoolQuestionDecision(field: BrowserField, schools: SchoolInputs | und
       "Every school on your profile: the college, then the high school (your rule of 2026-11-26).");
   }
   if (!asksForHighSchool(label)) return null;
+  const graduated = highSchoolGraduatedDecision(field, label, rows, today);
+  if (graduated) return graduated;
   const detail = highSchoolDetailOf(label);
   const pause = (question: string) => pauseDecision(field, { question: question.slice(0, 500), key: null, scope: null, safeguard: false });
   if (!detail) {

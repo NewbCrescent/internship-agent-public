@@ -36,7 +36,11 @@
       code, searched by label, a body-level `div role="list"` `#<input id>-dropdown-list-container` with rows
       `div role="listitem"` `#<input id>-select-row-<n>` picked on mousedown, "No Results Found" (no role, no id) when
       nothing matches, rows rebuilt 300 ms after the last key. The open list's DOM was not captured.
-    `?states=short` drops the wanted state (OR).
+    - (Track 195) "Did you Graduate?" is a react-widgets DropdownList shaped like run <run id>'s captured Desired Salary
+      Type list (scrubbed); Degree Obtained and Graduation Date are drawn only while it shows Yes, and `?parsed=1` starts
+      it at Yes with both drawn (Degree Obtained "Other"), as Paylocity's resume parse leaves it — both modelled from
+      Paylocity's public bundle (read 2026-12-06); the two detail fields are simplified (a native select and a text box).
+    `?states=short` drops the wanted state (OR); `?parsed=1` starts "Did you Graduate?" at Yes, as the resume parse leaves it.
   -->
   <main>
     <form onsubmit="return false">
@@ -51,13 +55,35 @@
           <div data-automation-id="public-site-address-us-state-wrapper"><label for="public-site-address-us-state"><span>State</span><div class="fx-state-box" aria-owns="public-site-address-us-state-dropdown-list-container" aria-haspopup="listbox" aria-expanded="false"><div class="fx-fake-placeholder">Select a state</div><input id="public-site-address-us-state" type="text" tabindex="0" maxlength="250" autocorrect="off" spellcheck="false" autocapitalize="none" aria-autocomplete="list" class="css-8nrzws" required value=""></div></label></div>
         </div>
         <div class="form-group"><label>Have you worked with us before?</label><div class=""><div id="info.haveYouWorkedWithUsBefore" role="combobox" aria-expanded="false" aria-haspopup="true" aria-busy="false" aria-live="polite" aria-disabled="false" tabindex="0" class="rw-dropdownlist rw-widget" data-fixture="worked"><span tabindex="-1" title="open dropdown" aria-label="open dropdown" class="rw-dropdownlist-picker rw-select rw-btn"><span aria-hidden="true" class="rw-i rw-i-caret-down"></span></span><div class="rw-input">--</div><div class="rw-popup-container"><div class="rw-popup rw-widget"><ul id="info.haveYouWorkedWithUsBefore__listbox" tabindex="-1" class="rw-list" role="listbox" aria-live="false" aria-labelledby="info.haveYouWorkedWithUsBefore" aria-hidden="true"><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__0">--</li><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__1">Yes</li><li role="option" tabindex="-1" class="rw-list-option" id="info.haveYouWorkedWithUsBefore__listbox__option__2">No</li></ul></div></div></div></div></div>
+        <h2>Education History 1</h2>
+        <div class="form-group form-required"><label>Did you Graduate?<span><em>(required)</em></span></label><div id="educationHistory.didYouGraduate.0" role="combobox" aria-expanded="false" aria-haspopup="true" aria-busy="false" aria-live="polite" aria-disabled="false" tabindex="0" class="rw-dropdownlist rw-widget" data-fixture="graduated"><span tabindex="-1" title="open dropdown" aria-label="open dropdown" class="rw-dropdownlist-picker rw-select rw-btn"><span aria-hidden="true" class="rw-i rw-i-caret-down"></span></span><div class="rw-input">--</div><div class="rw-popup-container"><div class="rw-popup rw-widget"><ul id="educationHistory.didYouGraduate.0__listbox" tabindex="-1" class="rw-list" role="listbox" aria-live="false" aria-labelledby="educationHistory.didYouGraduate.0" aria-hidden="true"><li role="option" tabindex="-1" class="rw-list-option" id="educationHistory.didYouGraduate.0__listbox__option__0">--</li><li role="option" tabindex="-1" class="rw-list-option" id="educationHistory.didYouGraduate.0__listbox__option__1">Yes</li><li role="option" tabindex="-1" class="rw-list-option" id="educationHistory.didYouGraduate.0__listbox__option__2">No</li></ul></div></div></div></div>
+        <div id="fx-graduation-details"></div>
       </div>
     </form>
   </main>
   <script>
     (() => {
       const short = new URLSearchParams(location.search).get("states") === "short";
-      window.fixture = { values: { sms: null, worked: null, address: "", state: null }, picked: { address: false } };
+      window.fixture = { values: { sms: null, worked: null, graduated: null, address: "", state: null }, picked: { address: false } };
+
+      // (Track 195) Degree Obtained and Graduation Date are drawn only while "Did you Graduate?" shows Yes (modelled from Paylocity's bundle).
+      const drawGraduationDetails = (show) => {
+        const details = document.getElementById("fx-graduation-details");
+        details.replaceChildren();
+        if (!show) return;
+        details.innerHTML = '<div class="form-group"><label for="educationHistory.degreeId.0">Degree Obtained</label><select id="educationHistory.degreeId.0" required><option>--</option><option>Bachelor\'s</option><option selected>Other</option></select></div>'
+          + '<div class="form-group"><label for="educationHistory.graduationDate.0">Graduation Date</label><input id="educationHistory.graduationDate.0" type="text" placeholder="MM/YYYY" required></div>';
+      };
+      // (Track 195) `?parsed=1`: the resume parse has set "Did you Graduate?" to Yes and drawn both detail fields.
+      if (new URLSearchParams(location.search).get("parsed") === "1") {
+        const graduated = document.getElementById("educationHistory.didYouGraduate.0");
+        graduated.querySelector(".rw-input").textContent = "Yes";
+        const yes = document.getElementById("educationHistory.didYouGraduate.0__listbox__option__1");
+        yes.classList.add("rw-state-selected");
+        yes.setAttribute("aria-selected", "true");
+        window.fixture.values.graduated = "Yes";
+        drawGraduationDetails(true);
+      }
 
       // react-widgets DropdownLists.
       for (const widget of document.querySelectorAll(".rw-dropdownlist")) {
@@ -96,6 +122,7 @@
               else other.removeAttribute("aria-selected");
             }
             window.fixture.values[key] = option.textContent;
+            if (key === "graduated") drawGraduationDetails(option.textContent === "Yes");
             close();
             return;
           }
