@@ -1,0 +1,21 @@
+# An iCIMS host held before a fix kept its jobs waiting after the fix
+
+Found on the real workspace (manager, 2026-12-06): Lifeway jobs `<run id>` and `<run id>` on `hq-lifeway.icims.com` logged "Not started automatically: iCIMS hq-lifeway.icims.com: the account step failed in the browser (the email step's submit control could not be clicked)." at 2026-12-05T19:55:59Z and 19:56:07Z.
+Neither entry is a browser run: the "Not started automatically: " prefix is the start gate's iCIMS account wait (`readyStartGate` with `icimsAccountWait`), which repeats the host's stored hold reason without opening a browser.
+The stored hold is `unexpected`, written at 2026-12-02T06:04:17.548Z (attempts 1) by job <run id>'s dashboard CAPTCHA session, before Track 127 (<run id>, 2026-12-02T13:34Z) made an email-step submit control left disabled after an hCaptcha hold the host as `captcha`; that run's cause is in `bugs/open/icims-email-step-submit-left-disabled-after-captcha-became-unexpected-hold.md`.
+Both jobs were requeued (<run id> at 2026-12-02T00:44:49Z for Track 119, <run id> at 2026-12-02T13:38:59Z with fix ref <run id>), and both job-level `account-stop` holds are inactive, but a requeue releases only the job: the host's hold stays until `pnpm icims:account --site <host> --clear-hold` clears it.
+So the gate refused <run id> at 2026-12-02T06:13:04Z, <run id> at 2026-12-02T13:50:03Z (twelve minutes after its requeue), and both again on 2026-12-05.
+iCIMS has no counterpart of Workday's `pnpm pipeline:retry --held` release of `unexpected` account holds (`releasableWorkdayHolds`), and the gate's note names neither the hold's date nor the clear command, so a four-day-old stop read as a fresh browser failure.
+Only `hq-lifeway.icims.com` holds as `unexpected` in the real workspace's iCIMS accounts file, and only these two jobs logged the message (read-only query, 2026-12-06).
+
+No code changed (Track 192): the email step's failure was hCaptcha, a safeguard the agent never solves, which the current code already holds as `captcha` (regressions: "holds as captcha (not unexpected) when the email step's submit control stays disabled after a candidate handoff returns no-answer" in `testing-harness/agent/captcha-session.integration.test.ts`, `pnpm test:agent:captcha-session:local`, and scenario `i-icims-disabled-after-captcha` of `pnpm test:browser:captcha-handoff`).
+Next step: release an iCIMS host's `unexpected` hold when its job is requeued after a fix, built on Track 191's Workday host-hold release in `packages/agent/src/automatic-retry.ts` once that merges, so a requeue also reopens the host.
+Live steps pending (manager): clear the host's hold with `pnpm icims:account --profile real --site hq-lifeway.icims.com --clear-hold`, then confirm on the next pass that the email step's hCaptcha holds the host as `captcha` for both jobs (CAPTCHAs tab, "Account step"), before moving this file to `bugs/resolved/`.
+
+fixture: captured 2026-12-06 (read-only: the jobs' events and `application_holds` rows, the host's hold fields in the iCIMS accounts file, and capture 2026-12-02T06-04-17-565Z-icims-account; no test fixture added)
+
+## Refuted causes
+
+- A browser run on 2026-12-05 could not click the email step's submit control. Evidence: both 2026-12-05 events carry the start gate's `Not started automatically: ` prefix; the newest entry update in the iCIMS accounts file is 2026-12-05T05:48:12Z (another host's CAPTCHA hold), and hq-lifeway's hold is still the `unexpected` one of 2026-12-02T06:04:17.548Z with attempts 1, which a new failure would have rewritten; neither job has a capture or run trace after 2026-12-02T06:04:17Z.
+- A cookie or consent banner covered Next, or the control was an input, link, or label the locator missed. Evidence: the screenshot of capture 2026-12-02T06-04-17-565Z-icims-account shows no banner or overlay and one submit button showing hCaptcha's spinning loader beside a "Protected by hCaptcha" badge; Track 127's bug file records that `trace-job-2026-12-02T06-01-12-761Z-1.zip` (since pruned) matched and clicked that control (`call@352`, `call@6067`).
+- Next stayed disabled because a consent box was left unticked. Evidence: the same screenshot shows "I accept" ticked with Next still disabled, and the run logged "Accepted data consent" at 2026-12-02T06:01:46Z.
