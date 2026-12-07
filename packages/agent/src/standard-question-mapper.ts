@@ -30,6 +30,13 @@ const CITIZENSHIP = /\bcitizen(?:s|ship)?\b|\bpermanent resident\b|\bgreen card\
 const ASKS_US_PERSON = /(?:^|[.?!:;)]\s+)(?:are|is) you (?:a |an )?(?:u\.?\s?s\.?|us) person\b[^?]*\?/;
 const CLEARANCE = /\bclearances?\b/;
 const CLEARANCE_CONTEXT = /\bsecurity\b|\bsecret\b|\bts\b|\bsci\b|\bgovernment\b|\bfederal\b|\bdod\b|\bdepartment of defense\b|\bpublic trust\b|\b[ql] clearance\b|\b(?:type|level|kind) of (?:security )?clearance\b|\bclearance (?:type|level|status)\b/;
+// (Track 200) A clearance held, kept, or obtainable, named with no security, level, or government word ("an active clearance",
+// "must hold a clearance", "the ability to obtain and maintain a clearance", "clearance eligibility").
+const HELD_CLEARANCE = /\b(?:active|current|interim|existing|valid|final|confidential)\s+clearances?\b|\b(?:hold|holds|holding|possess|possesses|possessing|maintain|maintains|maintaining|obtain|obtains|obtaining|acquire|acquiring|receive|receiving|eligible for|eligibility for)\s+(?:(?:and|or)\s+(?:maintain|obtain|hold|keep)\s+)?(?:an?|any)\s+(?:(?:active|current|interim|valid|final)\s+)?(?:u\.?\s?s\.?\s+)?clearances?\b|\bclearance eligibility\b/;
+// (Track 200) Clearances that are not security clearances ("a medical clearance", "clearance to work", "a current clearance from your doctor").
+const NON_SECURITY_CLEARANCE = /\b(?:medical|health|dental|physical|fitness|drug|immunization|vaccination|customs|credit|financial|tax|copyright|music|travel|export|import|shipping|academic|athletic|sports?|background|bank|school|university|college|work)\s+clearances?\b|\bclearances?\s+to\s+(?:work|start|begin|travel|enter|practice|participate|return)\b|\bclearances?\s+from\b/;
+// (Track 200) A clearance, a clearance level, or a polygraph: citizenship alone never settles a question that names one.
+const CLEARANCE_WORDS = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trust\b|\bpolygraph\b|\bpoly\b/;
 // (Track 83) "(Requires U.S Citizenship)" after a clearance question is a requirement note, not a citizenship question.
 const CITIZENSHIP_NOTE = /\(\s*(?:requires?|required:?)\s+(?:u\.?\s?s\.?|united states)\s+citizenship\s*\)/;
 const CRIMINAL = /\bconvict\w*|\bfelon(?:y|ies)\b|\bmisdemeanou?rs?\b|\bcriminal\b|\bpled (?:guilty|no contest)\b|\bpleaded (?:guilty|no contest)\b|\barrest\w*|\bpending charges\b|\bcharged with\b/;
@@ -143,11 +150,17 @@ type GroupName =
   | "salary" | "citizenship" | "clearance" | "criminal" | "debarment" | "covenant" | "coi" | "relativeGov" | "familyHealth"
   | "distance" | "dod" | "opt" | "governmentService";
 
+/** Whether the text names a security clearance: a clearance word with a security, level, or government word, or (Track 200) one held, kept, or obtainable that is not a medical, customs, school, or work clearance. */
+function namesSecurityClearance(n: string): boolean {
+  if (!CLEARANCE.test(n)) return false;
+  return CLEARANCE_CONTEXT.test(n) || (HELD_CLEARANCE.test(n) && !NON_SECURITY_CLEARANCE.test(n));
+}
+
 /** Every standard group a prepared question names, in a fixed order. */
 function groupsOf(prepared: Prepared): GroupName[] {
   const { n } = prepared;
   const covenant = NON_COMPETE.test(n) || NON_SOLICIT.test(n) || RESTRICTIVE.test(n) || OTHER_COVENANT.test(n);
-  const clearance = CLEARANCE.test(n) && CLEARANCE_CONTEXT.test(n);
+  const clearance = namesSecurityClearance(n);
   const governmentService = !clearance && !RELATIVE.test(n) && (!GOVERNMENT_NOT_HISTORY.test(n) || GOVERNMENT_HELD.test(n)) && !COI.test(n) && !DEBARMENT.test(n) &&
     (namesGovernmentEmployment(n) || (MILITARY.test(n) && MILITARY_SERVICE.test(n)) || (OWNED_ENTITY.test(n) && GOVERNMENT_ROLE.test(n)));
   const groups: Record<GroupName, boolean> = {
@@ -298,6 +311,10 @@ function salary(question: Prepared): QuestionMapping {
 
 function citizenship(question: Prepared): QuestionMapping {
   const { n } = question;
+  // (Track 200) "This position requires U.S. citizenship and an active clearance. Do you meet these requirements?": a clearance, level, or polygraph named beside citizenship is never answered from a citizenship fact.
+  if (CLEARANCE_WORDS.test(n)) {
+    return ambiguous("The question also names a security clearance, a clearance level, or a polygraph, which citizenship alone does not settle; answer it directly.");
+  }
   if (/\b(?:dual|other|another|any other|foreign)\s+(?:\w+\s+)?citizen/.test(n) || /\bcitizen(?:ship)? of (?!the united states|the u\.?s\.?|america)/.test(n)) {
     return ambiguous("The question asks about a citizenship other than U.S. citizenship; answer it directly.");
   }
