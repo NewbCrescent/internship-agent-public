@@ -1,7 +1,7 @@
 # Paylocity's Did you Graduate? kept the site's default Yes
 
 Found 2026-12-06 in Paylocity run <run id> (Air Combat Effectiveness Consulting Group) while triaging it for Track 187; not fixed there.
-Fixed in Track 195, awaiting a live run.
+Fixed in Track 195 (merge <run id>), confirmed live 2026-12-07.
 Run ids are first eight characters; no saved value is recorded here.
 
 The required education question `educationHistory.didYouGraduate.0` ("Did you Graduate?") was decided keep: the site's default "Yes" was left in place, while the candidate's saved graduation date is in the future.
@@ -24,7 +24,7 @@ Regression: scenario (xi) in `testing-harness/browser/site-navigation-run.ts` (`
 
 fixture: modelled (the list shaped like run <run id>'s captured Desired Salary Type DropdownList, scrubbed; Degree Obtained and Graduation Date drawn only while Yes, and the parse's Yes, from Paylocity's public bundle read 2026-12-06)
 
-Resolved once a live Paylocity run picks No on Did you Graduate? and keeps it.
+Confirmed live 2026-12-07 (read-only real database, merge <run id>): Air Combat Effectiveness Consulting Group job <run id> was retried after the fix at 04:55:17Z, and its new run <run id> (created 05:05:45Z) chose No on `educationHistory.didYouGraduate.0` from the saved graduation date (basis `graduation_date`, global scope) and paused only on Desired Salary Type (held by rule), where run <run id> had paused on Did you Graduate? and run <run id> had kept "Yes".
 
 ## Refuted causes
 

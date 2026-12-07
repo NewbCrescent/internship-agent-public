@@ -22,7 +22,7 @@ xAI's three other records on that board (<run id>, <run id>, <run id>) never sta
 
 fixture: captured 2026-12-06 (the inactive-board page text from the stop capture and a cookie-less curl; board fictional in the test)
 
-Live confirmation pending: `pnpm pipeline:settle --profile real --job <run id> --from-capture` should close the job with "Automatic browser run found the posting closed: The posting page at job-boards.greenhouse.io says "The job board you were viewing is no longer active"…" and skip it as "Posting closed"; this bug stays in `bugs/open/` until then.
+Confirmed live 2026-12-07 (read-only real database, merge <run id>): `pnpm pipeline:settle --profile real --job <run id> --from-capture`, run at 05:00:19Z, logged on xAI job <run id> at 05:00:21Z "Automatic browser run found the posting closed: The posting page at job-boards.greenhouse.io says "The job board you were viewing is no longer active"…", settled from its stop capture of 2026-12-06T22:36:10.117Z, and recorded the job's skip as "Posting closed" at 05:00:21Z; its manager-owned automation-fault hold is no longer active (05:06:40Z).
 
 ## Refuted causes
 
