@@ -13,3 +13,5 @@ Regression: `pnpm test:agent:retry` tests under "--workday-host (Track 191)"; th
 fixture: modelled (a synthetic accounts file and timeline events shaped like the 2026-12-05 globalhr.wd5 hold; no page is involved)
 
 Not resolved until the manager's live release of globalhr.wd5 runs it on the real workspace.
+
+Confirmed live 2026-12-06: after merge <run id>, `pnpm pipeline:retry --profile real --workday-host globalhr.wd5.myworkdayjobs.com` released the hold at 22:26:44Z and logged the release on job <run id> at 22:26:45Z; the next pass signed in at 22:32:53Z and started run <run id> at 22:34:01Z.

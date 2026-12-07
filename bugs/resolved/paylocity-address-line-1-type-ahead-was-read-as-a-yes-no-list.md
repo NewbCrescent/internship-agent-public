@@ -23,5 +23,7 @@ fixture: captured 2026-12-06 (the Address Line 1 region and the react-widgets li
 
 Resolved once a live Paylocity run keeps the typed street in Address Line 1.
 
+Confirmed live 2026-12-06: run <run id> (job <run id>, retried at 21:40:35Z after Track 187's merge <run id>, run started 22:07:44Z) read Address Line 1 as a type-ahead and filled it from the profile, not as a select; its pauses list only "Desired Salary Type" (held by rule) and "Did you Graduate?", and the stop capture at 22:07:44Z shows Address Line 1 kept.
+
 ## Refuted causes
 - The options came from the address box's own suggestion list. Evidence: run <run id>'s trace: the box's aria-controls list held no option (call@1993) and the lookup that followed resolved the closed info.smsOptedIn__listbox (call@2007).

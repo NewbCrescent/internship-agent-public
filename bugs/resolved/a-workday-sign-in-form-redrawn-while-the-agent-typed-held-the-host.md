@@ -16,6 +16,8 @@ fixture: modelled (the redraw is inferred from the 2026-12-05 capture's emptied 
 
 Not resolved until a live sign-in on globalhr.wd5 confirms it after the host's `unexpected` hold is released.
 
+Confirmed live 2026-12-06: after Track 191's merge <run id> released the globalhr.wd5 hold at 22:26:45Z, job <run id> signed in with the saved account at 22:32:53Z and run <run id> started at 22:34:01Z, reaching the application form (paused on five education questions, not on the account step); Track 185's merge <run id> preceded it.
+
 ## Refuted causes
 
 - A password field the agent's selector misses (a new data-automation-id, a shadow or masked input, a confirm-password field). Evidence: signInToWorkday typed only after finding exactly one visible input[type="password"] (else "unexpected fields"); the capture 2026-12-05T02-16-42-795Z-workday-account shows one standard Password box; the same selectors signed in on globalhr.wd5 at 2026-12-05T01:45Z (job <run id>).

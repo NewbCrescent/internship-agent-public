@@ -21,7 +21,7 @@ Regression: scenario (ix) in `testing-harness/browser/site-navigation-run.ts` (`
 
 Not fixed here (the same run's other open pauses, so this application still pauses after Track 184):
 - Four react-widgets dropdown lists did not keep the choice: `bugs/resolved/paylocity-react-widgets-dropdown-lists-did-not-keep-the-choice.md` (fixed in Track 187).
-- Address Line 1 was read as a Yes/No list: `bugs/open/paylocity-address-line-1-type-ahead-was-read-as-a-yes-no-list.md` (fixed in Track 187, awaiting a live run).
+- Address Line 1 was read as a Yes/No list: `bugs/resolved/paylocity-address-line-1-type-ahead-was-read-as-a-yes-no-list.md` (fixed in Track 187, awaiting a live run).
 - Desired Salary Type is held by rule.
 - The stale question-memory answers keyed to the glued labels stay as saved (they are the candidate's answers).
 
@@ -48,6 +48,8 @@ Regression: scenario (xi) in `testing-harness/browser/site-navigation-run.ts` (`
 fixture: modelled (Track 184: react-select reconstructed from run <run id>; Track 187: Paylocity's own Select modelled from its public bundle read 2026-12-06 and run <run id>'s trace and screencast; the open list's DOM was not captured)
 
 Resolved once a live Paylocity run picks State (labels and Country were confirmed live in run <run id>).
+
+Confirmed live 2026-12-06: run <run id> (job <run id>, retried at 21:40:35Z after Track 187's merge <run id>, run started 22:07:44Z) kept the address Country and picked the address State from the suggestion list; its pauses list only "Desired Salary Type" (held by rule) and "Did you Graduate?", and the stop capture at 22:07:44Z shows State holding the picked USPS code.
 
 ## Refuted causes
 - The saved answers were not used because the glued labels were not recognized. Evidence: run <run id>'s trace typed the saved value into Country (call@870); question memory held answers keyed to the glued labels, created 01:05Z before the run.
