@@ -9,7 +9,8 @@ import type { WorkspaceProfile } from "@internship-agent/domain";
 import { refreshApplicationHolds } from "./application-holds";
 import type { MailSession, MailSessionFactory } from "./mail-watch";
 import {
-  ATS_DOMAINS, atsTenant, companyKey, mailItemKey, registrableLabel, senderDomain, verificationSubject, type MailHeader
+  ASSESSMENT_DOMAINS, ATS_DOMAINS, atsTenant, companyKey, IGNORED_DOMAINS, mailItemKey, registrableLabel, SCHEDULING_DOMAINS,
+  senderDomain, verificationSubject, type MailHeader
 } from "./mail-outcomes";
 
 /** Track 189: "thank you for your application" counts only when a period or exclamation mark follows on the same line (spaces allowed), as in Workday's "Thank You for Your Application!". */
@@ -76,8 +77,31 @@ function oracleTenantSender(fromAddress: string, attempt: ApplicationReceiptAtte
   });
 }
 
+/** Free-mail providers: never an employer's own domain, whatever the company is called (Track 198). */
+const FREEMAIL_DOMAINS: readonly string[] = [
+  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "ymail.com", "aol.com",
+  "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com", "pm.me", "gmx.com", "gmx.net", "mail.com", "zoho.com",
+  "yandex.com", "fastmail.com", "hey.com"
+];
+const NOT_EMPLOYER_DOMAINS: readonly string[] = [
+  ...ATS_DOMAINS, ...ASSESSMENT_DOMAINS, ...SCHEDULING_DOMAINS, ...IGNORED_DOMAINS, ...FREEMAIL_DOMAINS
+];
+
+/**
+ * An employer that sends its receipts from its own domain while its postings sit on any ATS (Track 198): the sender's
+ * registrable label (`registrableLabel`, hyphens kept) equals the company key with its spaces removed (`companyKey`, at
+ * least 4 characters), `notifications.<company>.com` for example. An ATS, assessment, scheduling, job-board, or free-mail
+ * domain, a label that only contains the key or that the key contains, a hyphenated lookalike, and the key as a label of
+ * another domain do not count.
+ */
+function companyDomainSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
+  if (domain === "" || NOT_EMPLOYER_DOMAINS.some((known) => domainMatches(domain, known))) return false;
+  const name = companyKey(attempt.companyName).replace(/[ -]/g, "");
+  return name.length >= 4 && registrableLabel(domain) === name;
+}
+
 function employerSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
-  if (workdayTenantSender(domain, attempt)) return true;
+  if (workdayTenantSender(domain, attempt) || companyDomainSender(domain, attempt)) return true;
   const careerHost = host(attempt.companyCareersUrl);
   const name = companyKey(attempt.companyName).replace(/ /g, "");
   return [careerHost, host(attempt.sourceUrl), host(attempt.applicationUrl)].some((employer) => {

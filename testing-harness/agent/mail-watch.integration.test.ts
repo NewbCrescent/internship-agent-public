@@ -523,6 +523,96 @@ describe("submission receipt checks", () => {
     ];
     for (const draft of drafts) expect(await receiptResult([draft], [fxvAttempt])).toBe("absent");
   });
+
+  /**
+   * Track 198: an employer that sends its receipts from its own domain while its postings sit on an ATS host and it has no
+   * careers URL (fictional "Quorvane" on the Oracle tenant "fxqtnt"; shape modelled on a real receipt seen 2026-12-07).
+   */
+  const quorvaneAttempt: ApplicationReceiptAttempt = {
+    ...attempt, companyName: "Quorvane", title: "2027 AI Engineer Summer Internship", atsKind: "oracle", companyCareersUrl: null,
+    sourceUrl: "https://fxqtnt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/QuorvaneStudentCareers/job/6606",
+    applicationUrl: "https://fxqtnt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/QuorvaneStudentCareers/job/6606/apply/email"
+  };
+  const quorvaneReceipt: Draft = {
+    fromAddress: "onehr@notifications.quorvane.com", fromName: "Quorvane Careers",
+    receivedAt: new Date("2026-11-22T10:00:36Z"), subject: "Quorvane Application Confirmation - 2027 AI Engineer Summer Internship",
+    body: "Hi Sam, Thank you for your interest in Quorvane! We received your application and will be in touch on next steps. To learn more about Quorvane, please click here. Sincerely, Quorvane Recruiting Team"
+  };
+
+  it("confirms a receipt from the company's own domain on an ATS-hosted posting with no careers URL, sent after the attempt", async () => {
+    expect(await receiptResult([quorvaneReceipt], [quorvaneAttempt])).toBe("confirmed");
+    expect(await receiptResult([{ ...quorvaneReceipt, fromAddress: "careers@quorvane.com", fromName: "" }], [quorvaneAttempt])).toBe("confirmed");
+    expect(await receiptResult([quorvaneReceipt], [{ ...quorvaneAttempt, companyName: "Quorvane LLC" }])).toBe("confirmed");
+    expect(await receiptResult([quorvaneReceipt], [{ ...quorvaneAttempt, companyName: "The Quorvane Group" }])).toBe("confirmed");
+    expect(await receiptResult([{ ...quorvaneReceipt, receivedAt: new Date("2026-11-22T09:59:00Z") }], [quorvaneAttempt])).toBe("absent");
+  });
+
+  it("confirms a multi-word company's receipt from its joined-name domain, never a hyphenated or one-word form of it", async () => {
+    const multi: ApplicationReceiptAttempt = {
+      ...attempt, companyName: "Fixture Brightwell Inc.", title: "Data Engineering Intern", atsKind: "workable", companyCareersUrl: null,
+      sourceUrl: "https://apply.workable.com/fixture-brightwell/j/0A1B2C3D4E/", applicationUrl: null
+    };
+    const draft: Draft = {
+      ...quorvaneReceipt, fromAddress: "talent@fixturebrightwell.com", fromName: "Talent Team",
+      subject: "Application received", body: "We received your application for Data Engineering Intern."
+    };
+    expect(await receiptResult([draft], [multi])).toBe("confirmed");
+    expect(await receiptResult([{ ...draft, fromAddress: "talent@fixture-brightwell.com" }], [multi])).toBe("absent");
+    expect(await receiptResult([{ ...draft, fromAddress: "talent@brightwell.com" }], [multi])).toBe("absent");
+  });
+
+  it.each([
+    ["a hyphenated lookalike", "onehr@quorvane-careers.com"],
+    ["a label that only contains the key", "onehr@notquorvane.com"],
+    ["a label that starts with the key", "onehr@quorvanex.com"],
+    ["a label the key contains", "onehr@quorv.com"],
+    ["a hyphen inside the key", "onehr@quor-vane.com"],
+    ["the company's domain inside another domain", "onehr@quorvane.com.evil.io"],
+    ["the key as a subdomain of another domain", "onehr@quorvane.evil.com"]
+  ])("does not trust %s as the company's own domain", async (_name, fromAddress) => {
+    expect(await receiptResult([{ ...quorvaneReceipt, fromAddress }], [quorvaneAttempt])).toBe("absent");
+  });
+
+  it.each<[string, string, string]>([
+    ["an ATS domain", "Greenhouse Labs", "noreply@greenhouse.io"],
+    ["a free-mail domain", "Outlook Labs", "recruiting@outlook.com"],
+    ["a job-board domain", "Dice Labs", "jobs@dice.com"],
+    ["an assessment domain", "Codility Labs", "noreply@codility.com"]
+  ])("does not trust %s named like the company", async (_name, companyName, fromAddress) => {
+    expect(await receiptResult([{ ...quorvaneReceipt, fromAddress }], [{ ...quorvaneAttempt, companyName }])).toBe("absent");
+  });
+
+  it("does not count a company key shorter than 4 characters", async () => {
+    expect(await receiptResult([{ ...quorvaneReceipt, fromAddress: "onehr@qrv.com" }], [{ ...quorvaneAttempt, companyName: "QRV Inc" }])).toBe("absent");
+  });
+
+  it("still needs receipt language from the company's domain, and the title decides between two attempts there", async () => {
+    const other: ApplicationReceiptAttempt = {
+      ...quorvaneAttempt, runId: "other-run", title: "2027 Quant Research Summer Internship",
+      sourceUrl: "https://fxqtnt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/QuorvaneStudentCareers/job/6607",
+      applicationUrl: "https://fxqtnt.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/QuorvaneStudentCareers/job/6607/apply/email"
+    };
+    expect(await receiptResult([quorvaneReceipt], [quorvaneAttempt, other])).toBe("confirmed");
+    expect(await receiptResult([quorvaneReceipt], [quorvaneAttempt, other], "other-run")).toBe("absent");
+    expect(await receiptResult([{ ...quorvaneReceipt, subject: "Quorvane Application Confirmation" }], [quorvaneAttempt, other])).toBe("ambiguous");
+    const drafts: Draft[] = [
+      { ...quorvaneReceipt, subject: "Quorvane Careers", body: "Thank you for your interest in Quorvane! New roles match your profile." },
+      { ...quorvaneReceipt, subject: "Complete your application", body: "Complete your application for 2027 AI Engineer Summer Internship before the deadline." },
+      { ...quorvaneReceipt, subject: "Confirm your identity", body: "We received your application request. Enter this code: 123456." }
+    ];
+    for (const draft of drafts) expect(await receiptResult([draft], [quorvaneAttempt])).toBe("absent");
+  });
+
+  it("reads the company's own-domain receipt before other companies' mail on the same ATS sender uses up the body budget", async () => {
+    const others: Draft[] = Array.from({ length: 101 }, (_, i) => ({
+      fromAddress: "othertnt.fa.sender@workflow.email.us-ashburn-1.ocs.oraclecloud.com", fromName: "",
+      subject: "Your recent job application for Data Analyst Intern - 7001",
+      body: "Hello, We received your job application for Data Analyst Intern - 7001.",
+      receivedAt: new Date(Date.parse("2026-11-22T10:01:00Z") + i * 1_000)
+    }));
+    const plain: Draft = { ...quorvaneReceipt, fromName: "", subject: "Application Confirmation", body: "Hi Sam, We received your application and will be in touch on next steps." };
+    expect(await receiptResult([plain, ...others], [quorvaneAttempt])).toBe("confirmed");
+  });
 });
 
 describe("Gmail IDLE watcher", () => {
