@@ -264,10 +264,17 @@ export function textMessageTopic(question: string, options: readonly string[] = 
   return application ? "application" : marketing ? "marketing" : "unclear";
 }
 
-/** Every fact group whose pattern a statement matches, in list order. */
+/** (Track 199) "If I am hired, …" states a condition, not a fact about the candidate; only the first-person-fact veto skips it. */
+const CONDITIONAL_HIRE = /\b(?:if|when|once|after|unless|until)\s+(?:i am|i'm)\s+(?:hired|selected|employed|offered|engaged|retained|extended)\b/gi;
+
+/**
+ * Every fact group whose pattern a statement matches, in list order. (Track 199) A conditional hiring clause ("If I am
+ * hired, I understand …") is removed before the first-person-fact pattern only; every other group reads the whole text.
+ */
 export function factGroupsOf(text: string): FactGroup[] {
   const statement = normalize(text);
-  return FACT_GROUPS.filter(({ pattern }) => pattern.test(statement)).map(({ group }) => group);
+  const withoutConditionalHire = statement.replace(CONDITIONAL_HIRE, " ");
+  return FACT_GROUPS.filter(({ group, pattern }) => pattern.test(group === "first-person-fact" ? withoutConditionalHire : statement)).map(({ group }) => group);
 }
 
 /**
@@ -472,6 +479,14 @@ export function isSignatureDateLabel(label: string): boolean {
 /** (Track 122) Workday's CC-305 self-identification date box (`formField-dateSignedOn`, littelfuse.wd1's Self Identify step, 2026-11-30): the date the form is signed. */
 export function isWorkdayDateSignedField(fieldId: string): boolean {
   return /(?:^|::)formField-dateSignedOn$/.test(fieldId);
+}
+
+/** (Track 199) A statement the candidate signs by typing their name or signing ("By typing my name above, I certify …", "By signing below, …"). handshake-executor.ts's in-page collector keeps a copy. */
+const SIGNED_BY_NAME = /\bby (?:typing|entering) (?:my|your) (?:full |legal )?name\b|\bby signing (?:above|below)\b/i;
+
+/** (Track 199) Whether a text is a statement the candidate's typed name signs (SIGNED_BY_NAME). */
+export function isSignedStatement(text: string): boolean {
+  return SIGNED_BY_NAME.test(normalize(text));
 }
 
 /** A text box that takes the candidate's typed name as an electronic signature. */

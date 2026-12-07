@@ -65,6 +65,14 @@
     react-select of 3,001 options ("University of Example-Springfield" at index 2,000, "Other" last)
     and a required native school select of 3,000 names plus "Other - School Not Listed" after an
     empty first option ("University of Example - Springfield" at index 2,500).
+    ?signed=1 (Track 199, modelled on the question texts of a public Greenhouse posting read from
+    the boards API on 2026-12-07, not a DOM capture; statements fictional): before the education
+    block, a required "Employment Eligibility Information" react-select (question_9201) whose
+    `<id>-description` asks "Are you authorized to work in the United States for any employer? *",
+    and three required text boxes whose `<id>-description` is a statement the typed name signs:
+    "Affirmation" (question_9202: at-will, accuracy, data use), "Authorization and
+    Acknowledgement" (question_9203: accuracy, an "If I am hired" at-will clause, arbitration;
+    longer than 300 characters), and "Statement" (question_9204: a statement of citizenship).
   -->
   <main id="app">
     <h1>Robotics Software Intern</h1>
@@ -212,6 +220,31 @@
         <label id="question_9102-label" for="question_9102" class="label">Which university are you currently attending or did you last attend? Please select "Other (School Not Listed)" if your school is not listed.<span aria-hidden="true">*</span></label>
         <select id="question_9102" name="question_9102" required aria-required="true"><option value=""></option>${nativeOptions.map((option) => `<option value="${option}">${option}</option>`).join("")}</select>
       </div></div>`);
+    }
+
+    // (Track 199, modelled) ?signed=1: a short-headed eligibility list whose description holds the question with a
+    // required marker, and three typed-name signed statements whose text is in `<id>-description`.
+    if (params.get("signed") === "1") {
+      const education = document.querySelector(".education--container");
+      const signedBox = (id, label, statement) => `<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper">
+          <label id="${id}-label" for="${id}" class="label label">${label}<span aria-hidden="true">*</span></label>
+          <input id="${id}" class="input input__single-line" aria-label="${label}" aria-describedby="${id}-description ${id}-error ${id}-help" aria-required="true" type="text" maxlength="255">
+          <div class="body body__secondary"><div id="${id}-description" class="question-description">${statement}</div></div>
+        </div></div></div>`;
+      education.insertAdjacentHTML("beforebegin", `<div>
+          <div class="field-wrapper" data-select="question_9201" data-label="Employment Eligibility Information" data-required="true" data-options="Yes|No"></div>
+          <div class="body body__secondary"><div id="question_9201-description" class="question-description"><p>Are you authorized to work in the United States for any employer? *</p></div></div>
+        </div>`);
+      education.insertAdjacentHTML("beforebegin", signedBox("question_9202", "Affirmation",
+        "<p>I understand that Fixture Robotics is an &quot;at-will&quot; employer and that nothing in this application creates a contract of employment.</p>"
+        + "<p>By signing above, I certify that all the information on this application is accurate and complete to the best of my knowledge, and I understand that false or misleading information may result in my disqualification.</p>"
+        + "<p>By typing my name above, I give my consent and authorization for Fixture Robotics to collect and use the information I submit in considering me for job opportunities at Fixture Robotics.</p>"));
+      education.insertAdjacentHTML("beforebegin", signedBox("question_9203", "Authorization and Acknowledgement",
+        "<p>By typing my name above, I certify and affirm that the information provided by me on this application is true and complete to the best of my knowledge, and I understand that any misrepresentation or omission will be grounds for immediate termination.</p>"
+        + "<p>If I am hired, I understand that either Fixture Robotics or I can terminate my employment at any time, with or without cause or notice.</p>"
+        + "<p>I agree that any claim arising out of my application or employment will be resolved exclusively by final and binding arbitration.</p>"));
+      education.insertAdjacentHTML("beforebegin", signedBox("question_9204", "Statement",
+        "<p>By typing my name above, I certify that I am a U.S. citizen.</p>"));
     }
 
     // React-select lists, as Greenhouse draws them: options exist only while the menu is open.

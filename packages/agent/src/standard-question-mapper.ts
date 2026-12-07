@@ -120,12 +120,12 @@ function yesNo(
   return mapped(key, explanation, options);
 }
 
-export function mapStandardQuestion(question: string, context: QuestionContext): QuestionMapping | null {
-  const text = question.trim().replace(HEADING, "");
+/** A question's text read once: lowercased form, leads, field kind, and whether it names the United States. */
+function prepare(text: string, context: QuestionContext): Prepared {
   const n = text.replace(/’/g, "'").toLocaleLowerCase("en-US").replace(/\s+/g, " ").trim().replace(/\s*\*$/, "");
   const yesNoLead = YES_NO_LEAD.test(n);
   const whLead = WH_LEAD.test(n);
-  const prepared: Prepared = {
+  return {
     text,
     n,
     yesNo: yesNoLead,
@@ -137,12 +137,20 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
       context.postingCountryCode?.toUpperCase() === "US",
     context
   };
+}
 
+type GroupName =
+  | "salary" | "citizenship" | "clearance" | "criminal" | "debarment" | "covenant" | "coi" | "relativeGov" | "familyHealth"
+  | "distance" | "dod" | "opt" | "governmentService";
+
+/** Every standard group a prepared question names, in a fixed order. */
+function groupsOf(prepared: Prepared): GroupName[] {
+  const { n } = prepared;
   const covenant = NON_COMPETE.test(n) || NON_SOLICIT.test(n) || RESTRICTIVE.test(n) || OTHER_COVENANT.test(n);
   const clearance = CLEARANCE.test(n) && CLEARANCE_CONTEXT.test(n);
   const governmentService = !clearance && !RELATIVE.test(n) && (!GOVERNMENT_NOT_HISTORY.test(n) || GOVERNMENT_HELD.test(n)) && !COI.test(n) && !DEBARMENT.test(n) &&
     (namesGovernmentEmployment(n) || (MILITARY.test(n) && MILITARY_SERVICE.test(n)) || (OWNED_ENTITY.test(n) && GOVERNMENT_ROLE.test(n)));
-  const groups = {
+  const groups: Record<GroupName, boolean> = {
     salary: SALARY.test(n),
     citizenship: CITIZENSHIP.test(clearance ? n.replace(CITIZENSHIP_NOTE, " ") : n),
     clearance,
@@ -154,10 +162,42 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
     familyHealth: RELATIVE.test(n) && HEALTH.test(n),
     distance: DISTANCE.test(n),
     dod: DOD.test(n) && !clearance && !governmentService,
-    opt: OPT_WORDS.test(n) || OPT_ACRONYM.test(text),
+    opt: OPT_WORDS.test(n) || OPT_ACRONYM.test(prepared.text),
     governmentService
   };
-  const matched = (Object.keys(groups) as Array<keyof typeof groups>).filter((group) => groups[group]);
+  return (Object.keys(groups) as GroupName[]).filter((group) => groups[group]);
+}
+
+// (Track 199) A requirement note before a Yes/No question ("This position requires U.S. citizenship pursuant to a government contract.").
+const ASKED_AFTER_PREAMBLE = /^(.+?[.!])\s+((?:are|is|do|does|have|has|will|would|can)\s+you\b[^?]*\?)\s*$/i;
+const REQUIREMENT_PREAMBLE = /^(?:this|the) (?:position|role|job|internship|opportunity|program)\b[^?]*\b(?:requires?|required|will require|is subject to)\b/i;
+
+/** (Track 199) The Yes/No question after a requirement note that is not negated, or null when the text is not that shape. */
+function askedAfterRequirement(text: string): string | null {
+  const match = ASKED_AFTER_PREAMBLE.exec(text.replace(/\s+/g, " ").trim());
+  if (!match) return null;
+  const preamble = match[1]!;
+  if (!REQUIREMENT_PREAMBLE.test(preamble) || NEGATION.test(preamble.toLocaleLowerCase("en-US"))) return null;
+  return match[2]!;
+}
+
+export function mapStandardQuestion(question: string, context: QuestionContext): QuestionMapping | null {
+  let prepared = prepare(question.trim().replace(HEADING, ""), context);
+  let matched = groupsOf(prepared);
+  if (matched.length > 1) {
+    // (Track 199) "This position requires U.S. citizenship pursuant to a government contract. Are you a U.S. citizen?":
+    // a requirement sentence asks nothing, so the question after it decides when it names one group alone.
+    const asked = askedAfterRequirement(prepared.text);
+    if (asked) {
+      const narrowed = prepare(asked, context);
+      const askedGroups = groupsOf(narrowed);
+      if (askedGroups.length === 1) {
+        prepared = narrowed;
+        matched = askedGroups;
+      }
+    }
+  }
+  const { n } = prepared;
   if (matched.length === 0) return null;
   if (matched.length > 1) return ambiguous("The question combines several saved legal or background answers; answer it directly.");
   const negationText = matched[0] === "salary" ? n.replace(NONE_INSTRUCTION, " ") : n;
@@ -298,6 +338,9 @@ function citizenship(question: Prepared): QuestionMapping {
   return ambiguous("The question asks about U.S. residence status other than citizenship; answer it directly.");
 }
 
+// (Track 199) A list titled only by the clearance type or level ("Security Clearance Type"; GRVTY on Greenhouse, whose description asks for the level held today).
+const CLEARANCE_TYPE_TITLE = /^(?:(?:current|active) )?(?:u\.?s\.? )?(?:government )?(?:security )?clearance (?:type|level)[:.]?$|^(?:(?:current|active) )?(?:type|level) of (?:u\.?s\.? )?(?:security )?clearance[:.]?$/;
+
 function clearanceQuestion(question: Prepared): QuestionMapping {
   const { n } = question;
   const eligible = /\beligib\w*|\bable to (?:obtain|get|acquire|receive)\b|\bobtain\b|\bqualify\b|\bqualified to (?:obtain|receive)\b/.test(n);
@@ -328,6 +371,9 @@ function clearanceQuestion(question: Prepared): QuestionMapping {
     return ambiguous("The clearance question asks about more than an active clearance or eligibility; answer it directly.");
   }
   if (eligible) return yesNo(question, "security_clearance_eligible", "Security-clearance eligibility question.");
+  if (question.choiceField && CLEARANCE_TYPE_TITLE.test(n)) {
+    return mapped("holds_security_clearance", "(Track 199) A clearance type or level list; only its one none option is chosen for a saved No.");
+  }
   if (holds && question.wh && question.choiceField && /\b(?:type|level|kind)\b/.test(n)) {
     return mapped("holds_security_clearance", "(Track 83) Which clearance you hold, as a list; only its one none option is chosen for a saved No.");
   }

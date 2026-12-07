@@ -132,13 +132,14 @@ export const decisionBasisSchema = z.discriminatedUnion("kind", [
   /**
    * Accepted or signed under the candidate's standing settings
    * (standing-consent.ts): `group` is a StandingGroup, "e-signature", or
-   * "signature-date"; `statement` is the field label as read.
+   * "signature-date"; `statement` is the field label, or for a signed
+   * statement its whole text (fullLabel, Track 199), as read.
    */
   z.object({
     kind: z.literal("standing_consent"),
     setting: z.enum(["accept_data_consent", "sign_attestations", "both"]),
     group: z.string().min(1).max(40),
-    statement: z.string().min(1).max(300)
+    statement: z.string().min(1).max(BROWSER_FIELD_FULL_LABEL_MAX)
   })
 ]);
 

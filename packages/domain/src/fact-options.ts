@@ -159,12 +159,20 @@ export function agreeOption(options: readonly string[]): string | null {
 
 const UNRESTRICTED_AUTHORIZATION_QUESTION = /^are you legally authori[sz]ed to work in the united states without restrictions for any employer(?:\s*\(such as u\.s\. citizen, lawful permanent resident, asylee, or refugee\??\))?\??$/;
 const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout restrictions for any employer\b/;
+// (Track 199) "Are you authorized to work in the United States for any employer?" (GRVTY's Greenhouse "Employment Eligibility
+// Information", whose description holds the question), alone or after the short heading the collector puts in front.
+const ANY_EMPLOYER_QUESTION = /^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work (?:in|within) (?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?) for any employer\??$/;
+const ANY_EMPLOYER_STEM = /\bauthori[sz]ed to work\b.*\bfor any employer\b/;
 
-/** The exact any-employer authorization wording, and near misses that cannot use ordinary authorization. */
+/**
+ * The exact any-employer authorization wording, and near misses that cannot use ordinary authorization. (Track 199)
+ * "Are you authorized to work in the United States for any employer?" (alone or after a short heading) is exact too;
+ * any other wording of authorization "for any employer" is a near miss.
+ */
 export function anyEmployerAuthorizationQuestion(question: string): "exact" | "ambiguous" | null {
   const text = optionKey(question).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
-  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text)) return "exact";
-  return UNRESTRICTED_AUTHORIZATION_STEM.test(text) ? "ambiguous" : null;
+  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text)) return "exact";
+  return UNRESTRICTED_AUTHORIZATION_STEM.test(text) || ANY_EMPLOYER_STEM.test(text) ? "ambiguous" : null;
 }
 
 /** A unique bare Yes/No or affirmative/negative restatement of the same unrestricted proposition. */

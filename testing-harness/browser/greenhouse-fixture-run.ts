@@ -89,6 +89,12 @@
  * profile school past the first 500 options. A Greenhouse question description is
  * appended to a short heading label ("HISTORY WITH FIXTURE ROBOTICS: Have you
  * previously applied …?") but not to a label whose description asks nothing.
+ * (Track 199, ?signed=1, modelled) A description question ending in a required
+ * marker ("…for any employer? *") is still appended, and a short text box
+ * label takes its whole typed-name signed statement: the any-employer list is
+ * chosen from the unrestricted authorization answer, the two signed statements
+ * the standing settings accept are signed with the saved name (and wait
+ * without the settings), and a signed statement of citizenship waits.
  * Ashby's form drawn again after the Resume upload (fixture ?rerender=1,
  * modelled from run traces, Track 71): the location box, which lost its
  * data-ia-control tag, is found again by its unique label, the profile's
@@ -189,6 +195,8 @@ import {
   planAutofill,
   postSubmitEvidenceOf,
   recognizeCurrentForm,
+  SIGNATURE_QUESTION,
+  SIGNED_STATEMENT_QUESTION,
   ASHBY_ACCEPTED_CONFIRMATION,
   ASHBY_NOT_SENT_DETAIL,
   ASHBY_SPAM_CHECK_DETAIL,
@@ -546,6 +554,56 @@ async function main(): Promise<void> {
       check(nativePicked === "University of Example - Springfield", `long native school picked: ${nativePicked}`);
       check(await schoolsTab.locator('[class*="select__menu"]').filter({ visible: true }).count() === 0, "long school lists: a list menu was left open");
       await schoolsTab.close();
+    }
+
+    // (Track 199, ?signed=1, modelled) An eligibility description ending "? *" and typed-name signed statements.
+    {
+      const signedTab = await open(`${GREENHOUSE}?signed=1`);
+      const signedPage = createPlaywrightPage(signedTab);
+      const signedForm = await recognizeCurrentForm(signedPage);
+      const SIGNED_IDS = new Set(["question_9201", "question_9202", "question_9203", "question_9204"]);
+      const signedFields = { ...signedForm, fields: signedForm.fields.filter((field) => SIGNED_IDS.has(field.id)) };
+      const fieldOf = (id: string) => signedFields.fields.find((field) => field.id === id);
+      const descriptionOf = async (id: string) => signedTab.locator(`[id="${id}-description"]`).evaluate((element) => (element as HTMLElement).innerText.replace(/\s+/g, " ").trim());
+      check(fieldOf("question_9201")?.label === "Employment Eligibility Information: Are you authorized to work in the United States for any employer?",
+        `eligibility label: ${fieldOf("question_9201")?.label}`);
+      for (const [id, heading] of [["question_9202", "Affirmation"], ["question_9203", "Authorization and Acknowledgement"]] as const) {
+        const field = fieldOf(id);
+        const whole = `${heading}: ${await descriptionOf(id)}`;
+        check(field !== undefined && (field.fullLabel ?? field.label) === whole, `${id} statement: ${JSON.stringify(field && { label: field.label, fullLabel: field.fullLabel })}`);
+      }
+      const authorizationField = fieldOf("question_9203");
+      check(authorizationField?.fullLabel !== undefined && authorizationField.label.length === 300 && authorizationField.label.endsWith("…"),
+        `question_9203 clipped label: ${JSON.stringify(authorizationField?.label)}`);
+      check(fieldOf("question_9204")?.label.startsWith("Statement: By typing my name above") === true, `question_9204 label: ${fieldOf("question_9204")?.label}`);
+      const signedResolutions = new Map<string, FieldResolution>([
+        ["question_9201", { status: "RESOLVED", key: "unrestricted_us_work_authorization", scope: "global", display: "Yes", value: true }]
+      ]);
+      const standing = { acceptDataConsent: true, signAttestations: true, signatureName: "Jordan Rivera", today: "2026-12-07" };
+      const signedPlan = planAutofill(signedFields, { profile: PROFILE, resolutions: signedResolutions, packageAnswers: [], variantId: VARIANT_ID, standing });
+      const decided = (id: string) => signedPlan.decisions.find((decision) => decision.fieldId === id);
+      check(decided("question_9201")?.action === "choose" && decided("question_9201")?.value === "Yes", `eligibility decision: ${JSON.stringify(decided("question_9201"))}`);
+      for (const id of ["question_9202", "question_9203"]) {
+        const decision = decided(id);
+        check(decision?.action === "fill" && decision.value === "Jordan Rivera" && decision.basis?.kind === "standing_consent" && decision.basis.group === "e-signature",
+          `${id} signature decision: ${JSON.stringify(decision)}`);
+      }
+      check(decided("question_9204")?.action === "pause" && decided("question_9204")?.pause?.question === SIGNED_STATEMENT_QUESTION,
+        `fact statement decision: ${JSON.stringify(decided("question_9204"))}`);
+      const signedApplied = await applyDecisions(signedPage, signedFields, signedPlan.decisions);
+      check(signedApplied.unfilled.length === 0, `signed statements unfilled: ${JSON.stringify(signedApplied.unfilled)}`);
+      const signedState = await state(signedTab);
+      check(signedState.selects.question_9201 === "Yes", `eligibility picked: ${signedState.selects.question_9201}`);
+      for (const id of ["question_9202", "question_9203"]) {
+        check(await signedTab.inputValue(`[id="${id}"]`) === "Jordan Rivera", `${id} value: ${await signedTab.inputValue(`[id="${id}"]`)}`);
+      }
+      check(await signedTab.inputValue('[id="question_9204"]') === "", `fact statement was filled: ${await signedTab.inputValue('[id="question_9204"]')}`);
+      const unsigned = planAutofill(signedFields, { profile: PROFILE, resolutions: signedResolutions, packageAnswers: [], variantId: VARIANT_ID });
+      for (const id of ["question_9202", "question_9203"]) {
+        const decision = unsigned.decisions.find((candidate) => candidate.fieldId === id);
+        check(decision?.action === "pause" && decision.pause?.question === SIGNATURE_QUESTION, `${id} without standing settings: ${JSON.stringify(decision)}`);
+      }
+      await signedTab.close();
     }
 
     // Challenges: the invisible badge and hidden token are not one; visible widgets are.

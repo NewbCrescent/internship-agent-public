@@ -6,6 +6,7 @@ import {
   isPrivacyReadQuestion,
   isSignatureDateLabel,
   isSignatureLabel,
+  isSignedStatement,
   isWorkdayDateSignedField,
   privacyReadStatement,
   signatureDateValue,
@@ -33,6 +34,8 @@ export const TEXT_MESSAGE_QUESTION = "text messages: this does not ask only abou
 const TEXTS_YES = "Your text-message rule (2026-11-20): Yes to texts about this application.";
 const TEXTS_NO = "Your text-message rule (2026-11-20): No to marketing or job-alert texts.";
 const SIGNATURE_NO_NAME = "electronic signature: add your legal first and last name (or full name) on the profile page";
+/** (Track 199) The plain reason a typed-name signed statement the standing settings do not accept waits for the candidate. */
+export const SIGNED_STATEMENT_QUESTION = "signed statement: it says more than your standing consent and attestation settings cover; needs your OK";
 /** Terms are accepted only as a condition of applying (2026-11-24): an optional terms field is left to the usual rules. */
 const optionalTerms = (decision: { verdict: string; groups?: readonly string[] }, field: BrowserField): boolean =>
   decision.verdict === "accept" && (decision.groups ?? []).includes("terms-of-use") && !field.required;
@@ -66,6 +69,8 @@ const SETTING_TEXT: Record<StandingBasisSetting, string> = {
  * marketing opt-in asked as a list or radio set takes its one "No" (even when
  * its label was clipped); one that also names the application itself does
  * not. Fact statements, unknown statements, and checkbox groups return null.
+ * (Track 199) A typed box whose label or fullLabel is a statement the typed name signs (isSignedStatement) is signed
+ * only when the attestation setting is on, a name is saved, and the whole statement is accepted; otherwise it waits.
  */
 export function standingFieldDecision(field: BrowserField, form: RecognizedForm, standing: StandingInputs | undefined): FillDecision | null {
   if (TYPED_KINDS.has(field.kind) && isSignatureLabel(field.label)) {
@@ -80,6 +85,24 @@ export function standingFieldDecision(field: BrowserField, form: RecognizedForm,
       };
     }
     return pause(field, standing?.signAttestations ? SIGNATURE_NO_NAME : SIGNATURE_QUESTION);
+  }
+  // (Track 199) A typed box under a statement the typed name signs (Greenhouse's "Affirmation: … By typing my name above,
+  // I certify …", its description read whole into the label and fullLabel): signed only when the whole statement is one
+  // the standing settings accept (no fact, marketing, AI or biometric veto, not clipped); otherwise it waits.
+  const signedText = field.fullLabel ?? field.label;
+  if (TYPED_KINDS.has(field.kind) && isSignedStatement(signedText)) {
+    if (!standing?.signAttestations) return pause(field, SIGNATURE_QUESTION);
+    if (!standing.signatureName) return pause(field, SIGNATURE_NO_NAME);
+    const decision = standingStatementDecision(signedText, standing);
+    if (decision.verdict !== "accept") return pause(field, SIGNED_STATEMENT_QUESTION);
+    return {
+      fieldId: field.id,
+      action: "fill",
+      value: standing.signatureName,
+      basis: { kind: "standing_consent", setting: decision.setting === "sign_attestations" ? "sign_attestations" : "both", group: "e-signature", statement: signedText },
+      reason: "Signed the statement with your saved legal name under your standing settings.",
+      pause: null
+    };
   }
   if (!standing) return null;
   const noOptions = !field.options?.length;

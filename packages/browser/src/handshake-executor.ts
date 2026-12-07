@@ -3029,7 +3029,11 @@ export function attachedNamesFromText(text: string): string[] {
  * phone title's `_required`; a fieldset checkbox group with no legend takes its
  * question-title label (Ashby's checkbox groups), never an option's label. A short Greenhouse question label
  * with no "?" takes its `<id>-description` question as well ("HISTORY WITH
- * IRONVALE: Have you previously applied to a position at Ironvale?"). A lone
+ * IRONVALE: Have you previously applied to a position at Ironvale?"); a
+ * required marker after that "?" is dropped first, and a short typed text box
+ * label takes its whole `<id>-description` when that says typing the name or
+ * signing signs it ("Affirmation: … By typing my name above, I certify …",
+ * Track 199). A lone
  * checkbox labelled only by an agreement ("I agree and consent") in a fieldset
  * takes the legend in front. A control
  * with neither id nor name is tagged `data-ia-control="ia-control-<n>"` and
@@ -3422,12 +3426,33 @@ export function collectControlsIn(root: Element): RawControl[] {
    * Greenhouse writes some questions as a short heading ("HISTORY WITH
    * IRONVALE") with the question itself in `<id>-description`: a label with no
    * "?" of at most 60 characters takes a visible description of at most 240
-   * characters that ends in "?" (a trailing ":" is dropped).
+   * characters that ends in "?" (a trailing required marker and ":" are
+   * dropped, Track 199: "…for any employer? *").
    */
   const withDescription = (element: Element, label: string | undefined): string | undefined => {
     if (!label || !element.id || label.includes("?") || label.length > 60) return label;
-    const description = textOf(document.getElementById(`${element.id}-description`)).replace(/:\s*$/, "").trim();
+    const description = unstar(textOf(document.getElementById(`${element.id}-description`))).replace(/:\s*$/, "").trim();
     if (!description || description.length > 240 || !description.endsWith("?")) return label;
+    return `${label}: ${description}`;
+  };
+  /**
+   * (Track 199) Greenhouse writes a signature box as a short heading ("Affirmation", "Authorization and
+   * Acknowledgement") with the statement the typed name signs in `<id>-description` ("By typing my name above, I
+   * certify …"): a typed text box or text area (never a list's type-ahead input) whose label has no "?" and is at most
+   * 60 characters takes that description whole when it says typing the name or signing signs it, so the standing
+   * settings read the whole statement (recognizeFields keeps it as fullLabel past 300 characters).
+   */
+  const SIGNED_BY_NAME = /\bby (?:typing|entering) (?:my|your) (?:full |legal )?name\b|\bby signing (?:above|below)\b/i; // copy of SIGNED_BY_NAME in packages/domain/src/standing-consent.ts
+  const withSignedStatement = (element: Element, label: string | undefined): string | undefined => {
+    if (!label || !element.id || label.includes("?") || label.length > 60) return label;
+    const typed = element instanceof HTMLTextAreaElement
+      || (element instanceof HTMLInputElement && (element.type || "text").toLowerCase() === "text" && element.getAttribute("role") !== "combobox");
+    if (!typed) return label;
+    const block = document.getElementById(`${element.id}-description`);
+    const shown = textOf(block);
+    if (!block || !shown || !SIGNED_BY_NAME.test(shown)) return label;
+    // The statement's paragraphs keep a space between them ("… employment. By signing …"); textOf joins them with none.
+    const description = collapse((block as HTMLElement).innerText) || shown;
     return `${label}: ${description}`;
   };
   const BARE_AGREEMENT = /^(?:yes[,.]?\s*)?(?:i\s+)?(?:agree|accept|consent|acknowledge|understand|confirm)(?:\s*(?:,|and|&)\s*(?:i\s+)?(?:agree|accept|consent|acknowledge|understand|confirm))*[.!]?$/i;
@@ -3908,10 +3933,10 @@ export function collectControlsIn(root: Element): RawControl[] {
     if ((input instanceof HTMLTextAreaElement || TEXT_LIKE.includes(type ?? ""))
       && HONEYPOT.test(`${ownLabel ?? ""} ${input.getAttribute("aria-label") ?? ""} ${input.getAttribute("placeholder") ?? ""} ${input.getAttribute("name") ?? ""} ${input.id ?? ""}`)) continue;
     const rawLabel = type === "file" ? fileLabel(input, ownLabel) : ownLabel;
-    const label = withFieldsetQuestion(input, withDescription(input, rawLabel === undefined ? undefined : unstar(rawLabel) || undefined));
+    const label = withFieldsetQuestion(input, withSignedStatement(input, withDescription(input, rawLabel === undefined ? undefined : unstar(rawLabel) || undefined)));
     // (Track 152) A label cut at LABEL_MAX in the page is read again in full for the field's fullLabel.
     const fullOwn = type === "file" ? undefined : fullerLabel(ownLabel, (max) => labelFor(input, max));
-    const fullLabel = fullOwn ? withFieldsetQuestion(input, withDescription(input, unstar(fullOwn) || undefined)) : undefined;
+    const fullLabel = fullOwn ? withFieldsetQuestion(input, withSignedStatement(input, withDescription(input, unstar(fullOwn) || undefined))) : undefined;
     const required = requiredOf(input, rawLabel);
     const describedBy = input.getAttribute("aria-describedby") ?? "";
     if (input instanceof HTMLInputElement && input.getAttribute("role") === "combobox"
