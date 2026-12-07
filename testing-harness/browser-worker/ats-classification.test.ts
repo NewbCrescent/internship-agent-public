@@ -416,6 +416,18 @@ describe("company careers pages: embedded Greenhouse, new-tab entries, closed po
     expect(closedJobRedirectIn(loop.slice(2))).toBeNull();
   });
 
+  it("reads Greenhouse's inactive-board page as closed, only on Greenhouse's board hosts (Track 196; captured 2026-12-06, board fictional)", () => {
+    const INACTIVE = "Page not found\nThe job board you were viewing is no longer active.";
+    expect(closedPostingNotice(INACTIVE, "https://job-boards.greenhouse.io/fixtureboard?error=true")).toBe("The job board you were viewing is no longer active");
+    // The stop capture keeps the page's address without its query.
+    expect(closedPostingNotice(INACTIVE, "https://job-boards.greenhouse.io/fixtureboard")).toBe("The job board you were viewing is no longer active");
+    expect(closedPostingNotice(INACTIVE, "https://boards.greenhouse.io/embed/job_board?for=fixtureboard&error=true")).toBe("The job board you were viewing is no longer active");
+    expect(closedPostingNotice(INACTIVE, "https://job-boards.eu.greenhouse.io/fixtureboard?error=true")).toBe("The job board you were viewing is no longer active");
+    expect(closedPostingNotice(INACTIVE, "https://careers.fixture.example/jobs?error=true")).toBeNull();
+    expect(closedPostingNotice(INACTIVE)).toBeNull();
+    expect(closedPostingNotice("Page not found\nView all open jobs", "https://job-boards.greenhouse.io/fixtureboard?error=true")).toBeNull();
+  });
+
   it("reads Rippling's job board shown for a removed posting as closed, only on ats.rippling.com (Track 181)", () => {
     const BOARD = "https://ats.rippling.com/fixturerobotics/jobs?rr_message=job_not_found";
     const BOARD_TEXT = "Fixture Robotics\n5 roles across all departments in all locations\nHuman Resources Intern (Summer 2027)\nView job";

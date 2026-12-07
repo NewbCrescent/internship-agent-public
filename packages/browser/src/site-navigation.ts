@@ -294,6 +294,13 @@ const GREENHOUSE_BOARD_HOSTS = new Set([
 ]);
 
 /**
+ * (Track 196) Greenhouse's page for a job board it no longer serves ("Page not found" over "The job board you were viewing is
+ * no longer active."): xAI's posting address redirected to its board's `error=true` address, which answered with this page and
+ * HTTP 404 (captured 2026-12-06). Read only on Greenhouse's board hosts; the heading alone does not count.
+ */
+const GREENHOUSE_INACTIVE_BOARD = /\bthe job board you were viewing is no longer active\b/i;
+
+/**
  * (Track 186) Greenhouse's job board address with `error=true`, where Greenhouse redirects a job it no longer lists
  * (`<board>?error=true`, or the embedded board `embed/job_board?...&error=true`; DriveWealth's closed posting, read 2026-12-06).
  * No protocol check. Pure.
@@ -368,6 +375,8 @@ export async function gotoNoticingClosedJobRedirect(page: Page, url: string): Pr
  * captured 2026-12-05, Track 172), Eightfold's "The position <title> is not valid. Please select a different position and try again"
  * (captured 2026-12-05, Track 186),
  * and, on ats.rippling.com, Rippling's job board shown for a removed posting (`ripplingClosedPostingNotice`, Track 181),
+ * and, when the page's address is on a Greenhouse board host (boards.greenhouse.io, job-boards.greenhouse.io, and their .eu. twins),
+ * Greenhouse's page for a job board it no longer serves ("The job board you were viewing is no longer active", captured 2026-12-06, Track 196),
  * and, when the page's address is on jobs.ashbyhq.com, Ashby's not-found
  * pages: "The page you requested was not found" and "The job you requested was not found"); the matched words, or null. Pure.
  */
@@ -378,6 +387,10 @@ export function closedPostingNotice(bodyText: string, url?: string): string | nu
   if (url !== undefined) {
     const rippling = ripplingClosedPostingNotice(url, text);
     if (rippling) return rippling;
+  }
+  if (url !== undefined && GREENHOUSE_BOARD_HOSTS.has(hostOf(url) ?? "")) {
+    const inactive = GREENHOUSE_INACTIVE_BOARD.exec(text)?.[0];
+    if (inactive) return inactive;
   }
   if (url !== undefined && hostOf(url) === "jobs.ashbyhq.com") return ASHBY_NOT_FOUND.exec(text)?.[0] ?? null;
   return null;
