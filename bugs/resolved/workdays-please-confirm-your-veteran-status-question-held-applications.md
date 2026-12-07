@@ -15,6 +15,7 @@ Regressions: "OFCCP veteran question "Please confirm your veteran status:" (Trac
 fixture: modelled (option texts from run <run id>, 2026-12-06)
 
 Resolved once a live run settles this question from saved answers (the stop re-check of <run id>, then its continue).
+Confirmed live 2026-12-06: after the merge of Track 188 (<run id>), `pnpm questions:recheck --profile real --apply` settled run <run id>'s "Please confirm your veteran status:" from saved answers (kind self_identification) at 2026-12-06T16:24:44Z; the next pass continued the run to awaiting approval, and it was auto-submitted (approved 16:36:19Z, receipt 16:37Z).
 
 ## Refuted causes
 - Several options say "Veteran", so "I identify as a Veteran, just not a Protected Veteran." and "I am not a Veteran." made the list ambiguous. Evidence: `matchSelfIdentificationOption` at <run id> on the run's options under the recognised label "Veteran Status" picks exactly one option for fictional not_veteran and veteran_not_protected answers (Track 188 planner probe; kept as the "answers the same options under other recognised veteran labels" test's "Veteran Status" rows).
