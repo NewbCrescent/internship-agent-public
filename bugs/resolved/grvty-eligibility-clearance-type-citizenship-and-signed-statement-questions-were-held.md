@@ -28,7 +28,7 @@ Each was a deterministic planner pause with no basis and no key before the AI re
 - `factGroupsOf` removes a conditional hiring clause ("If I am hired, …") before the first-person-fact pattern only.
 
 Regressions: `testing-harness/agent/held-question-corpus-track199.test.ts`, `testing-harness/domain/signed-statements-and-any-employer-track199.test.ts`, `testing-harness/browser-worker/signed-statements-track199.test.ts`, and the Greenhouse fixture's `?signed=1` scenario in `testing-harness/browser/greenhouse-fixture-run.ts`.
-Pending live verification.
+Confirmed live 2026-12-07 (automatic retry after merge <run id>; events in the real DB, read-only): GRVTY job <run id> was retried after the Track 199 fix at 23:18:42Z, and run <run id> (created 23:43:34Z) chose question_8829576009 from `unrestricted_us_work_authorization`, question_8829578009 from `holds_security_clearance`, and question_8829584009 from `us_citizen`, filled question_8829579009 under standing consent (both settings) and question_8829580009 under standing consent (attestations), was approved by the auto-submit policy at 23:43:38Z, and moved APPLYING to SUBMITTED "Submitted with confirmation" at 23:44:50Z.
 
 fixture: modelled (question texts read from the public Greenhouse boards API on 2026-12-07; GRVTY's page DOM was not captured)
 
