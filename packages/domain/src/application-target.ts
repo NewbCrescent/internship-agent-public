@@ -48,6 +48,43 @@ const SEASONS = ["summer", "fall", "autumn", "winter", "spring"] as const;
 const OFF_CYCLE_MONTH = /\b(?:january|february|march|april|september|october|november|december|jan|feb|sept?|oct|nov|dec)\b/i;
 const LONG_TERM = /\b(?:(?:4|5|6|7|8|9|10|11|12)\s*[- ]?\s*(?:months?|mos?)\b|(?:four|five|six|seven|eight|nine|ten|eleven|twelve)[- ]months?\b|placement year|year[- ]in[- ]industry|industrial placement|sandwich (?:year|placement))/i;
 const CO_OP = /\bco-?op\b/i;
+// Track 193 (the manager's approval of 2026-12-06 under the candidate's full-authority grant): for a summer target, a
+// co-op title naming summer of the target year, or a description whose other-term words are only enrollment,
+// graduation, application, interview, or company-news dates, is that summer when no sentence below keeps review.
+const OTHER_SEASON_WORD = /\b(?:fall|autumn|winter|spring)\b/i;
+const LONG_WEEKS = /\b(?:1[7-9]|[2-9]\d)\s*\+?\s*[- ]?\s*weeks?\b/i;
+const CO_OP_TERM = /\bco-?op\s+(?:terms?|semesters?|rotations?|sessions?)\b|\b(?:semester|quarter)[- ]long\b|\bconsecutive (?:terms|semesters)\b/i;
+const PART_TIME = /\bpart[- ]time\b/i;
+const ENROLLMENT = /\b(?:graduat\w*|enroll\w*|class of|return(?:ing)? to (?:school|campus|classes))\b/i;
+const TIMELINE = /\b(?:applications?|deadline|interviews?|raised|funding|series [a-f]|founded|launched|announced|acquired)\b/i;
+const PLACEMENT_WORD = /\b(?:co-?op|cohorts?|rotations?|work (?:term|period)|start\w*|begin\w*|intern(?:s|ship|ships)?|placements?|available|availability|extend\w*|continu\w*|program|session|semester|term|quarter)\b/i;
+
+/** A sentence naming a longer, part-time, or other placement keeps a summer posting in review (Track 193). */
+function sentenceKeepsReview(sentence: string): boolean {
+  if (LONG_TERM.test(sentence) || LONG_WEEKS.test(sentence) || CO_OP_TERM.test(sentence) || PART_TIME.test(sentence)) return true;
+  const season = OTHER_SEASON_WORD.test(sentence);
+  if (!season && !OFF_CYCLE_MONTH.test(sentence)) return false;
+  // Another season or an off-cycle month beside placement words is another term; inside an enrollment or graduation
+  // condition it is not, and a month inside an application, interview, or company-news date is not either.
+  if (PLACEMENT_WORD.test(sentence)) return true;
+  if (ENROLLMENT.test(sentence)) return false;
+  return season || !TIMELINE.test(sentence);
+}
+
+/**
+ * Whether a posting the rules would send to review is plainly summer of the target year (Track 193): the target year is
+ * stated (in the title, as summer of that year, or as a May to August month of that year), no other year is in the title,
+ * no summer of another year is in the text, and no sentence of the text keeps review. `title` is lower-cased.
+ */
+function targetSummerOnly(title: string, text: string, year: string, titleNamesSummerOfYear: boolean): boolean {
+  const titleYears = [...title.matchAll(/\b(20\d\d)\b/g)].map((match) => match[1]!);
+  if (titleYears.some((entry) => entry !== year)) return false;
+  if ([...text.matchAll(/\bsummer\s*(?:of\s*)?'?\s*(20\d\d)\b/gi)].some((match) => match[1] !== year)) return false;
+  const namesYear = titleNamesSummerOfYear || titleYears.includes(year) ||
+    new RegExp(String.raw`\bsummer\s*(?:of\s*)?(?:${year}|'${year.slice(2)})\b`, "i").test(text) ||
+    new RegExp(String.raw`\b(?:may|june|july|august)\s+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?${year}\b`, "i").test(text);
+  return namesYear && !text.split(/\n+|(?<=[.!?])\s+/).some(sentenceKeepsReview);
+}
 
 /** The internship's term, read from the title first and the text second. */
 export function judgeTerm(posting: Pick<TargetPosting, "title" | "text" | "employmentType">, term: TargetTerm): TargetDecision {
@@ -64,9 +101,14 @@ export function judgeTerm(posting: Pick<TargetPosting, "title" | "text" | "emplo
   if (titleNamesWanted) {
     // "Spring/Summer 2027" or a summer co-op may still mean a longer or earlier term.
     const alsoOther = SEASONS.some((season) => season !== wanted && new RegExp(`\\b${season}\\b`).test(title));
-    return alsoOther || CO_OP.test(posting.title)
-      ? { outcome: "review", reasons: [`Term: the title names ${wanted} with another term or a co-op.`] }
-      : { outcome: "apply", reasons: [] };
+    const review: TargetDecision = { outcome: "review", reasons: [`Term: the title names ${wanted} with another term or a co-op.`] };
+    if (alsoOther) return review;
+    if (!CO_OP.test(posting.title)) return { outcome: "apply", reasons: [] };
+    // Track 193: a co-op title naming summer of the target year whose description names summer and nothing longer or other.
+    const summerOfYear = seasonYears.some((entry) => entry.season === wanted && entry.year === year);
+    return wanted === "summer" && summerOfYear && /\bsummer\b/i.test(posting.text) && targetSummerOnly(title, posting.text, year, true)
+      ? { outcome: "apply", reasons: [] }
+      : review;
   }
   if (/\bh[12]\s*'?\s*20\d\d\b/.test(title)) return { outcome: "skip", reasons: ["Term: the title names a half-year term."] };
   const otherSeason = SEASONS.filter((season) => season !== wanted && !(wanted === "fall" && season === "autumn"))
@@ -83,7 +125,12 @@ export function judgeTerm(posting: Pick<TargetPosting, "title" | "text" | "emplo
   const textOffCycle = new RegExp(String.raw`\b(?:fall|autumn|winter|spring)\s+(?:semester|term|quarter|20\d\d|co-?op)\b|\b(?:january|february|march|april|september|october)\s+(?:20\d\d|start)\b|\bco-?op\s+(?:term|semester|rotation)\b`, "i").test(text);
   if (LONG_TERM.test(text) && !textNamesWanted) return { outcome: "skip", reasons: ["Term: the description names a placement longer than one summer."] };
   if (textOffCycle && !textNamesWanted) return { outcome: "skip", reasons: [`Term: the description names an off-cycle term and never ${wanted}.`] };
-  if (textOffCycle && textNamesWanted) return { outcome: "review", reasons: [`Term: the description names both ${wanted} and another term.`] };
+  if (textOffCycle && textNamesWanted) {
+    // Track 193: other-term words only in enrollment, graduation, application, interview, or company-news dates.
+    return wanted === "summer" && targetSummerOnly(title, text, year, false)
+      ? { outcome: "apply", reasons: [] }
+      : { outcome: "review", reasons: [`Term: the description names both ${wanted} and another term.`] };
+  }
   return { outcome: "apply", reasons: [] };
 }
 

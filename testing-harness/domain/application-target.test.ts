@@ -62,6 +62,62 @@ describe("target term", () => {
   });
 });
 
+// Track 193 (2026-12-06): a summer target judges apply, not review, a posting that is plainly that summer (the manager's
+// approval under the candidate's full-authority grant). Synthetic postings paraphrasing stored wording, company names changed.
+describe("summer postings read as the target summer (Track 193)", () => {
+  it.each([
+    ["Summer 2027 Software Engineering Internship/Co-op",
+      "Orbitline seeks students to join us for software engineering roles in Summer 2027.\n- 6+ months experience shipping software used in real projects\n- Able to work full time, onsite for a minimum of 12 consecutive weeks beginning in May or June 2027", "CO_OP"],
+    ["Software Engineering Co-Op (Summer 2027)",
+      "Northwind Radar is looking for computer science students for a Summer 2027 (May-August 2027) co-op/internship.\nThe Software Engineering Co-Op will put their education into practice.", "CO_OP"],
+    ["Software Co-op (Summer '27)", "A summer co-op on our platform team, 12 weeks from June.", "CO_OP"],
+    ["2027 AI/ML Engineering Intern - Raleigh NC",
+      "- Be a student who is enrolled full-time in an undergraduate degree and will be enrolled full time in Fall 2027\n- Be available to work full-time (40 hours per week) for at least 10 weeks during summer 2027.", "INTERNSHIP"],
+    ["Software Development Engineer Internship",
+      "Join the Mapleway Summer Internship Program.\n- Can complete a consecutive, onsite 12-week internship beginning in May or June 2027\n- Applications Accepted: September 2-December 31, 2026\n- Interviews: Students selected for phone interviews will be notified by email on a rolling basis October 2026-January 31, 2027", "INTERNSHIP"],
+    ["2027 Internship Software Engineer, Fleet Tools",
+      "In October 2026, we raised a Series B led by two funds.\nYou'll spend the summer building an internal tool end to end.", "INTERNSHIP"],
+    ["Data Engineering Intern (2027 Start)",
+      "This is a 12-week paid summer internship program.\n- Pursuing a degree in computer science with an expected graduation date of December 2027 or Spring 2028", "INTERNSHIP"]
+  ] as const)("judges %s apply", (title, text, employmentType) => {
+    expect(judgeTerm(intern(title, text, employmentType), summer)).toEqual({ outcome: "apply", reasons: [] });
+  });
+
+  it("passes the whole text-only target for a summer co-op title", () => {
+    const decision = judgeTargetPosting({
+      ...intern("Summer 2027 Software Engineering Internship/Co-op", "Join us in Summer 2027 for a minimum of 12 consecutive weeks beginning in May or June 2027.", "CO_OP"),
+      countryCodes: ["US"], onHandshake: false, compensation: null
+    }, summer);
+    expect(decision).toEqual({ outcome: "apply", reasons: [] });
+  });
+
+  it.each([
+    ["Software Engineering Co-op (Summer 2027)", "Placements are available in summer or fall 2027.", "CO_OP"],
+    ["Summer 2027 Software Co-op", "This six-month co-op starts in summer 2027.", "CO_OP"],
+    ["Software Engineering Co-op (Summer 2027)", "Our co-op runs through the fall semester, with a summer kickoff.", "CO_OP"],
+    ["Software Engineering Intern", "Internships are offered for Spring 2027 or Summer 2027.", "INTERNSHIP"],
+    ["Software Engineering Intern (Spring or Summer 2027)", "A 12-week summer internship.", "INTERNSHIP"],
+    ["Summer 2027: Software Test Engineering Co-op (May to August)",
+      "Summer 2027: Software Test Intern (May 2027 to August 2027)\nWork Period: January 2027 to June 2027", "CO_OP"],
+    ["Software Engineering Internship",
+      "Bluepine is excited to offer a part-time Software Engineering Internship for Summer 2027.\nCandidates must be enrolled in Fall 2027.", "INTERNSHIP"],
+    ["Data Engineer Intern", "Complete a summer project on time.\n- Expected graduation date of Spring 2028 or earlier", "INTERNSHIP"],
+    ["Data Science Intern", "Internships are available for our Fall 2026, Spring 2027, and Summer 2027 cohorts.", "INTERNSHIP"],
+    ["Summer 2027 Software Engineering Co-op", "Join our team as a co-op.", "CO_OP"],
+    ["Software Co-op (Summer 2027)", "A summer co-op lasting 24 weeks.", "CO_OP"],
+    ["Summer Software Engineering Co-op", "A summer co-op on our platform team.", "CO_OP"],
+    ["Software Engineering Intern", "Our 12-week Summer 2026 internship returns in Summer 2027.\nApplications close October 2026.", "INTERNSHIP"],
+    ["Software Co-op (Summer 2027)", "Students must be enrolled in a co-op program and available for Fall 2027.", "CO_OP"],
+    ["Software Engineering Co-op (Summer 2027)", "A co-op term of two semesters starting in summer.", "CO_OP"]
+  ] as const)("keeps %s in review", (title, text, employmentType) => {
+    expect(judgeTerm(intern(title, text, employmentType), summer).outcome).toBe("review");
+  });
+
+  it("widens only a summer target", () => {
+    expect(judgeTerm(intern("Fall 2027 Software Co-op", "A fall co-op on our platform team.", "CO_OP"), { season: "fall", year: 2027 }).outcome).toBe("review");
+  });
+});
+
 describe("software or adjacent role", () => {
   it.each([
     "Software Engineer Intern (Summer 2027)", "Intern - Analytics Web Systems Developer", "Data Engineering Intern",
