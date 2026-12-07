@@ -124,6 +124,15 @@
  * button, heading, and notice text (36). (33), (35), and (36) fail on the
  * old code.
  *
+ * Track 197 (oracle-ce-address.html's __LAYOUT__=flat, modelled on Lazard's
+ * 2026-12-07 address block, run <run id>'s stop capture and pause records):
+ * City and Postal Code lists whose rows read "<City>, <ST>" and
+ * "<ZIP>, <City>, <ST>" and whose first page shows fewer than 500 distinct
+ * rows are searched by typing and the saved city's and ZIP's rows picked
+ * (37, fails on the old code, which paused both as plain lists); and a City
+ * row naming another state is never picked (38, fails without the ZIP-only
+ * typed-piece fallback).
+ *
  * Usage: pnpm test:browser:oracle-apply
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -226,6 +235,9 @@ type Scenario = {
   sharedZip?: 0 | 1 | 2;
   /** (Track 104) How long a typed geography search shows it is loading, and how long a parent list's loading placeholder stays (ms). */
   searchMs?: number; cascadeMs?: number;
+  /** (Track 197) The address block's layout: State > County > City > ZIP (the default), or flat (Lazard's: no County,
+   * "<City>, <ST>" and "<ZIP>, <City>, <ST>" rows, fewer than 500 distinct rows on opening). */
+  layout?: "county" | "flat";
   /** (Track 126) Cantor-shaped cookie banner covering Next on /apply/email (immediate or revealed on terms toggle). */
   cookie?: "decline-over-next" | "late-decline-over-next";
 };
@@ -360,6 +372,7 @@ async function main(): Promise<void> {
       .replaceAll("__UNREAD__", scenario.unread ? "1" : "0")
       : scenario.section === "checkbox" ? checkboxTemplate.replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
       : scenario.section === "address" ? addressTemplate
+      .replaceAll("__LAYOUT__", scenario.layout ?? "county")
       .replaceAll("__POPUP__", scenario.popup ?? "grid")
       .replaceAll("__KEEP__", scenario.keep === false ? "0" : "1")
       .replaceAll("__SHAREDZIP__", String(scenario.sharedZip ?? 0))
@@ -1334,6 +1347,45 @@ async function main(): Promise<void> {
       const tab = tabs.at(-1);
       const after = tab ? await easyState(tab) : null;
       check(after?.cookieClicks === 1 && after.nextClicks === 1, `easy cookie run: fixture state ${JSON.stringify(after)}`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (37) Track 197: a flat address block (Lazard's) whose City and Postal Code lists show fewer than 500 distinct
+    // "<City>, <ST>" and "<ZIP>, <City>, <ST>" rows on opening: both are searched by typing and the saved place's rows picked.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-flat", JOB, addressScenario("grid", { layout: "flat" }), true);
+      check(error === null, `flat address: stopped: ${error?.message ?? ""}`);
+      check(report?.run.status === "awaiting-approval" && report.run.pauses.length === 0,
+        `flat address: run status ${report?.run.status} (pauses ${pauseLine(report?.run.pauses)})`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom?.choices["city-1"] === "Fixtureville, CA" && dom.city === "Fixtureville",
+        `flat address: City ${JSON.stringify(dom?.choices["city-1"])} shown ${JSON.stringify(dom?.city)}`);
+      check(dom?.state === "CA" && dom.cascade["region2-1"] === "CA" && dom.choices["region2-1"] === undefined,
+        `flat address: State shown ${JSON.stringify(dom?.state)} cascade ${JSON.stringify(dom?.cascade["region2-1"])} chosen ${JSON.stringify(dom?.choices["region2-1"])}`);
+      check(dom?.choices["postalCode-1"] === "95999, Fixtureville, CA" && dom.zip === "95999",
+        `flat address: Postal Code ${JSON.stringify(dom?.choices["postalCode-1"])} shown ${JSON.stringify(dom?.zip)}`);
+      check(dom?.county === null, `flat address: a County box was drawn: ${JSON.stringify(dom?.county)}`);
+      check(dom?.placeholders === 0, `flat address: ${dom?.placeholders} loading placeholders left`);
+      for (const each of tabs.splice(0)) await each.close();
+      database.close();
+    }
+
+    // (38) Track 197: a saved city whose only same-named row names another state is never picked: the City pauses.
+    scenarios += 1;
+    {
+      const { database, report, error } = await startRun("address-flat-other-state", JOB, addressScenario("grid", { layout: "flat" }), true, (db) => saveCandidate(db, LOCAL_CANDIDATE_ID, {
+        fullName: "Jordan Rivera", email: EMAIL, legalFirstName: "Jordan", legalLastName: "Rivera", phone: "+1 555 0100", addressCountry: "United States",
+        addressLine1: ADDRESS, addressCity: "Fixtureville Heights", addressRegion: "MO", addressPostalCode: "95999"
+      }));
+      check(error === null, `flat address, other state: stopped: ${error?.message ?? ""}`);
+      const cityPause = report?.run.pauses.find((pause) => pause.label === "City");
+      check(cityPause !== undefined && cityPause.question.includes("no suggestion matched"), `flat address, other state: pauses ${pauseLine(report?.run.pauses)}`);
+      const tab = tabs.at(-1);
+      const dom = tab ? await addressValues(tab) : null;
+      check(dom !== null && dom.choices["city-1"] === undefined, `flat address, other state: a City row was chosen: ${JSON.stringify(dom?.choices["city-1"])}`);
       for (const each of tabs.splice(0)) await each.close();
       database.close();
     }

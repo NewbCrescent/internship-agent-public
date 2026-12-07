@@ -80,7 +80,8 @@ export function withFieldIdentities(form: RecognizedForm, decisions: readonly Fi
  * (Track 146) Old field id → this load's field id, when the identities the decisions carry match this form's fields
  * one to one; null otherwise (a question added, removed, reworded, or re-optioned; no identities; or an ambiguity),
  * so nothing is re-keyed and the submit-time read-back hold decides. (Track 171) formRemap and rekeyToForm fall back to
- * oracleNameRemap on an Oracle Candidate Experience form when this returns null. Pure.
+ * oracleNameRemap on an Oracle Candidate Experience form when this returns null. (Track 197) A skipped field this load
+ * no longer shows is left out of the matching; a filled or chosen field that is gone still returns null. Pure.
  */
 export function fieldIdRemap(form: RecognizedForm, decisions: readonly FillDecision[], pauses: readonly PauseRecord[] = []): Map<string, string> | null {
   const ids = new Set<string>();
@@ -95,6 +96,9 @@ export function fieldIdRemap(form: RecognizedForm, decisions: readonly FillDecis
   for (const decision of decisions) {
     if (!decision.field) continue;
     const key = identityKey(decision.field);
+    // (Track 197) A skipped field this load no longer shows (an Oracle conditional follow-up removed once its list was not answered
+    // Other) entered nothing: it is left out of the matching, so it neither blocks the re-key nor counts against the one-to-one check.
+    if (decision.action === "skip" && !byKey.has(key)) continue;
     const knownKey = keyOfId.get(decision.fieldId);
     if (knownKey !== undefined && knownKey !== key) return null;
     const knownId = idOfKey.get(key);

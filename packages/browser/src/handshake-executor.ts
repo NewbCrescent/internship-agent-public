@@ -1115,8 +1115,13 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         // (Track 103) An editable Oracle cx-select list showing ARIA_LIST_READ_CAP options on opening (its ZIP Code and City
         // geography lists) shows only its first rows and searches its catalogue by the typed text: a type-ahead whose read
         // options are kept, like Greenhouse's School list. Only Oracle's cx-select: Eightfold's Octuple lists are never typed into.
-        if (options.length >= ARIA_LIST_READ_CAP && control.listbox === "editable"
-          && await within().locator(selector).first().evaluate((element) => element.classList.contains("cx-select-input")).catch(() => false)) {
+        // (Track 197) So is an Oracle City or Postal Code geography list (a cx-select-input named city or postalCode, not Oracle
+        // Maps' auto-suggest) however many rows it shows: Lazard's tenant showed 357 "<City>, <ST>" and 481 "<ZIP>, <City>, <ST>"
+        // rows on opening (run <run id>, 2026-12-07), the start of its catalogue, never the saved place.
+        if (control.listbox === "editable" && await within().locator(selector).first().evaluate((element, capped) =>
+          element instanceof HTMLInputElement && element.classList.contains("cx-select-input")
+          && (capped || (!element.classList.contains("cx-select-input--auto-suggest") && /^(?:city|postalCode)$/.test(element.name))),
+        options.length >= ARIA_LIST_READ_CAP).catch(() => false)) {
           control.widget = "autocomplete";
           continue;
         }
@@ -2218,7 +2223,8 @@ const STATE_LABEL = /^(?:(?:u\.?s\.? )?state|state ?\/ ?province|state or provin
  * (oracleAddressBoxIn) already showing the value's first piece is kept; else
  * only that piece is typed, the rows are read 700 ms later (Oracle's search
  * debounce) and waited for while the list shows it is loading (up to 20 s),
- * the whole value is matched first and the typed piece alone second, and after
+ * the whole value is matched first and, on a ZIP list only, the typed piece
+ * alone second (Track 197), and after
  * a pick the lists Oracle fills from the row are waited out
  * (settleOracleGeography). (Track 184) A react-select drawn without a
  * classNamePrefix (Paylocity) counts a pick as kept once its single value
@@ -2275,6 +2281,9 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
   // (Track 104) An Oracle geography list is searched by its own place name: "95999, Fixtureville" types "95999" and is
   // matched whole first (the row naming the saved city), else by the typed piece alone (the one row starting with it).
   const geographyFallback = geography && value.includes(",") ? value.slice(0, value.indexOf(",")).trim() || null : null;
+  // (Track 197) Only a ZIP list (named postalCode) falls back to the row starting with the typed piece alone: the ZIP is the
+  // row's identity, while a City (or County) row matched by its name alone could name another state.
+  const zipList = geography && await input.evaluate((element) => element instanceof HTMLInputElement && element.name === "postalCode").catch(() => false);
   const search = async (typed: string, wanted: string = value): Promise<{ source: Locator; index: number; text: string } | null> => {
     await input.fill("", { timeout: 10_000 });
     await input.pressSequentially(typed, { delay: 40, timeout: 10_000 });
@@ -2290,7 +2299,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
         if (!texts.some(Boolean)) continue;
         sawSuggestion = true;
         const match = matchSuggestion(wanted, texts)
-          ?? (geographyFallback !== null && wanted === value ? matchSuggestion(geographyFallback, texts) : null);
+          ?? (geographyFallback !== null && zipList && wanted === value ? matchSuggestion(geographyFallback, texts) : null);
         if (match !== null) {
           found = { source, index: texts.indexOf(match), text: match };
           break;

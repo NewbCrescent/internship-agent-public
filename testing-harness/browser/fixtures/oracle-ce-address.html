@@ -43,8 +43,14 @@
     The phone picker's box starts with "+1" (Oracle's local-country default) and shows only "+<code>" once an
     option "+<code> (<territory>)" is chosen; its reset button is drawn only while the box holds a value.
     Every choice is recorded, with the option's full text, in localStorage "fixture-oracle-address".
+    Track 197: __LAYOUT__ "county" (the default above) | "flat", MODELLED on Lazard's 2026-12-07 address block (run <run id>'s
+    stop capture and pause records): flat drops the County row and draws Country, Address Line 1, Address Line 2, City, State,
+    and Postal Code in that order; its geography lists are State > City > Postal Code, with "<City>, <ST>" and
+    "<ZIP>, <City>, <ST>" rows, each filler text listed twice (two counties collapsed) and shown once, so opening City or
+    Postal Code shows 250 distinct rows (fewer than 500) and never the fixture's own. Why Oracle showed fewer than 500 rows
+    there was not captured; the collapse is modelled. __SHAREDZIP__ is ignored in flat mode.
   -->
-  <div id="fixture" data-popup="__POPUP__" data-keep="__KEEP__" data-shared-zip="__SHAREDZIP__" data-search-ms="__SEARCHMS__" data-cascade-ms="__CASCADEMS__" data-session-email="__SESSION_EMAIL__"></div>
+  <div id="fixture" data-layout="__LAYOUT__" data-popup="__POPUP__" data-keep="__KEEP__" data-shared-zip="__SHAREDZIP__" data-search-ms="__SEARCHMS__" data-cascade-ms="__CASCADEMS__" data-session-email="__SESSION_EMAIL__"></div>
   <main class="app-main">
     <form novalidate class="apply-flow" id="section-form" data-pagination="single">
       <h1 class="apply-flow-header">Job application form</h1>
@@ -199,6 +205,17 @@
       const grid = fixture.dataset.popup === "grid";
       const keep = fixture.dataset.keep !== "0";
       const sharedZip = fixture.dataset.sharedZip;
+      // (Track 197) The flat layout (Lazard's): no County, the Postal Code row after State, "<City>, <ST>" rows.
+      const flat = fixture.dataset.layout === "flat";
+      if (flat) {
+        document.getElementById("region1-1").closest(".input-row").remove();
+        const zipRow = document.getElementById("postalCode-1").closest(".input-row");
+        zipRow.querySelector(".input-row__label-text").textContent = "Postal Code";
+        const toggle = document.getElementById("postalCode-1-toggle-button");
+        toggle.setAttribute("aria-label", "Open the drop-down list for Postal Code.");
+        toggle.setAttribute("title", "Open the drop-down list for Postal Code.");
+        document.getElementById("region2-1").closest(".input-row").after(zipRow);
+      }
       const number = (text, fallback) => (/^\d+$/.test(text || "") ? Number(text) : fallback);
       const searchMs = number(fixture.dataset.searchMs, 300);
       const cascadeMs = number(fixture.dataset.cascadeMs, 1200);
@@ -217,14 +234,25 @@
       // The geography catalogue: 600 filler rows sorting before the fixture's own, so the first 500 never hold them.
       const cityRows = [];
       const zipRows = [];
-      for (let index = 0; index < 600; index += 1) {
-        cityRows.push(`Aaplace${index}, Fillercounty, AL`);
-        zipRows.push(`0${String(index).padStart(4, "0")}, Aaplace${index}, Fillercounty, AL`);
+      if (flat) {
+        // (Track 197) Each filler text twice (two counties collapsed into one "<City>, <ST>" text).
+        for (let index = 0; index < 600; index += 1) {
+          const place = Math.floor(index / 2);
+          cityRows.push(`Aaplace${place}, AL`);
+          zipRows.push(`0${String(place).padStart(4, "0")}, Aaplace${place}, AL`);
+        }
+        cityRows.push("Fixtureville, CA", "Fixtureville, MO", "Fixtureville Heights, CA");
+        zipRows.push("95999, Fixtureville, CA");
+      } else {
+        for (let index = 0; index < 600; index += 1) {
+          cityRows.push(`Aaplace${index}, Fillercounty, AL`);
+          zipRows.push(`0${String(index).padStart(4, "0")}, Aaplace${index}, Fillercounty, AL`);
+        }
+        cityRows.push("Fixtureville, Example, CA", "Fixtureville, Other, MO", "Fixtureville Heights, Example, CA");
+        zipRows.push("95999, Fixtureville, Example, CA");
+        if (sharedZip === "1") zipRows.push("95999, Otherplace, Example, CA");
+        if (sharedZip === "2") zipRows.push("95999, Fixtureville, Other, CA");
       }
-      cityRows.push("Fixtureville, Example, CA", "Fixtureville, Other, MO", "Fixtureville Heights, Example, CA");
-      zipRows.push("95999, Fixtureville, Example, CA");
-      if (sharedZip === "1") zipRows.push("95999, Otherplace, Example, CA");
-      if (sharedZip === "2") zipRows.push("95999, Fixtureville, Other, CA");
       const byText = (a, b) => a.localeCompare(b, "en-US");
       cityRows.sort(byText);
       zipRows.sort(byText);
@@ -371,12 +399,18 @@
        * list whose box differs, each drawn as Oracle's loading placeholder for cascadeMs first.
        */
       const pieces = (row) => row.split(",").map((piece) => piece.trim());
-      const geo = [
+      const geo = flat ? [
+        { id: "region2-1", label: "State", rows: ["AL", "CA", "MO", "NY", "TX"] },
+        { id: "city-1", label: "City", rows: cityRows },
+        { id: "postalCode-1", label: "Postal Code", rows: zipRows }
+      ] : [
         { id: "region2-1", label: "State", rows: ["AL", "CA", "MO", "NY", "TX"] },
         { id: "region1-1", label: "County", rows: countyRows },
         { id: "city-1", label: "City", rows: cityRows },
         { id: "postalCode-1", label: "ZIP Code", rows: zipRows }
       ];
+      // (Track 197) The flat layout shows each text once, so a first page of 500 rows shows fewer distinct ones.
+      const shownRows = (rows) => (flat ? [...new Set(rows)] : rows);
       geo.forEach((list, level) => {
         list.level = level;
         list.input = document.getElementById(list.id);
@@ -419,7 +453,7 @@
         const { input } = list;
         const host = input.closest(".cx-select-container");
         const { popup, render, busy } = popupFor(list.id, host);
-        const first = () => list.rows.filter((row) => parentsMatch(list, row)).slice(0, 500);
+        const first = () => shownRows(list.rows.filter((row) => parentsMatch(list, row)).slice(0, 500));
         const open = () => {
           if (!popup.hidden) return;
           render(first());
@@ -446,7 +480,7 @@
             setTimeout(() => {
               if (mine !== search) return;
               render(typed === "" ? first()
-                : list.rows.filter((row) => pieces(row)[0].toLowerCase().startsWith(typed) && parentsMatch(list, row)).slice(0, 500));
+                : shownRows(list.rows.filter((row) => pieces(row)[0].toLowerCase().startsWith(typed) && parentsMatch(list, row)).slice(0, 500)));
             }, searchMs);
           }, 500);
         });

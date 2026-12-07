@@ -4,7 +4,8 @@
  * postings came from job lists), else LinkedIn (candidate, 2026-11-19), else
  * another general board, else N/A, else an option named Other (Track 67: the
  * truthful pick when no listed source is a job board), else a seeded
- * non-referral pick. "How did you connect with us?" is the same question. The
+ * non-referral pick. "How did you connect with us?" is the same question, and
+ * so is "How did you discover this opportunity?" (Track 197). The
  * candidate chose that last fallback; referral-style options are still never
  * picked, since a referral claim invites an employer to contact a referrer who
  * does not exist. The fallback is seeded, so a rerun of the same application
@@ -14,7 +15,7 @@
  * seeded pick; "LinkedIn Jobs" is a job board.
  */
 // "Where did you first hear about this job?" (Track 79): "first" may follow "how did you" or "where did you".
-const HEAR_ABOUT = /how did you (?:first )?(hear|learn|find out) (about|of)|how did you find (us|this|out)|where did you (?:first )?(hear|learn|find|see)|how did you (?:first )?connect with us|referral source|^(application |candidate )?source$/i;
+const HEAR_ABOUT = /how did you (?:first )?(hear|learn|find out) (about|of)|how did you find (us|this|out)|where did you (?:first )?(hear|learn|find|see)|how did you (?:first )?connect with us|how did you (?:first )?discover (?:us\b|(?:this|the|our) (?:opportunity|position|job|role|posting|opening|internship|company|firm)\b)|referral source|^(application |candidate )?source$/i;
 const JOB_BOARD = /job ?boards?|job (site|website|posting|search)s?|online job|\blinked ?in jobs?\b/i;
 const LINKEDIN = /\blinked ?in\b/i;
 const GENERAL_BOARD = /\b(linkedin|indeed|handshake|glassdoor)\b/i;

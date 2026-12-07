@@ -451,10 +451,10 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
       // A Country type-ahead searches by the country's name: a "US" / "USA" profile value types "United States".
       // (Track 103) A City list whose rows read "<City>, <County>, <ST>" (Oracle's 500-row geography list, searched by the
       // typed text) is matched with the profile state, so the one row naming both is picked (the executor types only the city);
-      // any other City type-ahead types the city alone.
+      // any other City type-ahead types the city alone. (Track 197) So is one whose rows read "<City>, <ST>" (Lazard's tenant).
       const region = inputs.profile.addressRegion?.trim();
       const geographyCity = contact.key === "addressCity" && field.kind === "select" && Boolean(region)
-        && Boolean(field.options?.some((option) => option.split(",").length >= 3));
+        && Boolean(field.options?.some((option) => option.split(",").length >= 2));
       // (Track 104) A ZIP list whose rows read "<ZIP>, <City>, <County>, <ST>" (Oracle's geography list; some tenants list several
       // places for one ZIP) is matched with the profile city, so the row naming the saved city is picked (the executor types only the ZIP).
       const city = inputs.profile.addressCity?.trim();
@@ -1133,6 +1133,10 @@ function phoneTypeOption(saved: string, options: readonly string[]): string | un
 
 const OTHER_FOLLOW_UP = /^if (?:you )?(?:selected|chose|picked|answered) ["“']?other["”']?,? (?:please )?(?:specify|list|enter|name|tell us)\b/;
 
+// (Track 197) A bare "Please specify the details" box right after a single-choice list with an Other option (Lazard's Oracle form,
+// 2026-12-07: drawn only once "How did you discover this opportunity?" is answered Other).
+const BARE_SPECIFY_FOLLOW_UP = /^(?:please )?specify(?: the)?(?: details| other)?[.:]?$/;
+
 // (Track 194) "If you answered "Yes" to question 1, please provide your major. If you did not answer "Yes", please enter "N/A"." (RTX on Workday, 2026-12-06)
 const CONDITIONAL_YES_FOLLOW_UP = /^if you answered "?yes"? to question (\d{1,2}),? (.+?)[.?]? if you did not answer "?yes"?,? (?:please )?(?:enter|select|choose|type|write|put|answer|mark) "?(?:n\/a|na)"?\.?$/;
 
@@ -1193,12 +1197,25 @@ function conditionalFollowUpDecision(field: BrowserField, index: number, form: R
 /**
  * "If you selected other, please specify" right after a list the plan answered with a listed (non-"Other") option: N/A
  * when required, else left empty. (Track 123) After a school list the plan answered "Other" from the profile, the
- * profile's school.
+ * profile's school. (Track 197) A bare "Please specify" or "Please specify the details" box right after a single-choice
+ * list with an Other option is skipped, required or not, when the plan chose a listed option other than Other (the site
+ * shows it only for Other); after Other, or with no plan for the list, it is left to the usual rules.
  */
 function otherFollowUpDecision(field: BrowserField, previous: BrowserField | undefined, decisions: FillDecision[], school: string | undefined): FillDecision | null {
-  if (!previous || previous.widget === "autocomplete" || !(field.kind === "text" || field.kind === "textarea") || !OTHER_FOLLOW_UP.test(normalizedLabel(field.label))) return null;
+  if (!previous || previous.widget === "autocomplete" || !(field.kind === "text" || field.kind === "textarea")) return null;
+  const label = normalizedLabel(field.label);
+  const explicit = OTHER_FOLLOW_UP.test(label);
+  // (Track 197) The bare form follows only a single-choice list.
+  const bare = !explicit && BARE_SPECIFY_FOLLOW_UP.test(label) && (previous.kind === "select" || previous.kind === "radio") && !previous.multiple;
+  if (!explicit && !bare) return null;
   if (!(previous.options ?? []).some((option) => /^other\b/i.test(option.trim()))) return null;
   const chosen = [...decisions].reverse().find((decision) => decision.fieldId === previous.id);
+  if (!explicit) {
+    // (Track 197) The list was answered with a listed option, not Other: the site shows this box only for Other (Oracle removes it),
+    // so it stays empty, required or not; after Other (or no plan for the list) it is left to the usual rules, which wait for the candidate.
+    if (chosen?.action !== "choose" || !chosen.value || /^other\b/i.test(chosen.value.trim())) return null;
+    return skip(field, "The list before this box was answered with a listed option, not Other, and the site shows this box only for Other, so it stays empty.");
+  }
   // (Track 123) A school list answered "Other" from the profile: the write-in takes the profile's school.
   const own = school?.trim();
   if (chosen?.action === "choose" && chosen.value && /^other\b/i.test(chosen.value.trim()) && chosen.basis?.kind === "profile" && chosen.basis.field === "school" && own) {

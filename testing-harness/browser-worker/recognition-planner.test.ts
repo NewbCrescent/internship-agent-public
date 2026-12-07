@@ -721,6 +721,32 @@ describe("how did you hear about us", () => {
     expect(result.decisions[0]).toMatchObject({ fieldId: "connect", action: "choose", value: "Other", basis: { kind: "fact", key: "how_heard", scope: "global" } });
   });
 
+  it("(Track 197) reads \"How did you discover this opportunity?\" as the question and leaves its bare follow-up empty unless Other is chosen", () => {
+    expect(isHearAboutQuestion("How did you discover this opportunity?")).toBe(true);
+    expect(isHearAboutQuestion("How did you discover your interest in software?")).toBe(false);
+    expect(isHearAboutQuestion("How did you discover the field of robotics?")).toBe(false);
+    const DISCOVER = ["Contacted by Examplar Recruiter", "Examplar Careers Site", "LinkedIn Job Board", "Employee Referral", "Career/University Services", "Recruiting Event", "Agency", "Other"];
+    const howHeard: FieldResolution = { status: "RESOLVED", key: "how_heard", scope: "global", display: "Online job board", value: "Online job board" };
+    const discoverPlan = (options: string[]) => planAutofill(recognizeForm("https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/1/apply/section/1", "Apply", [
+      control({ tag: "input", type: "radio", id: "oracle-choice-FIX1-22", label: "How did you discover this opportunity?", required: true, options, value: "Other" }),
+      control({ tag: "textarea", id: "FIX2-23", label: "Please specify the details", required: true })
+    ]), { profile: {}, resolutions: new Map([["oracle-choice-FIX1-22", howHeard]]), packageAnswers: [], variantId: null });
+    const board = discoverPlan(DISCOVER);
+    expect(board.decisions[0]).toMatchObject({ fieldId: "oracle-choice-FIX1-22", action: "choose", value: "LinkedIn Job Board", basis: { kind: "fact", key: "how_heard", scope: "global" } });
+    expect(board.decisions[1]).toMatchObject({ fieldId: "FIX2-23", action: "skip" });
+    expect(board.pauses).toEqual([]);
+    // No job-board option: the rule ends on Other, so the box needs the candidate's own text and waits for it.
+    const other = discoverPlan(["Employee Referral", "Recruiting Event", "Other"]);
+    expect(other.decisions[0]).toMatchObject({ fieldId: "oracle-choice-FIX1-22", action: "choose", value: "Other" });
+    expect(other.decisions[1]).toMatchObject({ fieldId: "FIX2-23", action: "pause" });
+    // A bare box after a list without an Other option is not this rule's: it waits when required.
+    const yesNo = planAutofill(recognizeForm("https://example.test/apply", "Apply", [
+      control({ tag: "input", type: "radio", id: "yes-no", label: "Have you worked here before?", required: true, options: ["Yes", "No"] }),
+      control({ tag: "textarea", id: "details", label: "Please specify the details", required: true })
+    ]), { profile: {}, resolutions: new Map(), packageAnswers: [], variantId: null });
+    expect(yesNo.decisions[1]).toMatchObject({ fieldId: "details", action: "pause" });
+  });
+
   it("fills a phone number box with the profile phone's digits only, and nothing from a number too short to be a phone (Track 67)", () => {
     const phonePlan = (kind: "number" | "text", phone: string) => planAutofill(recognizeForm("https://example.test/apply", "Apply", [
       control({ tag: "input", type: kind, id: "phone-number", label: "Phone", required: true })
@@ -2724,6 +2750,24 @@ describe("Read-back before the submit click (Track 25)", () => {
       expect(absentDecisionFields(shifted, [{ ...decision("field-19", "skip", null), field: RIPPLING_DECISIONS[0]!.field! }])).toEqual([]);
     });
 
+    it("(Track 197) leaves a skipped field the later load no longer shows out of the matching", () => {
+      const DISCOVER = ["Contacted by Examplar Recruiter", "Examplar Careers Site", "LinkedIn Job Board", "Employee Referral", "Career/University Services", "Recruiting Event", "Agency", "Other"];
+      const radio = field("oracle-choice-300000000000001-22", "How did you discover this opportunity?", "radio", DISCOVER);
+      const fill = formOf(radio, field("300000000000002-23", "Please specify the details", "textarea"), field("lastName-24", "Last Name", "text"));
+      const later = formOf(radio, field("lastName-23", "Last Name", "text"));
+      const decisions = stamped(fill, [["oracle-choice-300000000000001-22", "choose", "LinkedIn Job Board"], ["300000000000002-23", "skip", null], ["lastName-24", "fill", "Rivera"]]);
+      expect(fieldIdRemap(later, decisions)).toEqual(new Map([["oracle-choice-300000000000001-22", "oracle-choice-300000000000001-22"], ["lastName-24", "lastName-23"]]));
+      expect(absentDecisionFields(later, rekeyToForm(later, decisions, []).decisions)).toEqual([]);
+      // A filled field that is gone still re-keys nothing.
+      const filled = stamped(fill, [["oracle-choice-300000000000001-22", "choose", "LinkedIn Job Board"], ["300000000000002-23", "fill", "Details"], ["lastName-24", "fill", "Rivera"]]);
+      expect(fieldIdRemap(later, filled)).toBeNull();
+      // A skipped field still shown is matched as before.
+      const shown = formOf(radio, field("300000000000002-24", "Please specify the details", "textarea"), field("lastName-25", "Last Name", "text"));
+      expect(fieldIdRemap(shown, decisions)).toEqual(new Map([
+        ["oracle-choice-300000000000001-22", "oracle-choice-300000000000001-22"], ["300000000000002-23", "300000000000002-24"], ["lastName-24", "lastName-25"]
+      ]));
+    });
+
     it("leaves a file field's picker words out of its identity (Track 186: Workable's restored draft says Replace file)", () => {
       expect(sameFieldIdentity({ label: "resume choose file", kind: "file", occurrence: 0 }, { label: "resume replace file", kind: "file", occurrence: 0 })).toBe(true);
       expect(sameFieldIdentity({ label: "photo choose file", kind: "file", occurrence: 0 }, { label: "resume choose file", kind: "file", occurrence: 0 })).toBe(false);
@@ -3493,6 +3537,16 @@ describe("Oracle phone code and geography lists (Track 103, fictional values)", 
     // (Track 104) "<ZIP>, <City>": the one row naming the saved city; two naming it are never guessed between.
     expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Otherplace, Example, CA"])).toBe("95999, Fixtureville, Example, CA");
     expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, Example, CA", "95999, Fixtureville, Other, CA"])).toBeNull();
+  });
+
+  it("(Track 197) types a \"<City>, <ST>\" City list with the profile state and a \"<ZIP>, <City>, <ST>\" list with the profile city", () => {
+    const city = typeAhead("city-35", "City", Array.from({ length: 357 }, (_, index) => `Aaplace${index}, AL`));
+    expect(only(plan([city]))).toMatchObject({ action: "choose", value: "Fixtureville, CA", basis: { kind: "profile", field: "addressCity" } });
+    const zip = typeAhead("postalCode-37", "Postal Code", Array.from({ length: 481 }, (_, index) => `0${String(index).padStart(4, "0")}, Aaplace${index}, AL`));
+    expect(only(plan([zip]))).toMatchObject({ action: "choose", value: "95999, Fixtureville", basis: { kind: "profile", field: "addressPostalCode" } });
+    expect(matchSuggestion("Fixtureville, CA", ["Fixtureville, MO", "Fixtureville, CA", "Fixtureville Heights, CA"])).toBe("Fixtureville, CA");
+    expect(matchSuggestion("Fixtureville, CA", ["Fixtureville, MO"])).toBeNull();
+    expect(matchSuggestion("95999, Fixtureville", ["95999, Fixtureville, CA"])).toBe("95999, Fixtureville, CA");
   });
 });
 

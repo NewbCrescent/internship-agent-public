@@ -141,6 +141,10 @@ describe("saved answer mappings", () => {
     expect(await mapper.map("How did you connect with us?")).toMatchObject({ status: "MAPPED", key: "how_heard", scope: { kind: "global" } });
   });
 
+  it("maps \"How did you discover this opportunity?\" to the global how-heard answer (Track 197)", async () => {
+    expect(await mapper.map("How did you discover this opportunity?")).toMatchObject({ status: "MAPPED", key: "how_heard", scope: { kind: "global" } });
+  });
+
   it("scopes previous employment to the posting's company, never another one", async () => {
     expect(await mapper.map("Have you previously worked here?", { companyName: "Vandelay, Inc." })).toMatchObject({
       status: "MAPPED",
