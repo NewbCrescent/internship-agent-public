@@ -5,6 +5,7 @@ import {
   isExclusiveOption,
   isMultiSelectField,
   isNegativeAnswer,
+  isNotApplicableOption,
   isQuestionCutOff,
   matchOfferedOption,
   mentionsDates,
@@ -123,7 +124,7 @@ export async function judgeSpanDerivation(input: {
     if (!fromOption || !fromAnswer) return refuse("no matching option");
     if (normalizeAnswerText(fromOption) !== normalizeAnswerText(fromAnswer)) return refuse("option disagrees");
     answer = fromOption;
-    negative = isNegativeAnswer(fromOption) || isExclusiveOption(fromOption);
+    negative = isNegativeAnswer(fromOption) || isExclusiveOption(fromOption) || isNotApplicableOption(fromOption);
   } else {
     if (!freeAnswer) return refuse("not a basis value");
     answer = freeAnswer;

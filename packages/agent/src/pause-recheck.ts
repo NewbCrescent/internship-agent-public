@@ -283,6 +283,33 @@ export function savedAnswerEventPrefixes(label: string): string[] {
   return [`Answer to "${shown}" found in your saved answers (`, `Answer to "${shown}" settled by `];
 }
 
+/**
+ * (Track 194) The answer a held run already gave to the question a conditional Yes follow-up names ("If you answered
+ * "Yes" to question 1, …"): the Nth field id on the follow-up's Workday step (the text before the first "::"), in the
+ * order the run's decisions first name them (Workday error ids aside), which must come before the follow-up. Its first
+ * fill or choice, else its answered pause's answer; null when the id has no step, the follow-up or the named field is
+ * not found, or nothing was answered.
+ */
+export function conditionalAntecedentAnswer(
+  run: { decisions: readonly FillDecision[]; pauses: readonly PauseRecord[] },
+  followUpFieldId: string,
+  question: number
+): string | null {
+  const at = followUpFieldId.indexOf("::");
+  if (at < 0 || question < 1) return null;
+  const prefix = followUpFieldId.slice(0, at);
+  const ids = [...new Set(run.decisions.map((decision) => decision.fieldId)
+    .filter((id) => id.startsWith(`${prefix}::`) && !id.includes("::workday-error")))];
+  const followUp = ids.indexOf(followUpFieldId);
+  if (followUp < 0) return null;
+  const antecedentId = ids[question - 1];
+  if (antecedentId === undefined || question - 1 >= followUp) return null;
+  const decision = run.decisions.find((entry) => entry.fieldId === antecedentId);
+  if (decision && (decision.action === "choose" || decision.action === "fill") && decision.value) return decision.value;
+  const answered = run.pauses.find((pause) => pause.fieldId === antecedentId && pause.status === "answered");
+  return answered?.answer ?? null;
+}
+
 /** How a sensitive stop is settled from the saved answers alone (Track 91). */
 export type SensitiveSettlement = "self_identification" | "pronouns";
 

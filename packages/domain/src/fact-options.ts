@@ -431,6 +431,31 @@ export function graduationMonthOption(options: readonly string[], date: string):
 }
 
 /**
+ * (Track 194) A list of bare month names ("January" … "December", or 3-letter forms): the one month holding the saved
+ * start date; null when any other option is offered (placeholders such as "Select One" aside) or none or several match.
+ */
+export function startMonthOption(options: readonly string[], date: string): string | null {
+  const match = /^(\d{4})-(\d{2})/.exec(date);
+  if (!match) return null;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return null;
+  const offered = options.filter((option) => {
+    const text = option.trim();
+    return text !== "" && !/^(?:select|choose|please select)\b|^-+$/i.test(text);
+  });
+  const words = offered.map((option) => optionKey(option).replace(/\.$/, ""));
+  if (words.length === 0 || !words.every((word) => START_MONTH_WORD.test(word))) return null;
+  const hits = offered.filter((_option, index) => START_MONTH_WORDS.indexOf(words[index]!) % 12 === month - 1);
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+const START_MONTH_WORDS = [
+  "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+  "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"
+];
+const START_MONTH_WORD = new RegExp(`^(?:${START_MONTH_WORDS.join("|")})$`);
+
+/**
  * (Track 140) A graduation date asked for as a month only ("What month will you graduate?", mirroring
  * `graduationYearDecision`): the label names a month and no year, date, or day.
  */
@@ -818,7 +843,9 @@ export function factOption(key: string, value: boolean | string, options: readon
     if (picked) return { option: picked.option, reason: `Your available start date is ${picked.days} days from today, which falls in "${picked.option}".` };
     // (Track 124) A dated session list: the one session inside the saved window.
     const session = context.window ? startDateSessionOption(options, context.window) : null;
-    return session ? { option: session, reason: "The one offered session that lies inside your saved availability (start and end dates)." } : null;
+    if (session) return { option: session, reason: "The one offered session that lies inside your saved availability (start and end dates)." };
+    const month = startMonthOption(options, value);
+    return month ? { option: month, reason: `Your saved available start date is in ${month}.` } : null;
   }
   if (key === "willing_background_check" && typeof value === "boolean") {
     const option = booleanOption(value, options);

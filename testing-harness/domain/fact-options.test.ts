@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { agreeOption, anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationMonthOption, graduationRangeOption, graduationTermMonths, graduationTermOption, isGraduationMonthQuestion, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedFactOptionHold, savedYesNoOption, sponsorshipDenialOption, startBucketOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
+import { agreeOption, anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, citizenAuthorizationOption, closestGraduationOption, exportControlCategory, factOption, graduationComparison, graduationMonthOption, graduationRangeOption, graduationTermMonths, graduationTermOption, isGraduationMonthQuestion, isStandardizedTestTypeQuestion, numericRangeOption, promotableFactValue, relocationOption, relocationQuestionParts, samePlace, savedFactOptionHold, savedYesNoOption, sponsorshipDenialOption, startBucketOption, startMonthOption, startWindowDays, usPersonYesNoOption } from "@internship-agent/domain";
 
 /** Deterministic option rules for saved facts (2026-11-24); fictional option lists and places. */
 const BUCKETS = ["Immediately", "2 weeks", "2–4 weeks", "4–6 weeks", "6+ weeks"];
@@ -594,5 +594,29 @@ describe("(Track 140) month-only graduation options (modelled Cantor shape)", ()
       .toBe("None of the offered options holds your saved graduation month.");
     expect(savedFactOptionHold({ key: "graduation_date", value: "2032-05-15", question: "What month will you graduate?", options: MONTHS })).toBeNull();
     expect(savedFactOptionHold({ key: "graduation_date", value: "2032-05-15", question: "Expected graduation date", options: without })).toBeNull();
+  });
+});
+
+describe("internship start month (Track 194)", () => {
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+  it("picks the one bare month holding the saved start date, also from 3-letter forms and beside a placeholder", () => {
+    expect(startMonthOption(MONTHS, "2031-05-20")).toBe("May");
+    expect(startMonthOption(["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"], "2031-06-02")).toBe("Jun");
+    expect(startMonthOption(["Select One", ...MONTHS], "2031-01-06")).toBe("January");
+    expect(startMonthOption(["Choose a month", "--", "Sep.", "October"], "2031-10-01")).toBe("October");
+  });
+
+  it("returns null when any other option is offered, for a bad date, or on a tie", () => {
+    expect(startMonthOption([...MONTHS, "Other"], "2031-05-20")).toBeNull();
+    expect(startMonthOption(["May 2031", "June 2031"], "2031-05-20")).toBeNull();
+    expect(startMonthOption(MONTHS, "not-a-date")).toBeNull();
+    expect(startMonthOption(["May", "May."], "2031-05-20")).toBeNull();
+    expect(startMonthOption(["June", "July"], "2031-05-20")).toBeNull();
+  });
+
+  it("answers through factOption for a saved available start date", () => {
+    expect(factOption("available_start_date", "2031-05-20", MONTHS, { nearPosting: false, question: "Please select the month you will be able to start your internship." }))
+      .toEqual({ option: "May", reason: "Your saved available start date is in May." });
   });
 });

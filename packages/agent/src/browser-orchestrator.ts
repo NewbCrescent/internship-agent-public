@@ -70,6 +70,7 @@ import {
   hasTranscriptField,
   hispanicCheckboxChoice,
   invalidFieldPauses,
+  conditionalYesFollowUp,
   isCityOrPostalLabel,
   isHandshakeHost,
   isSensitiveRole,
@@ -152,6 +153,7 @@ import {
   isWorkdaySkillsFieldId,
   manualOnly,
   normalizeQuestionText,
+  questionTextOf,
   parseWorkdayUrl,
   planApplicationHistory,
   scopeKey,
@@ -237,6 +239,7 @@ import {
 } from "./question-answers";
 import {
   aliasResolutionFor,
+  conditionalAntecedentAnswer,
   fillTimeoutStop,
   logAliasHits,
   matchKindFor,
@@ -1723,7 +1726,8 @@ export async function recheckRunPauses(
   // (Track 88) A prefixed address stop on a form that also asked the city or ZIP gets the street line, never the whole address.
   const addressSplit = run.decisions.some((entry) => entry.basis?.kind === "profile" && (entry.basis.field === "addressCity" || entry.basis.field === "addressPostalCode")) ||
     run.pauses.some((entry) => isCityOrPostalLabel(entry.label));
-  const planField = async (field: BrowserField, pause: PauseRecord) => {
+  // (Track 194) `conditionalAnswers`: the answer the run gave to the question a conditional Yes follow-up names.
+  const planField = async (field: BrowserField, pause: PauseRecord, conditionalAnswers?: ReadonlyMap<string, string>) => {
     const form: RecognizedForm = { url: run.applicationUrl, title: "", fields: [field] };
     const hits: AliasHit[] = [];
     const resolutions = await resolveFields(form, database, { ...base, ...(pauseContext(pause.suggestedScope) ?? {}) }, hits);
@@ -1737,7 +1741,8 @@ export async function recheckRunPauses(
         standing,
         postingLocations: postingLocationNames(posting)
       }),
-      ...(addressSplit ? { addressSplit: true } : {})
+      ...(addressSplit ? { addressSplit: true } : {}),
+      ...(conditionalAnswers ? { conditionalAnswers } : {})
     });
     return { resolution: resolutions.get(field.id), decision: plan.decisions.find((entry) => entry.fieldId === field.id), hit: hits.find((entry) => entry.fieldId === field.id) };
   };
@@ -1818,7 +1823,10 @@ export async function recheckRunPauses(
       result.matches.push({ index, fieldId: pause.fieldId, label: pause.label, kind: "self_identification" });
       continue;
     }
-    const { decision, hit } = await planField(field, pause);
+    // (Track 194) A conditional Yes follow-up is planned with the answer the run gave to the question it names.
+    const conditional = conditionalYesFollowUp(questionTextOf(field));
+    const antecedent = conditional ? conditionalAntecedentAnswer(run, stored.fieldId, conditional.question) : null;
+    const { decision, hit } = await planField(field, pause, antecedent ? new Map([[plannedId, antecedent]]) : undefined);
     const basis = decision?.basis;
     const fromProfile = basis?.kind === "profile";
     const accepted = decision !== undefined && ["fill", "choose", "check"].includes(decision.action)

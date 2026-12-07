@@ -58,6 +58,8 @@ const SPONSORSHIP = /\b(?:require|need).{0,30}(?:sponsor|sponsorship|sponsored)\
 // a yes/no question ("Are you able to start …?") are not the internship start date.
 const START_WORDING = /\b(?:earliest|soonest)\b.{0,40}\b(?:start|begin)\w*|\bwhen (?:can|could|would|will) you (?:be (?:able|available) to )?(?:start|begin)\b|\btimeline for (?:starting|beginning)\b|\bwhen (?:can|could|would|will) you be available\b(?:\s+(?:to (?:join|commence)\b|(?:if|after|once|upon) (?:an |the |you )?(?:accept\w* )?(?:an |the |our |this )?offer\b|for (?:employment|this (?:role|position|internship|job))\b)|\s*\?\s*\*?$)|\bwhen are you (?:able|available) to (?:start|begin|join)\b|\bon what date (?:would|could|can|will) you (?:be available|start|begin)\b/i;
 const NOT_INTERNSHIP_START = /\bfull[- ]?time\b|\bafter (?:you )?graduat\w*|\bpost[- ]?graduat\w*/i;
+// (Track 194) The month an internship starts ("Please select the month you will be able to start your internship.", SpaceX on Greenhouse, 2026-12-06).
+const START_MONTH = /\b(?:the )?month (?:that )?you (?:will|would|can|could|are able to|are available to)(?: be (?:able|available) to)? (?:start|begin) (?:your |the |this )?internship\b|\b(?:what|which) month (?:can|could|would|will) you (?:start|begin) (?:your |the |this )?internship\b/i;
 // Availability for a full-time role after graduation is not the internship start date (Track 83).
 const NOT_FULL_TIME_START = /\bfull[- ]?time (?:offer|role|position|job|employment|opportunit\w*)\b|\bafter (?:you )?graduat\w*|\bupon graduation\b|\bpost[- ]?graduat\w*/i;
 const YES_NO_LEAD = /^(?:are|is|do|does|did|have|has|had|can|could|will|would|should)\b/i;
@@ -72,7 +74,8 @@ const NOT_WILLINGNESS = /\bpass\w*|\bclear(?:ed)?\b|\bconvict\w*|\barrest\w*|\bf
 const UNRESTRICTED_WORK = /\bunrestricted\s+(?:right|authori[sz]ation|eligibility|permission)\s+to\s+work\b|\bunrestricted\s+(?:work|employment)\s+authori[sz]ation\b/i;
 // "Are you a current student enrolled in a college/university program or have graduated within the past 12 months?" (OpenSesame, 2026-11-26).
 // "Are you currently enrolled in a degree program at a registered college or university?" (TELUS Digital on Ashby, 2026-11-27).
-const CURRENT_STUDENT = /\bare you (?:a |an )?(?:current(?:ly)?|presently) (?:a |an )?(?:enrolled )?(?:college |university |undergraduate )?student\b|\bare you (?:currently|presently) enrolled (?:as a student )?(?:in|at) (?:a|an|any) (?:(?:degree|academic) program (?:at|in|with) (?:a|an|any) )?(?:registered |accredited )?(?:college|university|accredited)\b/i;
+// (Track 194) "Are you currently enrolled in a degree seeking program?" (RTX on Workday, 2026-12-06).
+const CURRENT_STUDENT = /\bare you (?:a |an )?(?:current(?:ly)?|presently) (?:a |an )?(?:enrolled )?(?:college |university |undergraduate )?student\b|\bare you (?:currently|presently) enrolled (?:as a student )?(?:in|at) (?:a|an|any) (?:(?:degree|academic) program (?:at|in|with) (?:a|an|any) )?(?:registered |accredited )?(?:college|university|accredited)\b|\bare you (?:currently|presently) enrolled in (?:a|an|any) degree[- ]seeking (?:program|programme)\b/i;
 // A level, major, country, schedule, or timing narrows the question beyond enrollment; it stays with the candidate.
 const NOT_CURRENT_STUDENT = /\b(?:master'?s|ph\.?\s?d|doctoral|mba|graduate (?:student|program|degree|school)|law school|medical school|high school|bootcamp|part[- ]?time|major\w*|studying|degree in|pursuing|returning|remaining|graduating|semesters?|quarters?|international|f-?1|visa|united states|america\w*|canada|in-state|after the internship)\b|\bu\.s\./i;
 // A student question naming one school ("… a current student at Fictional University?") is compared with the profile's school by the planner (Track 57), never answered from enrollment.
@@ -394,6 +397,18 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         confidence: 0.94,
         method: "deterministic",
         explanation: "Latest internship end-date question."
+      };
+    }
+
+    // (Track 194) "Please select the month you will be able to start your internship." (SpaceX on Greenhouse, 2026-12-06).
+    if (START_MONTH.test(normalized) && !NOT_INTERNSHIP_START.test(normalized) && !YES_NO_LEAD.test(normalized)) {
+      return {
+        status: "MAPPED",
+        key: "available_start_date",
+        scope: { kind: "global" },
+        confidence: 0.96,
+        method: "deterministic",
+        explanation: "Internship start-month question."
       };
     }
 

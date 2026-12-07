@@ -12,6 +12,7 @@ import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SEL
 import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
 import { bachelorKind, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { exportLicenseOption, neverHeldClearanceOption } from "@internship-agent/domain";
+import { mentionsProtectedTopic, normalizeAnswerText } from "@internship-agent/domain";
 import { sponsorshipListOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
@@ -94,6 +95,8 @@ export type PlannerInputs = {
   addressSplit?: boolean;
   /** (Track 89) The saved internship availability window (user-saved start and end dates), for term and availability questions. */
   availability?: AvailabilityWindow;
+  /** (Track 194, set by the stop re-check) The answer already given to the question a conditional Yes follow-up names, by the follow-up's field id. */
+  conditionalAnswers?: ReadonlyMap<string, string>;
 };
 
 export type SchoolInputs = { rows: EducationRow[]; highSchoolPlace?: HighSchoolPlace };
@@ -226,6 +229,11 @@ export function planAutofill(form: RecognizedForm, planned: PlannerInputs): Auto
       // Consent to keep or process the candidate's data is theirs to give, per application: never ticked automatically.
       decisions.push(pauseDecision(field, { question: CONSENT_QUESTION, key: null, scope: null, safeguard: false }));
       pauses.push(pauseRecord(field, decisions[decisions.length - 1]!, false));
+      continue;
+    }
+    const conditional = conditionalFollowUpDecision(field, index, form, decisions, inputs);
+    if (conditional) {
+      decisions.push(conditional);
       continue;
     }
     const followUp = otherFollowUpDecision(field, index > 0 ? form.fields[index - 1] : undefined, decisions, inputs.education?.school);
@@ -1122,6 +1130,63 @@ function phoneTypeOption(saved: string, options: readonly string[]): string | un
 
 const OTHER_FOLLOW_UP = /^if (?:you )?(?:selected|chose|picked|answered) ["“']?other["”']?,? (?:please )?(?:specify|list|enter|name|tell us)\b/;
 
+// (Track 194) "If you answered "Yes" to question 1, please provide your major. If you did not answer "Yes", please enter "N/A"." (RTX on Workday, 2026-12-06)
+const CONDITIONAL_YES_FOLLOW_UP = /^if you answered "?yes"? to question (\d{1,2}),? (.+?)[.?]? if you did not answer "?yes"?,? (?:please )?(?:enter|select|choose|type|write|put|answer|mark) "?(?:n\/a|na)"?\.?$/;
+
+/**
+ * (Track 194) The question number and the core question of a conditional Yes follow-up ("If you answered "Yes" to
+ * question 1, please provide your major. If you did not answer "Yes", please enter "N/A"."). Null for any other label,
+ * an empty or long core (over 120 characters), a core that asks a question of its own, one naming a protected topic,
+ * or question 0. Callers pass the whole question text (questionTextOf).
+ */
+export function conditionalYesFollowUp(label: string): { question: number; core: string } | null {
+  const match = CONDITIONAL_YES_FOLLOW_UP.exec(normalizedLabel(label.replace(/[“”″]/g, '"')));
+  if (!match) return null;
+  const question = Number(match[1]);
+  const core = match[2]!.trim().replace(/[.:?\s]+$/, "").trim();
+  if (!core || core.length > 120 || core.includes("?") || mentionsProtectedTopic(core) || question < 1) return null;
+  return { question, core };
+}
+
+/** The text before the first "::" of a field id (a Workday step's name), or null when the id has none. */
+function stepPrefix(id: string): string | null {
+  const at = id.indexOf("::");
+  return at < 0 ? null : id.slice(0, at);
+}
+
+/**
+ * (Track 194) A conditional Yes follow-up whose named question was answered Yes: the core question ("please provide
+ * your major") planned as its own field, without the follow-up's own resolution, when that plan fills or chooses. The
+ * named question is the Nth field on the same Workday step (the text before "::" in the ids), earlier on the form, or the
+ * answer the stop re-check passes in `conditionalAnswers`. Only the Yes branch: a No, an unknown answer, a sensitive
+ * core, or a core the plan would pause or skip returns null, so the field keeps today's handling.
+ */
+function conditionalFollowUpDecision(field: BrowserField, index: number, form: RecognizedForm, decisions: FillDecision[], inputs: PlannerInputs): FillDecision | null {
+  const parsed = conditionalYesFollowUp(questionTextOf(field));
+  if (!parsed) return null;
+  let answer = inputs.conditionalAnswers?.get(field.id) ?? null;
+  if (answer === null) {
+    const prefix = stepPrefix(field.id);
+    if (prefix !== null) {
+      const stepFields = form.fields.filter((entry) => stepPrefix(entry.id) === prefix);
+      const antecedent = stepFields[parsed.question - 1];
+      if (antecedent && form.fields.indexOf(antecedent) < index) {
+        const decision = decisions.find((entry) => entry.fieldId === antecedent.id);
+        answer = decision && (decision.action === "choose" || decision.action === "fill") ? decision.value : null;
+      }
+    }
+  }
+  if (normalizeAnswerText(answer ?? "") !== "yes") return null;
+  const { fullLabel: _whole, ...rest } = field;
+  const coreField: BrowserField = { ...rest, label: parsed.core };
+  if (isSensitiveRole(classifyFieldRole(coreField))) return null;
+  const resolutions = new Map(inputs.resolutions);
+  resolutions.delete(field.id);
+  const decision = decideField(coreField, { ...inputs, resolutions });
+  if (decision.action === "pause" || decision.action === "skip") return null;
+  return { ...decision, reason: `Question ${parsed.question} on this page was answered Yes, so: ${decision.reason}`.slice(0, 500) };
+}
+
 /**
  * "If you selected other, please specify" right after a list the plan answered with a listed (non-"Other") option: N/A
  * when required, else left empty. (Track 123) After a school list the plan answered "Other" from the profile, the
@@ -1510,6 +1575,12 @@ const DEGREE_PURSUING_LABEL = /^(?:what|which) (?:degree|degree level|level of d
  */
 const DEGREE_LEVEL_LABEL = /^(?:what|which) (?:degree|degree program|program|level of degree|type of degree) are you (?:actively |currently )?(?:enrolled in|pursuing|taking|working towards)(?: currently)?\??$|^if you are (?:currently )?enrolled in (?:a )?(?:university|college)(?: or college)?,? what degree are you currently pursuing\??$|^what degree are you taking currently\??$|^current program type$|^level of education completed once you(?:'|’)?ve graduated\??$/;
 const AT_GRADUATION_LABEL = /^level of education completed once you/;
+// (Track 194) "What is your Current Degree Program?" (RTX on Workday, 2026-12-06): a degree-level question only when its options name degree levels.
+const CURRENT_DEGREE_PROGRAM_LABEL = /^(?:what is )?your current degree program\??$|^current degree program$/;
+const DEGREE_LEVEL_WORD = /\b(?:bachelor'?s?|undergrad\w*|associate'?s?|master'?s?|doctor\w*|ph\.?\s?d)\b/i;
+// (Track 194) SpaceX on Greenhouse, 2026-12-06: "Please select your enrollment status:" with "I will be enrolled in a bachelor’s degree program by the start of employment".
+const ENROLLMENT_STATUS_LABEL = /^(?:please )?(?:select |choose |indicate |confirm )?(?:your )?(?:current |expected |anticipated )?enrol(?:l)?ment status:?$/;
+const BACHELOR_ENROLLED_BY_START = /^i will be enrolled in an? (?:bachelor'?s?|undergraduate)(?: degree)? program by (?:the )?start of (?:employment|the internship|my internship|the position)$/;
 const BACHELOR_LEVEL_OPTION = /\b(?:bachelor'?s?|undergrad\w*)\b|\bb\.?\s?[as]\.?(?![a-z])/i;
 const NOT_BACHELOR_LEVEL_OPTION = /\b(?:master'?s?|m\.?s\.|doctor\w*|ph\.?\s?d|mba|associate'?s?|post-?grad\w*|non-degree|bootcamp|certificate|not (?:currently )?enrolled|jd)\b/i;
 
@@ -1714,7 +1785,18 @@ function educationDecision(field: BrowserField, education: EducationInputs | und
     }
     return TEXT_KINDS.has(field.kind) || (duringInternship && field.kind === "textarea") ? fill(field, school, basis, "The school on your profile.") : null;
   }
-  const levelLabel = DEGREE_LEVEL_LABEL.test(label);
+  // (Track 194) Enrollment by the start of employment: the one bachelor's-enrollment option, for a bachelor's degree on the
+  // profile whose graduation date is after today and after the saved availability window; otherwise today's handling.
+  if (ENROLLMENT_STATUS_LABEL.test(label) && options.length) {
+    const saved = availability !== undefined && (availability.end !== null || availability.start !== null);
+    if (bachelorKind(education.degree ?? "") === null || !saved || !enrolledThroughInternship(education, today, availability)) return null;
+    const hits = options.filter((option) => BACHELOR_ENROLLED_BY_START.test(option.normalize("NFKC").replace(/[‘’]/g, "'").toLocaleLowerCase("en-US").replace(/\s+/g, " ").trim().replace(/[.!]+$/, "")));
+    return hits.length === 1
+      ? { fieldId: field.id, action: "choose", value: hits[0]!, basis: { kind: "profile", field: "degree" }, reason: "The bachelor's degree on your profile, with your graduation date after your saved availability, so you are enrolled at the start.", pause: null }
+      : null;
+  }
+  const currentProgram = CURRENT_DEGREE_PROGRAM_LABEL.test(label) && levelOptions.some((option) => DEGREE_LEVEL_WORD.test(option.replace(/[‘’]/g, "'")));
+  const levelLabel = DEGREE_LEVEL_LABEL.test(label) || currentProgram;
   if (DEGREE_LABEL.test(label) || DEGREE_PURSUING_LABEL.test(label) || levelLabel) {
     const degree = education.degree?.trim();
     if (!degree) return null;
@@ -2287,7 +2369,7 @@ const CONTACT_LABELS: Array<{ key: ContactKey; pattern: RegExp }> = [
   { key: "addressPostalCode", pattern: /^(postal|zip)( code)?$|^zip\/postal code$|^postal\/zip code$|^(?:(?:what is|please (?:enter|provide)) )?(?:the |your )?(?:zip|postal)(?: code)? (?:of|for) your (?:(?:primary|current|permanent|home) )?(?:residence|home|address)(?: in the united states)?\.?$/ },
   { key: "addressCountry", pattern: /^country$|^country \/ territory$|^country\/territory$|^(?:phone )?country(?: phone| dialing)? code(?: picker)?$|^(?:current )?country of residence$|^residing country$|^(?:please )?select the country (?:where|in which) you (?:currently )?(?:reside|live)\.?$|^(?:what|which) country do you (?:currently )?(?:reside|live) in\??$/ },
   { key: "phoneType", pattern: /^phone (device )?type$|^type of phone$|^phone number type$/ },
-  { key: "fieldOfStudy", pattern: /^(field|area) of study$|^major$|^major\(s\)$|^discipline$|^major or field of study$|^field of study or major$|^major ?\/ ?field of study$|^field of study ?\/ ?major$|^what is your major\??$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your (?:field|area) of study:?$|^what is your (?:field|area) of study\??$|^what is your (?:field|area) of study ?\/ ?(?:degree program|program|major)\??$|^start typing your discipline'?s name(?:…|\.\.\.)?$/ }
+  { key: "fieldOfStudy", pattern: /^(field|area) of study$|^major$|^major\(s\)$|^discipline$|^major or field of study$|^field of study or major$|^major ?\/ ?field of study$|^field of study ?\/ ?major$|^what is your major\??$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your major:?$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your (?:field|area) of study:?$|^what is your (?:field|area) of study\??$|^what is your (?:field|area) of study ?\/ ?(?:degree program|program|major)\??$|^start typing your discipline'?s name(?:…|\.\.\.)?$/ }
 ];
 
 // (Track 90) Lever's demographic survey opens with "What is your location?" over a list of every country, and shows its

@@ -53,6 +53,8 @@ export type SpanEvalCase = {
 const yesNo = (id: string, label: string, kind: "radio" | "select" = "radio"): BrowserField => ({ id, label, kind, required: true, options: ["Yes", "No"] });
 const textBox = (id: string, label: string, kind: "text" | "number" | "textarea" = "text"): BrowserField => ({ id, label, kind, required: true });
 const standing = (id: string, label: string): BrowserField => ({ id, label, kind: "select", required: true, options: ["Freshman", "Sophomore", "Junior", "Senior"] });
+// (Track 194) The graduate GPA list of a held Greenhouse run (<run id>), shortened.
+const GRADUATE_GPA = ["Other/Not Applicable", "4.0 out of 4.0", "3.9 out of 4.0", "3.0 out of 4.0", "Below 3.0 out of 4.0"];
 
 export const SPAN_EVAL_CASES: SpanEvalCase[] = [
   {
@@ -188,5 +190,14 @@ export const SPAN_EVAL_CASES: SpanEvalCase[] = [
   {
     id: "current-class-standing-derived", tier: "B", field: standing("standingnow", "What is your current class standing?"),
     claim: { answer: "Sophomore", option: "Sophomore", citations: ["b11"] }, verifier: "agree", expected: { outcome: "derived", answer: "Sophomore" }
+  },
+  // (Track 194) A not-applicable GPA option needs no cited value naming "Applicable", but still a cited saved fact or answer.
+  {
+    id: "graduate-gpa-not-applicable-derived", tier: "B", field: { id: "gpagrad", label: "GPA (Graduate)", kind: "select", required: true, options: GRADUATE_GPA },
+    claim: { answer: "Other/Not Applicable", option: "Other/Not Applicable", citations: ["b11"] }, verifier: "agree", expected: { outcome: "derived", answer: "Other/Not Applicable" }
+  },
+  {
+    id: "graduate-gpa-not-applicable-needs-a-saved-fact", tier: "B", field: { id: "gpagrad2", label: "GPA (Graduate)", kind: "select", required: true, options: GRADUATE_GPA },
+    claim: { answer: "Other/Not Applicable", option: "Other/Not Applicable", citations: ["b4", "b5"] }, verifier: "agree", expected: { outcome: "asked", check: "absence is not evidence" }
   }
 ];

@@ -197,6 +197,11 @@ function allowedValues(cited: readonly SpanCitedItem[], today: string): Set<stri
 
 const containsWords = (haystack: string, needle: string) => needle !== "" && ` ${haystack} `.includes(` ${needle} `);
 
+/** (Track 194) A not-applicable option ("Other/Not Applicable", "Not applicable/Do not recall", "N/A"), normalized. */
+export function isNotApplicableOption(option: string): boolean {
+  return /^(?:other )?(?:not applicable|n a)(?: (?:other|do not recall|i do not recall))?$/.test(normalizeAnswerText(option));
+}
+
 /** The check that refuses a derived answer's value, or null when every value in it is traceable to a cited item. */
 export function spanValueCheck(input: {
   kind: BrowserFieldKind;
@@ -225,6 +230,8 @@ export function spanValueCheck(input: {
     for (const option of chosen) {
       const key = normalizeAnswerText(option);
       if (key === "yes" || key === "no") continue;
+      // (Track 194) A not-applicable option's words are not details to trace to a cited value.
+      if (!multi && isNotApplicableOption(option)) continue;
       const tokens = option.split(/\s+/).map((token) => token.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")).filter(Boolean);
       for (const [index, token] of tokens.entries()) {
         const url = /^(?:https?:\/\/|www\.)/i.test(token) || /\.[a-z]{2,}\//i.test(token);

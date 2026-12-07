@@ -12,6 +12,7 @@ import {
   ID_OR_SECRET,
   isDerivedAnswerReason,
   isNegativeAnswer,
+  isNotApplicableOption,
   mentionsProtectedTopic,
   missingItemKeyFor,
   namesIdOrSecret,
@@ -210,5 +211,28 @@ describe("span answering: missing basis items for Track 161", () => {
     expect(cleanMissingItem("Was the candidate employed in 2024?", forbidden)).toBeNull();
     expect(cleanMissingItem("Has the candidate served in the military?", forbidden)).toBeNull();
     expect(cleanMissingItem("   ", forbidden)).toBeNull();
+  });
+});
+
+describe("span answering: not-applicable options (Track 194)", () => {
+  const GPA = ["Other/Not Applicable", "4.0 out of 4.0", "3.9 out of 4.0", "Below 3.0 out of 4.0"];
+  const level: SpanCitedItem = { kind: "fact", values: ["Some college"] };
+
+  it("reads not-applicable options and nothing else", () => {
+    for (const option of ["Other/Not Applicable", "Not applicable/Do not recall", "N/A", "Not Applicable", "Not applicable / Other"]) {
+      expect(isNotApplicableOption(option), option).toBe(true);
+    }
+    for (const option of ["Other", "Not applicable to my degree program", "Applicable", "None of the above", "No"]) {
+      expect(isNotApplicableOption(option), option).toBe(false);
+    }
+  });
+
+  it("does not ask a cited value to name the words of a not-applicable option", () => {
+    expect(spanValueCheck({ kind: "select", options: GPA, answer: "Other/Not Applicable", cited: [level], today: TODAY })).toBeNull();
+  });
+
+  it("still traces every other option detail", () => {
+    const detailed = ["Other/Not Applicable", "Yes, in Example City"];
+    expect(spanValueCheck({ kind: "select", options: detailed, answer: "Yes, in Example City", cited: [level], today: TODAY })).toBe("unsupported option detail");
   });
 });

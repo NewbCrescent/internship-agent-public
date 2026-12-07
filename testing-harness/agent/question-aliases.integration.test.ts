@@ -1161,3 +1161,78 @@ describe("(Track 174) the stop re-check answers a Workday skills stop from the s
     }
   });
 });
+
+describe("re-checking conditional Yes follow-ups (Track 194)", () => {
+  // The step order and labels of a held Workday run (<run id>, 2026-12-06); fictional profile values.
+  const STEP = "Application Questions 2 of 2";
+  const ENROLLED_ID = `${STEP}::formField-q1`;
+  const CREDITS_ID = `${STEP}::formField-q2`;
+  const MAJOR_ID = `${STEP}::formField-q3`;
+  const ADDRESS_ID = `${STEP}::formField-q4`;
+  const MAJOR = "If you answered \"Yes\" to question 1, please provide your major. If you did not answer \"Yes\", please enter \"N/A\".";
+  const ADDRESS = "If you answered \"Yes\" to question 1, please provide your permanent address. If you did not answer \"Yes\", please enter \"N/A\".";
+  const MAJORS = ["Select One", "N/A", "Fixture Studies", "Other Studies", "OTHER"];
+  const followUps = (): PauseRecord[] => {
+    const { options: _options, ...address } = questionPause(ADDRESS, ADDRESS_ID, { fieldKind: "textarea" });
+    return [questionPause(MAJOR, MAJOR_ID, { options: MAJORS }), address];
+  };
+  const pauseDecision = (fieldId: string, label: string): FillDecision => ({
+    fieldId, action: "pause", value: null, basis: null, reason: `How should "${label}" be answered?`,
+    pause: { question: `How should "${label}" be answered?`, key: null, scope: null, safeguard: false }
+  });
+  const enrolled = (value: string): FillDecision => ({
+    fieldId: ENROLLED_ID, action: "choose", value, basis: { kind: "derived", citations: ["fact:enrolled_full_time:global#0000000000000001"], basisVersion: "00000000000000a1" },
+    reason: "Derived from your saved information for \"Are you currently enrolled in a degree seeking program?\"; not your own words.", pause: null
+  });
+  const held = (ws: Workspace, like: BrowserRun, first: FillDecision[], extraPauses: PauseRecord[] = []): BrowserRun => {
+    const now = new Date().toISOString();
+    return saveBrowserRun(ws.database, {
+      ...like,
+      id: randomUUID(),
+      status: "paused-needs-input",
+      decisions: [...first, pauseDecision(CREDITS_ID, "Credit hours"), pauseDecision(MAJOR_ID, MAJOR), pauseDecision(ADDRESS_ID, ADDRESS)],
+      pauses: [...extraPauses, ...followUps()],
+      submissionApprovedAt: null,
+      createdAt: now,
+      updatedAt: now
+    });
+  };
+  const withProfile = (ws: Workspace) => saveCandidate(ws.database, LOCAL_CANDIDATE_ID, {
+    fullName: "Jordan Rivera", preferredName: "Jordan", email: "jordan@example.test", school: "Example State University",
+    degree: "B.S. Fixture Engineering", graduationDate: "2030-05-15", fieldOfStudy: "Fixture Studies",
+    addressLine1: "100 Fixture Way", addressCity: "Fixture City", addressRegion: "CA", addressPostalCode: "90000", addressCountry: "United States"
+  });
+
+  it("answers both follow-ups from the profile when question 1 on the step was answered Yes", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    withProfile(ws);
+    const run = held(ws, like, [enrolled("Yes")]);
+    const dry = await recheckRunPauses(ws.database, run.id, { apply: false });
+    expect(dry.matches.map((match) => [match.fieldId, match.kind])).toEqual([[MAJOR_ID, "profile_field"], [ADDRESS_ID, "profile_field"]]);
+
+    // An answered pause on question 1 counts the same way.
+    const answeredPause = questionPause("Are you currently enrolled in a degree seeking program?", ENROLLED_ID, { options: ["Select One", "Yes", "No"], status: "answered", answer: "Yes" });
+    const fromPause = held(ws, like, [pauseDecision(ENROLLED_ID, "Are you currently enrolled in a degree seeking program?")], [answeredPause]);
+    const viaPause = await recheckRunPauses(ws.database, fromPause.id, { apply: true });
+    expect(viaPause.matches.map((match) => [match.fieldId, match.kind])).toEqual([[MAJOR_ID, "profile_field"], [ADDRESS_ID, "profile_field"]]);
+    const pauses = getBrowserRun(ws.database, fromPause.id)!.pauses;
+    expect(pauses.find((pause) => pause.fieldId === MAJOR_ID)).toMatchObject({ status: "answered", answer: "Fixture Studies" });
+    expect(pauses.find((pause) => pause.fieldId === ADDRESS_ID)).toMatchObject({ status: "answered", answer: "100 Fixture Way, Fixture City, CA 90000" });
+    expect(eventDetails(ws)).toContain(`Answer to "${MAJOR}" found in your saved answers (your profile): your profile's field of study; it no longer waits for you.`);
+    ws.database.close();
+  });
+
+  it("leaves both follow-ups when question 1 was answered No or is not on the run", async () => {
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    withProfile(ws);
+    for (const first of [[enrolled("No")], []]) {
+      const run = held(ws, like, first);
+      const dry = await recheckRunPauses(ws.database, run.id, { apply: false });
+      expect(dry.matches).toEqual([]);
+      expect(dry.left.map((entry) => entry.label)).toEqual([MAJOR, ADDRESS]);
+    }
+    ws.database.close();
+  });
+});
