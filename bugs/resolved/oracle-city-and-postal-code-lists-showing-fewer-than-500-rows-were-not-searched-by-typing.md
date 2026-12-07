@@ -23,6 +23,8 @@ Regressions: the "(Track 197)" geography case in `testing-harness/browser-worker
 
 Not investigated: the earlier run <run id> (2026-12-03) on the same posting recorded no address-block decision at all, though the block's text is in its capture.
 
+Confirmed live 2026-12-07 (merge <run id>; real DB, read-only): job <run id> was retried after the fix at 14:54:43Z, and its new run <run id> (created 15:04:29Z) chose city-34 and postalCode-36 by typing into the suggestion list and picking the matching row, recorded no pause, was approved by the auto-submit policy at 15:04:30Z, and is now submitted.
+
 fixture: modelled (block layout, names, classes, and row shapes from run <run id>'s stop capture and pause records, read read-only 2026-12-07; why Oracle showed fewer than 500 rows was not captured, and the fixture models it as identical texts collapsed; place names in tests are fictional)
 
 ## Refuted causes

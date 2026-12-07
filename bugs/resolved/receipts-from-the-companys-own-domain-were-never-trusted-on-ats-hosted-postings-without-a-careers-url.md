@@ -19,6 +19,8 @@ Regressions: the Track 198 cases in `pnpm test:agent:mail:local` (`testing-harne
 Harness impact: new reusable scenarios in an existing suite (a receipt from the company's own domain on an ATS-hosted posting with no careers URL, and its strictness neighbours); no new command, so `testing-harness/manifest.mjs` is unchanged.
 Not automatable: the real Gmail mailbox (the rest of the real body, its MIME parts and size).
 
+Confirmed live 2026-12-07 (merge <run id>; real DB, read-only): the receipt check for run <run id> recorded "confirmed" at 15:56:44Z (attempt time 15:04:30Z), the run's possible-submission hold became inactive at 15:56:44Z, and job <run id> moved from APPLYING to SUBMITTED at 15:56:46Z, confirmed by the employer's application receipt email.
+
 fixture: modelled (shape from a real receipt, 2026-12-07)
 
 Not resolved until a live check confirms the real receipt: `pnpm mail:scan --profile real --receipt <run id>` reads "confirmed", or the next pipeline pass's `Receipts:` line marks Lazard submitted.

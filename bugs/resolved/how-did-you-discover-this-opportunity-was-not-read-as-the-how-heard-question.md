@@ -16,6 +16,8 @@ Fix (Track 197, awaiting live confirmation):
 
 Regressions: the "(Track 197)" how-heard and field-identity cases in `testing-harness/browser-worker/recognition-planner.test.ts` (`pnpm test:browser-worker:fast`) and the Track 197 how-heard case in `testing-harness/agent/question-mapper.test.ts` (`pnpm test:agent`).
 
+Confirmed live 2026-12-07 (merge <run id>; real DB, read-only): run <run id> (job <run id>, created 15:04:29Z) chose `oracle-choice-300000003447179-22` with the how_heard fact basis, skipped `300000003447199-23` as a box shown only for Other, recorded no pause, was not held as form changed, and was approved by the auto-submit policy at 15:04:30Z.
+
 fixture: modelled (labels and option shapes from run <run id>'s stop capture and run <run id>'s pause record, company names replaced; Oracle hiding the box when the list is not Other is inferred from run <run id>, where it appeared only after Other)
 
 ## Refuted causes
