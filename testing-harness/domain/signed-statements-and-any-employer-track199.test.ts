@@ -55,3 +55,16 @@ describe("anyEmployerAuthorizationQuestion (Track 199)", () => {
     expect(anyEmployerAuthorizationQuestion("Are you authorized to work in the United States?")).toBeNull();
   });
 });
+
+describe("anyEmployerAuthorizationQuestion beside a clearance (Track 201)", () => {
+  it("reads the any-employer wording after a heading naming a clearance, a level, or a polygraph as a near miss", () => {
+    for (const question of [
+      "Security Clearance: Are you authorized to work in the United States for any employer?",
+      "TS/SCI Eligibility: Are you authorized to work in the United States for any employer?",
+      "Polygraph: Are you authorized to work in the United States for any employer?"
+    ]) {
+      expect(anyEmployerAuthorizationQuestion(question), question).toBe("ambiguous");
+    }
+    expect(anyEmployerAuthorizationQuestion("Employment Eligibility Information: Are you authorized to work in the United States for any employer?")).toBe("exact");
+  });
+});

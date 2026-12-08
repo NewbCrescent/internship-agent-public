@@ -86,3 +86,59 @@ describe("mapper: a clearance that is not a security clearance stays out of the 
     }
   });
 });
+
+// Track 201 (2026-12-07), fixture: modelled. Work authorization, unrestricted or any-employer authorization, or sponsorship beside a
+// clearance, a clearance level, or a polygraph; synthetic wordings, fictional company, no saved value.
+describe("mapper: work authorization or sponsorship beside a clearance never maps to a work-authorization fact (Track 201)", () => {
+  it("holds a combined work-authorization and clearance question", async () => {
+    for (const question of [
+      "Are you authorized to work in the U.S. and do you hold an active security clearance?",
+      "Are you legally authorized to work in the United States and able to obtain a Secret clearance?",
+      "Do you have U.S. work authorization and an active TS/SCI with polygraph?",
+      "Are you eligible to work in the U.S. and do you hold an active TS/SCI?",
+      "Do you have current authorization to work in the United States and an active Top Secret?",
+      "Are you authorized to work in the United States? (Public Trust required)",
+      "Are you a U.S. person under ITAR, authorized to work in the United States, with an active clearance?",
+      "This position requires an active Secret clearance. Are you authorized to work in the United States?",
+      "This position requires U.S. work authorization and an active clearance. Do you meet these requirements?",
+      "Are you legally eligible to work in the United States and eligible for a security clearance?"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("holds a combined sponsorship and clearance question", async () => {
+    for (const question of [
+      "Will you require sponsorship now or in the future, and do you hold an active clearance?",
+      "Will you require visa sponsorship? This position requires an active Secret clearance.",
+      "Do you require sponsorship for a security clearance?",
+      "Do you currently hold an active security clearance, or would you need sponsorship?"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("holds an unrestricted or any-employer authorization question that names a clearance level or polygraph", async () => {
+    for (const question of [
+      "Do you have the unrestricted right to work in the United States and an active TS/SCI with polygraph?",
+      "Security Clearance: Are you authorized to work in the United States for any employer?"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("sends the question asked after a work-authorization and clearance requirement to the one clearance fact it names", async () => {
+    expect(await keyOf("This position requires U.S. work authorization and an active clearance. Do you hold an active clearance?")).toBe("holds_security_clearance");
+    expect(await keyOf("This role requires authorization to work in the United States and the ability to obtain a Secret clearance. Are you eligible for a security clearance?")).toBe("security_clearance_eligible");
+    expect(await keyOf("This position requires an active clearance. Are you authorized to work in the U.S. and do you hold an active clearance?")).toBe("AMBIGUOUS");
+  });
+
+  it("keeps work-authorization questions with no clearance word, and clearance-only questions, as before", async () => {
+    expect(await keyOf("Are you authorized to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("Will you require sponsorship now or in the future?")).toBe("requires_sponsorship");
+    expect(await keyOf("Employment Eligibility Information: Are you authorized to work in the United States for any employer?")).toBe("unrestricted_us_work_authorization");
+    for (const question of ["Are you eligible to work on projects requiring a security clearance?", "Do you have current clearance to work in the United States?"]) {
+      expect(["authorized_to_work", "unrestricted_us_work_authorization", "requires_sponsorship"], question).not.toContain(await keyOf(question));
+    }
+  });
+});

@@ -3,7 +3,7 @@ import { aiConsentTopic, anyEmployerAuthorizationQuestion, employerRelationshipQ
 import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
-import { mapStandardQuestion } from "./standard-question-mapper";
+import { mapStandardQuestion, namesClearanceWords, questionAfterRequirement } from "./standard-question-mapper";
 
 export interface SemanticQuestionMapper {
   map(question: string, context?: QuestionContext): Promise<QuestionMapping>;
@@ -43,6 +43,10 @@ const NOT_WORK_AUTHORIZATION = /\b(?:government|federal|public sector|dod|depart
 const AUTHORIZED_TO_WORK = /\b(?:legally )?authori[sz]ed to work\b|\bwork authori[sz]ation\b/i;
 // (Track 141) "Do you have current authorization to work in the United States?" (Invitation Homes, Workday); read like ELIGIBLE_TO_WORK, only when NOT_WORK_AUTHORIZATION does not veto.
 const AUTHORIZATION_TO_WORK = /\bauthori[sz]ation to work\b/i;
+// (Track 201) Work authorization in a place ("eligible to work in the United States"), not eligibility to work on a project or contract, which NOT_WORK_AUTHORIZATION vetoes.
+const WORK_IN_PLACE = /\b(?:eligible (?:to work|for (?:employment|work))|(?:able|permitted|entitled) to work|authori[sz]ation to work)\s+(?:in|within)\b/i;
+// (Track 201) The clearance facts a question naming a clearance may read instead of a work-authorization fact.
+const CLEARANCE_FACT_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["holds_security_clearance", "security_clearance_eligible", "security_clearance_ever_held", "security_clearance_ever_denied_or_revoked"]);
 // An export-control list that also asks for "work authorization" status (Muon Space, 2026-11-26) is the export-control question: the candidate's saved export-control status decides it, never work authorization.
 const EXPORT_CONTROL = /\bexport[- ]?control\w*|\bitar\b|\bu\.?\s?s\.? persons?\b/i;
 // Ashby's short-titled form: "Visa Support: Do you require any visa support to work in the U.S.?" (Track 22).
@@ -236,6 +240,8 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
 
     const anyEmployer = anyEmployerAuthorizationQuestion(trimmed);
     if (anyEmployer) {
+      // (Track 201) A clearance, level, or polygraph named anywhere (a heading included) is never answered from unrestricted authorization.
+      if (namesClearanceWords(trimmed)) return clearanceInsteadOfWorkAuthorization(trimmed, context);
       const countries = [context.countryCode, context.postingCountryCode].filter((code) => code !== undefined);
       if (anyEmployer !== "exact" || countries.some((code) => code.trim().toUpperCase() !== "US")) {
         return { status: "AMBIGUOUS", reason: "The unrestricted work authorization wording or country scope requires a direct answer." };
@@ -325,6 +331,8 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     }
 
     if (UNRESTRICTED_WORK.test(normalized)) {
+      // (Track 201) A clearance, level, or polygraph named anywhere (a heading included) is never answered from unrestricted authorization.
+      if (namesClearanceWords(trimmed)) return clearanceInsteadOfWorkAuthorization(trimmed, context);
       if (SPONSORSHIP.test(normalized) || NOT_WORK_AUTHORIZATION.test(normalized)) {
         return { status: "AMBIGUOUS", reason: "The unrestricted right-to-work question also asks about sponsorship, citizenship, government, or export-control matters; answer it directly." };
       }
@@ -350,7 +358,11 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       if (standard?.status === "MAPPED") return standard;
     }
 
-    const authorization = AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? (ELIGIBLE_TO_WORK.exec(normalized) ?? AUTHORIZATION_TO_WORK.exec(normalized)) : null);
+    // (Track 201) "Are you authorized to work in the U.S. and do you hold an active security clearance?": work authorization or sponsorship
+    // beside a clearance, a clearance level, or a polygraph is never answered from a work-authorization fact, and never from a clearance fact alone.
+    if (namesClearanceWords(trimmed) && namesWorkAuthorization(trimmed)) return clearanceInsteadOfWorkAuthorization(trimmed, context);
+
+    const authorization =AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? (ELIGIBLE_TO_WORK.exec(normalized) ?? AUTHORIZATION_TO_WORK.exec(normalized)) : null);
     const sponsorship = SPONSORSHIP.exec(normalized);
     // "Will you require sponsorship … or any immigration work authorization requiring …?" asks about sponsorship:
     // when both appear, the one asked first decides (an authorization question "… without the need for sponsorship" stays authorization).
@@ -743,6 +755,28 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
 function companyScope(context: QuestionContext): FactScope {
   const name = context.companyName ? normalizeCompanyName(context.companyName) : "";
   return name.length >= 1 && name.length <= 120 ? { kind: "company", name } : { kind: "global" };
+}
+
+/** (Track 201) Whether the text asks about work authorization, unrestricted or any-employer authorization, or sponsorship; eligibility or authorization to work that NOT_WORK_AUTHORIZATION vetoes (a project, a contract, a clearance) counts only when it names a place. */
+function namesWorkAuthorization(question: string): boolean {
+  const n = question.toLocaleLowerCase("en-US").replace(/\s+/g, " ");
+  if (anyEmployerAuthorizationQuestion(question) !== null || UNRESTRICTED_WORK.test(n) || AUTHORIZED_TO_WORK.test(n) || SPONSORSHIP.test(n)) return true;
+  return (ELIGIBLE_TO_WORK.test(n) || AUTHORIZATION_TO_WORK.test(n)) && (!NOT_WORK_AUTHORIZATION.test(n) || WORK_IN_PLACE.test(n));
+}
+
+/**
+ * (Track 201) A work-authorization, unrestricted or any-employer authorization, or sponsorship question that also names a clearance,
+ * a clearance level, or a polygraph. When a requirement sentence comes first and the question asked after it names no work
+ * authorization or sponsorship (Track 199's shape), the standard mapper reads that question, and only a clearance fact it maps to is
+ * kept ("This position requires U.S. work authorization and an active clearance. Do you hold an active clearance?"); anything else holds.
+ */
+function clearanceInsteadOfWorkAuthorization(question: string, context: QuestionContext): QuestionMapping {
+  const asked = questionAfterRequirement(question);
+  if (asked !== null && !namesWorkAuthorization(asked)) {
+    const mapping = mapStandardQuestion(asked, context);
+    if (mapping?.status === "MAPPED" && CLEARANCE_FACT_KEYS.has(mapping.key)) return mapping;
+  }
+  return { status: "AMBIGUOUS", reason: "(Track 201) The question asks about work authorization or sponsorship and also names a security clearance, a clearance level, or a polygraph, which work authorization alone does not settle; answer it directly." };
 }
 
 /** "Austin, TX" is US; "London, UK" is GB; a bare city ("Seattle") names no country. */

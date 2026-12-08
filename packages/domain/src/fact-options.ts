@@ -163,15 +163,18 @@ const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout re
 // Information", whose description holds the question), alone or after the short heading the collector puts in front.
 const ANY_EMPLOYER_QUESTION = /^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work (?:in|within) (?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?) for any employer\??$/;
 const ANY_EMPLOYER_STEM = /\bauthori[sz]ed to work\b.*\bfor any employer\b/;
+// (Track 201) A clearance, a clearance level (Secret, TS, SCI, public trust), or a polygraph named anywhere, a heading included: never the exact wording.
+const CLEARANCE_NAMED = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trust\b|\bpolygraph\b|\bpoly\b/;
 
 /**
  * The exact any-employer authorization wording, and near misses that cannot use ordinary authorization. (Track 199)
  * "Are you authorized to work in the United States for any employer?" (alone or after a short heading) is exact too;
  * any other wording of authorization "for any employer" is a near miss.
+ * (Track 201) The exact wording after a heading that names a clearance, a clearance level, or a polygraph is a near miss.
  */
 export function anyEmployerAuthorizationQuestion(question: string): "exact" | "ambiguous" | null {
   const text = optionKey(question).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
-  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text)) return "exact";
+  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text)) return CLEARANCE_NAMED.test(text) ? "ambiguous" : "exact";
   return UNRESTRICTED_AUTHORIZATION_STEM.test(text) || ANY_EMPLOYER_STEM.test(text) ? "ambiguous" : null;
 }
 

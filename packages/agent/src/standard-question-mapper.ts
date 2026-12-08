@@ -194,6 +194,16 @@ function askedAfterRequirement(text: string): string | null {
   return match[2]!;
 }
 
+/** (Track 201) The Yes/No question asked after a requirement sentence (Track 199's shape, after a short heading), or null. */
+export function questionAfterRequirement(question: string): string | null {
+  return askedAfterRequirement(question.trim().replace(HEADING, ""));
+}
+
+/** (Track 201) Whether the text names a clearance, a clearance level (Secret, TS, SCI, public trust), or a polygraph (`CLEARANCE_WORDS`). */
+export function namesClearanceWords(question: string): boolean {
+  return CLEARANCE_WORDS.test(question.replace(/’/g, "'").toLocaleLowerCase("en-US").replace(/\s+/g, " "));
+}
+
 export function mapStandardQuestion(question: string, context: QuestionContext): QuestionMapping | null {
   let prepared = prepare(question.trim().replace(HEADING, ""), context);
   let matched = groupsOf(prepared);
