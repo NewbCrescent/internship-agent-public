@@ -163,6 +163,19 @@ const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout re
 // Information", whose description holds the question), alone or after the short heading the collector puts in front.
 const ANY_EMPLOYER_QUESTION = /^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work (?:in|within) (?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?) for any employer\??$/;
 const ANY_EMPLOYER_STEM = /\bauthori[sz]ed to work\b.*\bfor any employer\b/;
+// (Track 203) A legal adverb between "to" and "work" ("authorized to legally work", "eligible to lawfully work", "able to legally work",
+// "authorization to legally work"): moved in front of the wording ("legally authorized to work") or dropped after a noun ("authorization to work"),
+// so every work-authorization rule reads it exactly as the plain wording it already knows. A closed list: other adverbs ("only", "permanently") change the proposition.
+const WORK_ADVERB_STATE = /\b(authori[sz]ed|eligible|able|permitted|entitled)\s+to\s+(?:legally|lawfully)\s+work\b/gi;
+const WORK_ADVERB_NOUN = /\b(authori[sz]ation|right|permission|eligibility)\s+to\s+(?:legally|lawfully)\s+work\b/gi;
+
+/** (Track 203) The question with a legal adverb between "to" and "work" moved to the plain work-authorization wording; any other text unchanged. */
+export function plainWorkAuthorizationWording(question: string): string {
+  return question
+    .replace(WORK_ADVERB_STATE, (_match: string, word: string, offset: number, whole: string) =>
+      /\blegally\s+$/i.test(whole.slice(0, offset)) ? `${word} to work` : `legally ${word} to work`)
+    .replace(WORK_ADVERB_NOUN, "$1 to work");
+}
 // (Track 201) A clearance, a clearance level (Secret, TS, SCI, public trust), or a polygraph named anywhere, a heading included: never the exact wording.
 const CLEARANCE_NAMED = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trust\b|\bpolygraph\b|\bpoly\b/;
 
@@ -171,9 +184,10 @@ const CLEARANCE_NAMED = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trus
  * "Are you authorized to work in the United States for any employer?" (alone or after a short heading) is exact too;
  * any other wording of authorization "for any employer" is a near miss.
  * (Track 201) The exact wording after a heading that names a clearance, a clearance level, or a polygraph is a near miss.
+ * (Track 203) A legal adverb between "to" and "work" ("authorized to legally work") is read as the plain wording first (`plainWorkAuthorizationWording`).
  */
 export function anyEmployerAuthorizationQuestion(question: string): "exact" | "ambiguous" | null {
-  const text = optionKey(question).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
+  const text = optionKey(plainWorkAuthorizationWording(question)).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
   if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text)) return CLEARANCE_NAMED.test(text) ? "ambiguous" : "exact";
   return UNRESTRICTED_AUTHORIZATION_STEM.test(text) || ANY_EMPLOYER_STEM.test(text) ? "ambiguous" : null;
 }

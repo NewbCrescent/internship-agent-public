@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { aiConsentTopic, anyEmployerAuthorizationQuestion, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { aiConsentTopic, anyEmployerAuthorizationQuestion, plainWorkAuthorizationWording, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
@@ -33,8 +33,26 @@ const OTHER_ORGANIZATION = [
   /\b(?:an?|any)\s+(?:active\s+|current\s+|former\s+)?(?!(?:U\.?S\.?A?\.?|US|Federal|State|Government)(?![A-Za-z]))[A-Z][A-Za-z0-9.&'’-]*\s+(?:employee|team member|associate)s?\b/
 ];
 const COURSEWORK = /\b(?:relevant|related|completed|applicable)\s+(?:course\s*work|courses|classes)\b|\bcourse\s*work\b|\b(?:courses|classes)\s+(?:that\s+)?(?:you(?:'ve|\s+have)?\s+)?(?:taken|completed)\b|\b(?:which|what|list(?:\s+any)?)\s+(?:relevant\s+)?(?:courses|classes)\b/i;
-// Grades, GPA, transcripts, credit counts, and non-academic courses are never answered with the course list.
-const NOT_COURSEWORK = /\b(?:gpa|grade|grades|graded|grading|grade\s+point|marks?|scores?|transcripts?|credits?|units|honou?rs|online|certifications?|certificates?|bootcamps?|training)\b/i;
+// Grades, GPA, transcripts, credit counts, amounts ("what amount", "how many"), courses tutored or taught (Track 203), and non-academic courses are never answered with the course list.
+const NOT_COURSEWORK = /\b(?:gpa|grade|grades|graded|grading|grade\s+point|marks?|scores?|transcripts?|credits?|units|honou?rs|online|certifications?|certificates?|bootcamps?|training|amount|how many|tutor\w*|ta['’]?d|teaching assistan\w*|taught|teach(?:ing)?)\b/i;
+// (Track 203) relevant_coursework is the list of courses: a Yes/No question that only mentions coursework ("Have you used a backend language …? Experience
+// through coursework … qualifies.") does not ask for it, unless it also asks to list or name courses ("… If so, please list the courses.").
+const COURSE_LIST_REQUEST = /\b(?:list|name|which|what|specify|provide|share)\b/;
+// (Track 203) A Yes/No question about having completed an amount of study ("Have you completed at least 2 years of undergraduate coursework?",
+// "… four semesters of college?", "… at least 60 credit hours?"). It is never the course list, and no saved fact settles it: time since the start of
+// study is not completed study (a leave, part-time terms), and too little time is not a No (transfer, AP, or dual-enrollment credit). Track 169's
+// term-standing rule, earlier in map(), still answers "completed N years" when the posting states a summer term.
+const STUDY_COUNT = String.raw`(?:\d{1,3}|one|two|three|four|five|six|seven|eight)\s*\+?\s*(?:or more\s+)?`;
+const STUDY_AMOUNT = new RegExp([
+  String.raw`\b${STUDY_COUNT}(?:full[- ]time\s+|full\s+|academic\s+)?(?:years?|semesters?|quarters?|terms?|units?)\s+(?:of|at|in)\s+(?:(?!experience\b|work\b|employment\b)[a-z'’-]+\s+){0,2}?(?:course\s*work|courses|classes|college|university|undergraduate|undergrad|study|studies|school(?:ing)?|education|degree|program|academics?)\b`,
+  String.raw`\b${STUDY_COUNT}(?:college|university|undergraduate|academic)\s+(?:years?|semesters?|quarters?|terms?)\b`,
+  String.raw`\b${STUDY_COUNT}(?:(?:college|university|undergraduate|academic|transferable|semester|quarter)\s+)?(?:credits?|credit[- ]hours?|semester[- ]hours?|quarter[- ]hours?)\b`
+].join("|"));
+// Study still ahead ("one semester of school remaining after the internship", "returning to school") is another question.
+const STUDY_AHEAD = /\b(?:remaining|remain|left|return\w*|continu\w*|(?:after|following) (?:the|this|your) internship|post[- ]internship)\b/;
+const STUDY_AMOUNT_HOLD = "(Track 203) The question asks whether you completed an amount of study (years, semesters, or credits); your saved course list does not answer it and no saved answer settles it, so answer it directly.";
+// (Track 203) The question inside the planner's pause wrapper ('How should "…" be answered? AI review: …'), which is what answering a pause maps.
+const PAUSE_WRAPPER = /^how should "(.+?)" be answered\?/;
 // "Are you legally eligible for employment in the United States?" (Track 62) is work authorization; eligibility for work-study is not.
 // (Track 141) "Are you legally entitled to work in the country the job is located in ?" (Member Solutions, Workday).
 const ELIGIBLE_TO_WORK = /\b(?:legally )?eligible (?:to work|for (?:employment|work(?![- ]?study)))\b|\blegally (?:able|permitted) to work\b|\b(?:legally )?entitled to work\b/i;
@@ -161,8 +179,11 @@ const TEST_SECTION = /\b(?:math\w*|verbal|reading|writing|ebrw|evidence|english|
 
 export class DeterministicQuestionMapper implements SemanticQuestionMapper {
   async map(question: string, context: QuestionContext = {}): Promise<QuestionMapping> {
-    const trimmed = question.trim();
+    // (Track 203) "authorized to legally work" reads as "legally authorized to work" in every rule below (and in the recursive reading of a question after a heading).
+    const trimmed = plainWorkAuthorizationWording(question.trim());
     const normalized = trimmed.toLocaleLowerCase("en-US").replace(/\s+/g, " ");
+    const wrapped = PAUSE_WRAPPER.exec(normalized);
+    const asked = wrapped ? wrapped[1]! : normalized;
 
     // (Track 92b) A label naming pronouns takes the saved pronouns only when it is the candidate's own pronoun question
     // (isOwnPronounsQuestion's anchored allow-list, "gender pronouns" wordings included); any other (another person's,
@@ -220,6 +241,11 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
           explanation: "(Track 169) Class standing at the start of the posting's stated summer term, built from this application's graduation date."
         };
       }
+    }
+
+    // (Track 203) A Yes/No question about a completed amount of study waits for the candidate (never the course list, never derived).
+    if (STUDY_AMOUNT.test(asked) && ASKS_YES_NO.test(asked) && !STUDY_AHEAD.test(asked)) {
+      return { status: "AMBIGUOUS", reason: STUDY_AMOUNT_HOLD };
     }
 
     // (Track 169, the candidate's decision 2026-12-05: "no relationships with any company, [current venture] answer is no") Relationships
@@ -727,7 +753,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       };
     }
 
-    if (COURSEWORK.test(normalized) && !NOT_COURSEWORK.test(normalized)) {
+    if (COURSEWORK.test(normalized) && !NOT_COURSEWORK.test(normalized) && !(ASKS_YES_NO.test(asked) && !COURSE_LIST_REQUEST.test(asked))) {
       return {
         status: "MAPPED",
         key: "relevant_coursework",

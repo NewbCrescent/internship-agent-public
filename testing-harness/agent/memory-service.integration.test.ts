@@ -467,6 +467,8 @@ describe("company-, country-, and protected-scoped answers", () => {
       fact: { key: "relevant_coursework", source: "user", scope: { kind: "global" } }
     });
     expect(resolved.status === "RESOLVED" && resolved.fact.sourceDetail.question).toContain("Candidate-confirmed from transcript");
+    // (Track 203) A Yes/No question about completed years of coursework is never answered with the course list.
+    expect(await resolveCandidateQuestion("Have you completed at least 2 years of undergraduate coursework?", { postingCountryCode: "US" }, { database })).toMatchObject({ status: "AMBIGUOUS" });
     expect(await resolveCandidateQuestion("What is your GPA?", {}, { database })).toMatchObject({ status: "UNMAPPED" });
 
     expect(await answerCandidateQuestion({ question: "Relevant coursework", answer: "Something typed", remember: true, context: {} }, { database }))
@@ -780,6 +782,12 @@ describe("standard legal and background answers (fictional answers)", () => {
       save(database, "requires_sponsorship", false, { kind: "country", code: "US" });
       return database;
     }
+
+    it("(Track 203) answers \"authorized to legally work\" from the saved U.S. answer", async () => {
+      const database = authorizationWorkspace();
+      expect(await resolve(database, "Are you authorized to legally work in the US?", postingQuestionContext(usPosting))).toMatchObject({ status: "RESOLVED", displayAnswer: "Yes", fact: { key: "authorized_to_work" } });
+      database.close();
+    });
 
     it("takes the country from a one-country posting, and pauses for several or none", async () => {
       const database = authorizationWorkspace();
