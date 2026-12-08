@@ -39,6 +39,8 @@ export type FieldResolution =
       neverHeldClearance?: true;
       /** (Track 180) a U.S. work-authorization Yes whose candidate saved No to U.S. sponsorship; it may pick the one denial of a list whose options are all sponsorship answers. */
       usNoSponsorship?: true;
+      /** (Track 205) a saved highest education level whose candidate saved Yes to full-time enrollment; a label telling a current student to select the highest degree received may then decide (fact-options.ts highestEducationOption). */
+      currentlyEnrolled?: true;
     }
   | { status: "NEEDS_INPUT"; key: string | null; scope: string | null }
   | {
@@ -1003,6 +1005,7 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
     regionCode: profileRegionCode(inputs.profile.addressRegion),
     window: inputs.availability,
     citizen: resolution.usCitizen === true,
+    enrolled: resolution.currentlyEnrolled === true,
     graduationAhead
   }) : null;
   if (picked) return { fieldId: field.id, action: "choose", value: picked.option, basis, reason: picked.reason, pause: null };

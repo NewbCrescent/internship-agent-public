@@ -149,6 +149,17 @@ export function usNoSponsorshipSettles(database: DatabaseSync, candidateId: stri
   return sponsorship !== null && sponsorship.value === false && sponsorship.source === "user" && sponsorship.reusePolicy === "auto";
 }
 
+/**
+ * (Track 205) Whether the candidate's saved Yes to full-time enrollment settles a highest-education label's own rule for a current
+ * student ("If currently enrolled, please select the highest degree received."): the fact is the saved highest_education_completed,
+ * and the current global `enrolled_full_time` fact is a Yes the candidate saved for automatic reuse. A narrow mirror of `usCitizenSettles`.
+ */
+export function currentlyEnrolledSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact): boolean {
+  if (fact.key !== "highest_education_completed") return false;
+  const enrolled = getCurrentFact(database, candidateId, "enrolled_full_time", { kind: "global" });
+  return enrolled !== null && enrolled.value === true && enrolled.source === "user" && enrolled.reusePolicy === "auto";
+}
+
 /** (Track 89) Whether a saved on-site Yes may pick a "Yes, I will relocate …" option: the posting's one stated country is the U.S. and the candidate saved a U.S.-wide relocation Yes for automatic reuse. */
 export function usRelocationSettles(database: DatabaseSync, candidateId: string, fact: CandidateFact, context: QuestionContext): boolean {
   if (fact.key !== "work_arrangement" || fact.value !== true) return false;

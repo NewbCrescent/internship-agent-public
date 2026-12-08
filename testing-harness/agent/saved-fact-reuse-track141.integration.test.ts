@@ -262,3 +262,67 @@ describe("(Track 141) the stop re-check settles a timed-out fill from the profil
     ws.database.close();
   });
 });
+
+// (Track 205) A label telling a current student to select the highest degree received, modelled on a stored pause captured
+// 2026-12-08 (read-only); every name and date is fictional.
+const COOPER_LABEL = "What is the highest degree or level of education you have completed? If currently enrolled, please select the highest degree received.";
+const CENSUS_LABEL = "What is the highest degree or level of school you have completed? If currently enrolled, mark the previous grade or highest degree received.";
+const COOPER_OPTIONS = [
+  "Select One", "None completed", "Primary to 8th grade", "Some high school, no diploma", "High school graduate, diploma, or equivalent (GED)",
+  "Some college credit, no degree", "Trade/technical/vocational training", "Associate degree", "Bachelor's degree", "Master's degree",
+  "Professional degree", "Doctorate degree"
+];
+const OBTAINED_LABEL = "What is the highest level of education you have obtained?";
+const OBTAINED_OPTIONS = ["Select One", "Less than High School", "High School diploma or equivalent", "Some College, no degree", "Associate's Degree", "Bachelor's Degree", "Master's Degree", "Doctoral (JD, MD, PhD)"];
+
+function saveEducationFacts(database: DatabaseSync, enrolledFullTime: boolean) {
+  saveFact(database, { key: "graduation_date", scope: { kind: "global" }, value: "2032-05-15" });
+  saveFact(database, {
+    key: "highest_education_completed", scope: { kind: "global" }, value: "High School Diploma",
+    sourceDetail: { kind: "remembered_answer", question: HIGHEST_RECEIVED }
+  });
+  saveFact(database, { key: "enrolled_full_time", scope: { kind: "global" }, value: enrolledFullTime, reusePolicy: "auto" });
+}
+
+describe("(Track 205) a highest-education label telling a current student to select the highest degree received", () => {
+  const mapper = new DeterministicQuestionMapper();
+  const us = { postingCountryCode: "US" };
+
+  it("maps the instruction wordings to highest_education_completed, never a degree pursued", async () => {
+    for (const question of [COOPER_LABEL, CENSUS_LABEL]) {
+      expect(await mapper.map(question, us)).toMatchObject({ status: "MAPPED", key: "highest_education_completed", scope: { kind: "global" } });
+    }
+    expect(await mapper.map("What is the highest degree you are pursuing? If currently enrolled, select the highest degree received.", us)).not.toMatchObject({ key: "highest_education_completed" });
+  });
+
+  it("answers the high-school diploma option when the candidate saved full-time enrollment, and holds a label that states no rule", async () => {
+    const ws = workspace();
+    saveEducationFacts(ws.database, true);
+    const held = await heldRun(ws, [
+      questionPause(COOPER_LABEL, "cooper", { options: COOPER_OPTIONS }),
+      questionPause(OBTAINED_LABEL, "obtained", { options: OBTAINED_OPTIONS })
+    ]);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["cooper", "saved_fact"]]);
+    expect(dry.refreshed).toEqual([{ index: 1, label: OBTAINED_LABEL }]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    const pauses = getBrowserRun(ws.database, held.id)!.pauses;
+    expect(pauses[0]).toMatchObject({ status: "answered", answer: "High school graduate, diploma, or equivalent (GED)", suggestedKey: "highest_education_completed", suggestedScope: "global" });
+    expect(pauses[1]).toMatchObject({ status: "open", answer: null, suggestedKey: "highest_education_completed", heldByRule: true });
+    ws.database.close();
+  });
+
+  it("holds the instruction label by rule when the candidate saved No to full-time enrollment", async () => {
+    const ws = workspace();
+    saveEducationFacts(ws.database, false);
+    const held = await heldRun(ws, [questionPause(COOPER_LABEL, "cooper", { options: COOPER_OPTIONS })]);
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches).toEqual([]);
+    expect(dry.refreshed).toEqual([{ index: 0, label: COOPER_LABEL }]);
+
+    await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "open", answer: null, suggestedKey: "highest_education_completed", heldByRule: true });
+    ws.database.close();
+  });
+});

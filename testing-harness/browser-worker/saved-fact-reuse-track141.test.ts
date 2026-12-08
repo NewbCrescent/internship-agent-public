@@ -110,3 +110,42 @@ describe("(Track 141) a graduation list whose only fitting option is a bare Othe
     expect(decision).toMatchObject({ action: "choose", value: "Other", basis: { kind: "fact", key: "graduation_date" } });
   });
 });
+
+describe("(Track 205) a highest-education label telling a current student to select the highest degree received", () => {
+  const COOPER_LABEL = "What is the highest degree or level of education you have completed? If currently enrolled, please select the highest degree received.";
+  const COOPER_OPTIONS = [
+    "Select One", "None completed", "Primary to 8th grade", "Some high school, no diploma", "High school graduate, diploma, or equivalent (GED)",
+    "Some college credit, no degree", "Trade/technical/vocational training", "Associate degree", "Bachelor's degree", "Master's degree",
+    "Professional degree", "Doctorate degree"
+  ];
+  const OBTAINED_LABEL = "What is the highest level of education you have obtained?";
+  const OBTAINED_OPTIONS = ["Select One", "Less than High School", "High School diploma or equivalent", "Some College, no degree", "Associate's Degree", "Bachelor's Degree", "Master's Degree", "Doctoral (JD, MD, PhD)"];
+  const enrolled: FieldResolution = { status: "RESOLVED", key: "highest_education_completed", scope: "global", display: "High School Diploma", value: "High School Diploma", currentlyEnrolled: true };
+
+  it("chooses the one high-school diploma option when the candidate saved full-time enrollment and graduation is ahead", () => {
+    const decision = decide({ id: "q", label: COOPER_LABEL, kind: "select", required: true, options: COOPER_OPTIONS }, enrolled, AHEAD);
+    expect(decision).toMatchObject({ action: "choose", value: "High school graduate, diploma, or equivalent (GED)", basis: { kind: "fact", key: "highest_education_completed" } });
+  });
+
+  it("holds by rule without a saved full-time enrollment, never echoing the level", () => {
+    const decision = decide({ id: "q", label: COOPER_LABEL, kind: "select", required: true, options: COOPER_OPTIONS }, highest, AHEAD);
+    expect(decision.action).toBe("pause");
+    expect(decision.pause?.heldByRule).toBe(true);
+    expect(decision.pause?.question).not.toContain("High School Diploma");
+  });
+
+  it("holds by rule once graduation has passed", () => {
+    const decision = decide({ id: "q", label: COOPER_LABEL, kind: "select", required: true, options: COOPER_OPTIONS }, enrolled, PASSED);
+    expect(decision.action).toBe("pause");
+    expect(decision.pause?.heldByRule).toBe(true);
+  });
+
+  it("holds by rule on labels that state no rule for a current student", () => {
+    const obtained = decide({ id: "q", label: OBTAINED_LABEL, kind: "select", required: true, options: OBTAINED_OPTIONS }, enrolled, AHEAD);
+    expect(obtained.action).toBe("pause");
+    expect(obtained.pause?.heldByRule).toBe(true);
+    const meals = decide({ id: "q", label: QUESTION, kind: "select", required: true, options: MEALS }, enrolled, AHEAD);
+    expect(meals.action).toBe("pause");
+    expect(meals.pause?.heldByRule).toBe(true);
+  });
+});

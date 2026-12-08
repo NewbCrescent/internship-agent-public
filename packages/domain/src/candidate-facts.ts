@@ -84,15 +84,36 @@ const HIGHEST_EDUCATION_ASKED = /\bhighest (?:level of )?(?:education(?:al)?(?: 
 const EDUCATION_COMPLETED = /\b(?:completed|received|earned|attained|obtained|achieved)\b/;
 const EDUCATION_NOT_YET = /\b(?:pursu\w*|in progress|working (?:towards?|on)|enrolled|currently (?:attending|studying)|will (?:have|be|hold|receive|complete|earn)|expect\w*|anticipat\w*|plan(?:ned)? to|upon|once you|by the (?:start|time)|at the (?:start|time) of|after (?:you )?graduat\w*)\b/;
 
+/** The text the highest-education readers compare: NFKC, lower case, straight apostrophes, whitespace collapsed. */
+function educationQuestionText(question: string): string {
+  return question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’ʼ]/g, "'").replace(/\s+/g, " ").trim();
+}
+
+// (Track 205) The instruction a highest-education question may give a current student ("If currently enrolled, please select the
+// highest degree received.", Cooper Standard 2026-12-08; the U.S. Census wording "If currently enrolled, mark the previous grade or
+// highest degree received."): the label's own rule for answering, not a degree in progress.
+const ENROLLED_HIGHEST_RECEIVED = /\bif (?:you are |you're )?(?:currently |presently |now )?(?:enrolled|attending|in school|a (?:current )?student)(?: in (?:school|college|a (?:college|university|degree program)))?,? (?:please )?(?:select|choose|mark|indicate|pick) (?:the |your )?(?:previous grade or )?highest (?:degree|diploma|level(?: of education)?)(?: or (?:diploma|degree))? (?:that )?(?:you have |you've )?(?:received|completed|earned|attained|obtained|awarded)\b[.!]?/;
+
+/**
+ * (Track 205) Whether a highest-education label tells a current student to select the highest degree (or diploma, or level)
+ * received, completed, earned, attained, obtained, or awarded.
+ */
+export function highestEducationEnrolledInstruction(question: string): boolean {
+  return ENROLLED_HIGHEST_RECEIVED.test(educationQuestionText(question));
+}
+
 /**
  * (Track 141) Whether a question asks for the highest level of education the candidate has completed or received
  * ("What is your highest level of education completed?", "What is the highest level of education you've received?"),
  * never a degree pursued, expected, or held at a later time.
+ * (Track 205) A current-student instruction to select the highest degree received is removed before the in-progress check and counts as the completed sense.
  */
 export function isHighestEducationCompletedQuestion(question: string): boolean {
-  const text = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’ʼ]/g, "'").replace(/\s+/g, " ").trim();
+  const text = educationQuestionText(question);
   if (text.length === 0 || text.length > 400) return false;
-  return HIGHEST_EDUCATION_ASKED.test(text) && EDUCATION_COMPLETED.test(text) && !EDUCATION_NOT_YET.test(text);
+  const instructed = ENROLLED_HIGHEST_RECEIVED.test(text);
+  const asked = instructed ? text.replace(new RegExp(ENROLLED_HIGHEST_RECEIVED.source, "g"), " ") : text;
+  return HIGHEST_EDUCATION_ASKED.test(asked) && (instructed || EDUCATION_COMPLETED.test(asked)) && !EDUCATION_NOT_YET.test(asked);
 }
 
 export const factDefinitions = {

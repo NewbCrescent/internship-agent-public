@@ -1,3 +1,4 @@
+import { highestEducationEnrolledInstruction } from "./candidate-facts";
 import { isDeclineOption } from "./decline-option";
 import { booleanOption } from "./standard-answers";
 import { startDateSessionOption, type AvailabilityWindow } from "./term-availability";
@@ -30,6 +31,7 @@ import { startDateSessionOption, type AvailabilityWindow } from "./term-availabi
  * role's own location in a relocation question, and the saved test's own score scale. (Track 141) A graduation list
  * whose every term leaves out the saved date takes its one bare "Other", and a saved highest education level picks the
  * one high-school diploma option only while the run's graduation date is ahead and no partial-college option is offered.
+ * (Track 205) A list that also offers a partial-college option takes it only when the label tells a current student to select the highest degree received and the candidate saved Yes to full-time enrollment.
  * Each rule returns null rather than guess, so the field pauses.
  */
 
@@ -70,6 +72,8 @@ export type FactOptionContext = {
   window?: AvailabilityWindow;
   /** (Track 141) the run profile's graduation date is after today, so a saved high-school level is still the highest completed. */
   graduationAhead?: boolean;
+  /** (Track 205) the resolution carries a saved Yes to full-time enrollment (currentlyEnrolledSettles), so a label's own rule for a current student may decide. */
+  enrolled?: boolean;
 };
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -805,14 +809,23 @@ const PARTIAL_COLLEGE = /\bsome (?:college|university|post-?secondary|higher edu
 
 /**
  * (Track 141) The one option naming a saved highest education level: today only "High School Diploma", only while the run's
- * graduation date is ahead, and never on a list that also offers a partial-college option. Null otherwise (the field pauses).
+ * graduation date is ahead. (Track 205) A list that also offers a partial-college option is decided only by the label's own rule:
+ * when it tells a current student to select the highest degree received (highestEducationEnrolledInstruction) and the candidate
+ * saved Yes to full-time enrollment, the partial-college options name no degree received and are set aside. Null otherwise, and
+ * whenever not exactly one high-school diploma option is offered (the field pauses).
  */
-export function highestEducationOption(value: string, options: readonly string[], graduationAhead: boolean): string | null {
+export function highestEducationOption(value: string, options: readonly string[], graduationAhead: boolean, rule: { question?: string; enrolled?: boolean } = {}): string | null {
   if (value !== "High School Diploma" || !graduationAhead) return null;
   const rows = options.map((option) => ({ option, key: optionKey(option) }));
-  if (rows.some(({ key }) => PARTIAL_COLLEGE.test(key))) return null;
+  const instructed = rule.enrolled === true && rule.question !== undefined && highestEducationEnrolledInstruction(rule.question);
+  if (!instructed && rows.some(({ key }) => PARTIAL_COLLEGE.test(key))) return null;
   const hits = rows.filter(({ key }) => HIGH_SCHOOL_OPTION.test(key) && !HIGH_SCHOOL_PARTIAL.test(key));
   return hits.length === 1 ? hits[0]!.option : null;
+}
+
+/** (Track 205) Whether a list offers an option a current university student could also take as their highest level. */
+function offersPartialCollege(options: readonly string[]): boolean {
+  return options.some((option) => PARTIAL_COLLEGE.test(optionKey(option)));
 }
 
 /** (Track 124) a graduation date asked for a master's or doctoral degree is not a bachelor's student's saved graduation date. */
@@ -943,8 +956,14 @@ export function factOption(key: string, value: boolean | string, options: readon
     return option ? { option, reason: `Your saved number of previous internships falls in "${option}".` } : null;
   }
   if (key === "highest_education_completed" && typeof value === "string") {
-    const option = highestEducationOption(value, options, context.graduationAhead === true);
-    return option ? { option, reason: "Your saved highest level of education completed, while your graduation date is still ahead." } : null;
+    const option = highestEducationOption(value, options, context.graduationAhead === true, { question: context.question, enrolled: context.enrolled === true });
+    if (!option) return null;
+    return {
+      option,
+      reason: offersPartialCollege(options)
+        ? "Your saved highest level of education completed: the question tells a current student to select the highest degree received, you saved that you are enrolled full-time, and your graduation date is still ahead."
+        : "Your saved highest level of education completed, while your graduation date is still ahead."
+    };
   }
   return null;
 }
