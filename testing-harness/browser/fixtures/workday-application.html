@@ -267,11 +267,11 @@
           ${state.education.map(educationPanel).join("")}
           <button type="button" data-add="education">Add Another</button>
         </section>
-        <h3>Resume/CV</h3>
+        ${drops ? dropsMarkup() : `<h3>Resume/CV</h3>
         ${gaps
           ? `<div data-automation-id="formField-"><label>Upload a file (5MB max)</label><input type="file" data-automation-id="file-upload-input-ref" aria-required="true" style="display:none">${resumeStatus()}</div>`
           : `<input type="file" data-automation-id="file-upload-input-ref" style="display:none">
-        ${resumeStatus()}`}`,
+        ${resumeStatus()}`}`}`,
       () => `
         <div data-automation-id="formField-whyUs"><label for="why">Why do you want to work at Fixture Aerospace?*</label><textarea id="why"></textarea></div>
         ${text("formField-gradYear", "Graduation year*", "number")}
@@ -360,6 +360,27 @@
         : `<div data-automation-id="errorMessage" role="alert">Your document can't be uploaded.</div>`;
       return `<div id="resume-status">${status || "No file"}</div>`;
     };
+    // (Track 207) ?drops=resume-first|other-first|bare: modelled on GDIT <run id>, Proofpoint <run id> / <run id> and Camping
+    // World <run id> (2026-11-30 to 2026-12-05), whose My Experience recorded two file drops in `formField-` containers with an
+    // empty suffix, a required one labelled "Upload a file (5MB max)" and an optional one; no DOM was captured, so the section
+    // markup (a role="group" labelled by its heading, a drop zone with "or drag files here" and a "Select files" button) is
+    // assumed. resume-first: a required drop in "Resume/CV", then an optional drop in "Additional Documents". other-first: a
+    // required drop in "Cover Letter", then an optional drop in "Resume/CV". bare: the same two drops with no section heading.
+    // Only the drop marked data-drop="resume" counts as the resume (state.resumes); a file in another drop goes to
+    // state.otherDrops as "<drop>:<file>".
+    const drops = params.get("drops");
+    const dropField = (key, required) => `
+      <div data-automation-id="formField-"><label>Upload a file (5MB max)</label>
+        <div data-automation-id="file-upload-drop-zone"><p>or drag files here</p><button type="button" data-automation-id="select-files">Select files</button>
+          <input type="file" data-automation-id="file-upload-input-ref" data-drop="${key}"${required ? ' aria-required="true"' : ""} style="display:none"></div>
+        ${key === "resume" ? resumeStatus() : ""}</div>`;
+    const dropGroup = (title, body) => {
+      const id = `${title.replace(/[^A-Za-z]+/g, "-")}-section`;
+      return `<div role="group" aria-labelledby="${id}"><h3 id="${id}">${title}</h3>${body}</div>`;
+    };
+    const dropsMarkup = () => drops === "other-first" ? dropGroup("Cover Letter", dropField("cover", true)) + dropGroup("Resume/CV", dropField("resume", false))
+      : drops === "bare" ? dropField("resume", true) + dropField("additional", false)
+      : dropGroup("Resume/CV", dropField("resume", true)) + dropGroup("Additional Documents", dropField("additional", false));
 
     /** Saves typed history values before any re-render, as Workday keeps them. */
     function syncHistory() {
@@ -744,6 +765,11 @@
     document.addEventListener("change", (event) => {
       if (event.target.matches('input[data-automation-id="file-upload-input-ref"]') && event.target.files[0]) {
         const name = event.target.files[0].name;
+        // (Track 207) ?drops: a file in a drop outside the Resume/CV section is recorded apart and never counts as the resume.
+        if (event.target.dataset.drop && event.target.dataset.drop !== "resume") {
+          (state.otherDrops ??= []).push(`${event.target.dataset.drop}:${name}`);
+          return;
+        }
         const redraw = () => { const status = document.getElementById("resume-status"); if (status) status.outerHTML = resumeStatus(); };
         if (uploadMode) {
           // ?upload: the file loads for 2.5 s, then is attached (slow) or refused (fail).

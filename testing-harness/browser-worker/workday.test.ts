@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyWorkdayAccountMessage,
   FieldUnfillable,
+  isGenericUploadLabel,
   isWorkdayClosedPostingText,
   isWorkdayLoadFailure,
   isWorkdayMaintenancePage,
@@ -18,6 +19,9 @@ import {
   workdayBoxKeptOnlyDigits,
   workdayErrorFieldIds,
   workdayErrorPauses,
+  workdayResumeAttached,
+  workdayUploadSectionRole,
+  workdayUploadSections,
   workdayUploadState,
   WORKDAY_RECOVERY_PATTERNS,
   WORKDAY_TEXT_NOT_KEPT_REASON,
@@ -357,6 +361,83 @@ describe("Workday's My Experience resume upload with a generic label (littelfuse
     }
     const withResume = form(upload("file-upload-input-ref", "Resume/CV", false), generic);
     expect(markWorkdayResumeUpload("My Experience", withResume)).toBe(withResume);
+  });
+});
+
+describe("(Track 207) Workday's My Experience file drops read with their section headings (GDIT, Proofpoint, Camping World, 2026-11-30 to 2026-12-05)", () => {
+  const upload = (id: string, label: string, required = true) => ({ id, label, kind: "file" as const, required });
+  const form = (...fields: RecognizedForm["fields"]): RecognizedForm => ({ url: FORM.url, title: "Apply", fields });
+  const plan = (marked: RecognizedForm) => planAutofill(marked, { profile: {}, resolutions: new Map(), packageAnswers: [], variantId: "variant-1" });
+  const GENERIC = "Upload a file (5MB max)";
+
+  it("reads Workday's drop-zone wording as generic upload wording, never a named document", () => {
+    for (const label of [GENERIC, "Upload a file*", "or drag files here", "Drag and drop files here", "Drop files here or Select files", "Select files", "Attach files"]) {
+      expect(isGenericUploadLabel(label), label).toBe(true);
+    }
+    for (const label of ["Cover Letter", "Upload your transcript", "Resume/CV", "Portfolio", "formField-"]) expect(isGenericUploadLabel(label), label).toBe(false);
+  });
+
+  it("tells resume, other-document, and unknown section headings apart", () => {
+    for (const heading of ["Resume/CV", "Resume", "CV", "Curriculum Vitae", "Résumé"]) expect(workdayUploadSectionRole(heading), heading).toBe("resume");
+    for (const heading of ["Cover Letter", "Transcript", "Unofficial Transcripts", "Portfolio", "Additional Documents", "Supporting Documents", "Writing Sample", "Other Attachments"]) {
+      expect(workdayUploadSectionRole(heading), heading).toBe("other");
+    }
+    for (const heading of ["", undefined, null, "Attachments", "Skills", "Resume and Cover Letter"]) expect(workdayUploadSectionRole(heading), String(heading)).toBe("unknown");
+  });
+
+  it("gives the drop in the Resume/CV section the resume and leaves the Additional Documents drop as read (the four held runs' shape)", () => {
+    const two = form(upload("formField-", GENERIC), upload("formField-~2", GENERIC, false));
+    const marked = markWorkdayResumeUpload("My Experience", two, { sections: new Map([["formField-", "Resume/CV"], ["formField-~2", "Additional Documents"]]) });
+    expect(marked.fields.map((field) => field.label)).toEqual(["Resume/CV", GENERIC]);
+    const planned = plan(marked);
+    expect(planned.decisions.map((decision) => [decision.fieldId, decision.action])).toEqual([["formField-", "upload"], ["formField-~2", "skip"]]);
+    expect(planned.pauses).toEqual([]);
+  });
+
+  it("finds the resume drop second, after a required Cover Letter drop that keeps pausing", () => {
+    const two = form(upload("formField-", GENERIC), upload("formField-~2", GENERIC, false));
+    const marked = markWorkdayResumeUpload("My Experience", two, { sections: new Map([["formField-", "Cover Letter"], ["formField-~2", "Resume/CV"]]) });
+    expect(marked.fields.map((field) => field.label)).toEqual([GENERIC, "Resume/CV"]);
+    const planned = plan(marked);
+    expect(planned.decisions.map((decision) => [decision.fieldId, decision.action])).toEqual([["formField-", "pause"], ["formField-~2", "upload"]]);
+    expect(planned.pauses.map((pause) => pause.fieldId)).toEqual(["formField-"]);
+  });
+
+  it("takes the resume in a Resume/CV section even after an earlier step uploaded one", () => {
+    const one = form(upload("formField-", GENERIC));
+    expect(markWorkdayResumeUpload("My Experience", one, { sections: new Map([["formField-", "Resume/CV"]]), resumeAttached: true }).fields[0]?.label).toBe("Resume/CV");
+  });
+
+  it("gives the only unknown-section drop the resume unless an earlier step uploaded one", () => {
+    const one = form(upload("formField-", GENERIC));
+    expect(markWorkdayResumeUpload("My Experience", one, { sections: new Map([["formField-", "Attachments"]]) }).fields[0]?.label).toBe("Resume/CV");
+    expect(markWorkdayResumeUpload("My Experience", one, { resumeAttached: true })).toBe(one);
+    const beside = form(upload("formField-", GENERIC), upload("formField-~2", GENERIC, false));
+    expect(markWorkdayResumeUpload("My Experience", beside, { sections: new Map([["formField-~2", "Additional Documents"]]) }).fields.map((field) => field.label))
+      .toEqual(["Resume/CV", GENERIC]);
+  });
+
+  it("never gives the resume to a drop in another document's section, and leaves two unknown drops as read", () => {
+    for (const heading of ["Cover Letter", "Transcript", "Portfolio", "Additional Documents"]) {
+      const one = form(upload("formField-", GENERIC));
+      expect(markWorkdayResumeUpload("My Experience", one, { sections: new Map([["formField-", heading]]) }), heading).toBe(one);
+    }
+    const two = form(upload("formField-", GENERIC), upload("formField-~2", GENERIC, false));
+    expect(markWorkdayResumeUpload("My Experience", two, { sections: new Map() })).toBe(two);
+    const withResume = form(upload("file-upload-input-ref", "Resume/CV", false), upload("formField-", GENERIC));
+    expect(markWorkdayResumeUpload("My Experience", withResume, { sections: new Map([["formField-", "Resume/CV"]]) })).toBe(withResume);
+  });
+
+  it("counts only resume uploads as an attached resume, and keeps file drops' section headings by id", () => {
+    const decision = (action: FillDecision["action"], basis: FillDecision["basis"]): FillDecision => ({ fieldId: "x", action, value: null, basis, reason: "r", pause: null });
+    expect(workdayResumeAttached([decision("upload", { kind: "variant", variantId: "11111111-1111-4111-8111-111111111111" })])).toBe(true);
+    expect(workdayResumeAttached([decision("upload", { kind: "base_resume", baseResumeId: "11111111-1111-4111-8111-111111111111" })])).toBe(true);
+    expect(workdayResumeAttached([decision("upload", { kind: "candidate_document", documentId: "11111111-1111-4111-8111-111111111111" }), decision("skip", null)])).toBe(false);
+    expect(workdayUploadSections([
+      { tag: "input", type: "file", id: "formField-", label: GENERIC, section: "Resume/CV" },
+      { tag: "input", type: "file", id: "formField-~2", label: GENERIC },
+      { tag: "input", type: "text", id: "formField-city", label: "City", section: "Address" }
+    ])).toEqual(new Map([["formField-", "Resume/CV"]]));
   });
 });
 

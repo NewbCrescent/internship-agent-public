@@ -235,6 +235,33 @@ function collectWorkdayControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
   const visible = (element: Element) => (element as HTMLElement).offsetParent !== null || element.getClientRects().length > 0;
   const textOf = (element: Element | null | undefined) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  // (Track 207) Upload tags from an earlier read are cleared; this read writes them again.
+  for (const tagged of Array.from(root.querySelectorAll("[data-ia-upload]"))) tagged.removeAttribute("data-ia-upload");
+  // (Track 207) A file drop's section heading: the nearest enclosing labelled group, region, section, or fieldset, else the
+  // nearest heading before the drop with no form control, button, field container, or history section between them (a heading
+  // with something between belongs to an earlier section, such as Certifications with its Add button, and reads as no heading).
+  const between = 'input, select, textarea, button, [data-automation-id^="formField-"], [data-ia-section]';
+  const sectionOf = (container: Element): string => {
+    for (let node = container.parentElement; node !== null && root.contains(node); node = node.parentElement) {
+      if (node.matches('[role="group"], [role="region"], section, fieldset')) {
+        const named = (node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
+          .map((labelId) => textOf(root.ownerDocument.getElementById(labelId))).join(" ").trim() ||
+          (node.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+        if (named) return named.slice(0, 200);
+      }
+      const headings = Array.from(node.querySelectorAll("h1, h2, h3, h4, h5, h6, legend")).filter((heading) =>
+        !container.contains(heading) && heading.closest('[data-automation-id^="formField-"]') === null &&
+        (heading.compareDocumentPosition(container) & 4) !== 0 && textOf(heading) !== "");
+      const last = headings[headings.length - 1];
+      if (last) {
+        const blocked = Array.from(node.querySelectorAll(between)).some((element) =>
+          !container.contains(element) && !element.contains(container) && !last.contains(element) &&
+          (last.compareDocumentPosition(element) & 4) !== 0 && (element.compareDocumentPosition(container) & 4) !== 0);
+        return blocked ? "" : textOf(last).slice(0, 200);
+      }
+    }
+    return "";
+  };
   for (const container of Array.from(root.querySelectorAll('[data-automation-id^="formField-"]'))) {
     if (!visible(container)) continue;
     // Work Experience and Education rows are filled by the history filler.
@@ -273,7 +300,14 @@ function collectWorkdayControlsIn(root: Element): RawControl[] {
     } else if (checkbox.length === 1) {
       controls.push({ tag: "input", type: "checkbox", id, label, required, value: (checkbox[0] as HTMLInputElement).checked ? "true" : undefined });
     } else if (file) {
-      controls.push({ tag: "input", type: "file", id, label, required });
+      // (Track 207) A second file drop in a container with the same id (two empty-suffix `formField-` drops on GDIT <run id>)
+      // gets `<id>~<n>`, written to the container as data-ia-upload so the adapter finds each drop apart; each drop keeps
+      // its section heading for markWorkdayResumeUpload.
+      const earlier = controls.filter((control) => control.id === id || (control.id ?? "").startsWith(`${id}~`)).length;
+      const fileId = earlier === 0 ? id : `${id}~${earlier + 1}`;
+      if (earlier > 0) container.setAttribute("data-ia-upload", fileId);
+      const section = sectionOf(container);
+      controls.push({ tag: "input", type: "file", id: fileId, label, required, ...(section ? { section } : {}) });
     } else if (textarea) {
       controls.push({ tag: "textarea", id, label, required, value: (textarea as HTMLTextAreaElement).value || undefined });
     } else if (prompt) {
@@ -324,7 +358,7 @@ function collectWorkdayErrorsIn(root: ParentNode): WorkdayPageError[] {
     let entry: WorkdayPageError;
     if (container) {
       const raw = textOf(container.querySelector("label, legend")) || container.querySelector("[aria-label]")?.getAttribute("aria-label")?.trim() || "";
-      entry = { fieldId: container.getAttribute("data-automation-id"), label: raw.replace(/\*+$/, "").trim() || null, text, source: "field" };
+      entry = { fieldId: container.getAttribute("data-ia-upload") ?? container.getAttribute("data-automation-id"), label: raw.replace(/\*+$/, "").trim() || null, text, source: "field" }; // (Track 207) a repeated file drop's own id
     } else {
       entry = { fieldId: null, label: null, text, source: node.closest('[data-automation-id="errorBanner"]') ? "banner" : "page" };
     }
@@ -610,32 +644,72 @@ export async function captureWorkdayEvidence(
 }
 
 export const WORKDAY_RESUME_LABEL = "Resume/CV";
-const GENERIC_UPLOAD = /^(?:(?:upload|attach|select|choose|add|browse)(?: (?:a|your|the))? files?|drop (?:a |your |the )?files? here(?: or select(?: files?)?)?)(?: here)?$/i;
+const GENERIC_UPLOAD = /^(?:(?:upload|attach|select|choose|add|browse)(?: (?:a|your|the))? files?|(?:or )?(?:drag (?:and|&) drop|drag|drop) (?:a |your |the )?files? here(?: or (?:select|browse)(?: files?)?)?)(?: here)?$/i;
+/** (Track 207) A section heading that names the resume. */
+const RESUME_SECTION = /\b(?:resumes?|cvs?|curriculum vitae)\b|r[eé]sum[eé]s?/i;
+/** (Track 207) A section heading that names a document other than the resume. */
+const OTHER_DOCUMENT_SECTION = /\b(?:cover ?letters?|transcripts?|academic records?|portfolios?|writing samples?|work samples?|letters? of (?:recommendation|reference)|recommendation letters?|references?|certificates?|certifications?|licen[cs]es?|(?:additional|supporting|supplemental|supplementary|other|optional) (?:documents?|documentation|files?|attachments?|materials?))\b/i;
+
+/** An upload label that is only generic upload wording ("Upload a file (5MB max)", and since Track 207 Workday's drop-zone text "or drag files here" and "Select files"); a parenthetical hint and a required marker are ignored. Pure. */
+export function isGenericUploadLabel(label: string): boolean {
+  return GENERIC_UPLOAD.test(label.replace(/\([^)]*\)/g, "").replace(/\*+$/, "").replace(/\s+/g, " ").trim());
+}
+
+/** (Track 207) What a Workday file drop's section heading says the drop is for: the resume, another document, or unknown (no heading, one naming neither, or one naming both). Pure. */
+export function workdayUploadSectionRole(heading: string | null | undefined): "resume" | "other" | "unknown" {
+  const text = (heading ?? "").replace(/\s+/g, " ").trim();
+  const resume = RESUME_SECTION.test(text);
+  const other = OTHER_DOCUMENT_SECTION.test(text);
+  return resume && !other ? "resume" : other && !resume ? "other" : "unknown";
+}
+
+/** (Track 207) Whether a run's decisions so far upload the resume (the tailored variant or the uploaded base resume). Pure. */
+export function workdayResumeAttached(decisions: readonly FillDecision[]): boolean {
+  return decisions.some((decision) => decision.action === "upload" && (decision.basis?.kind === "variant" || decision.basis?.kind === "base_resume"));
+}
+
+/** (Track 207) The section heading of each file drop collectWorkdayControlsIn read, by control id. Pure. */
+export function workdayUploadSections(controls: readonly RawControl[]): Map<string, string> {
+  const sections = new Map<string, string>();
+  for (const control of controls) if (control.type === "file" && control.id && control.section) sections.set(control.id, control.section);
+  return sections;
+}
+
+/** (Track 207) What markWorkdayResumeUpload knows beyond the form: each file drop's section heading, and whether an earlier step uploaded the resume. */
+export type WorkdayResumeUploadContext = { sections?: ReadonlyMap<string, string>; resumeAttached?: boolean };
 
 /**
  * Workday's My Experience step holds one upload, Resume/CV. Some tenants (littelfuse.wd1, zoll.wd5, 2026-11-25) draw it in a
- * formField container labelled only "Upload a file (5MB max)": on that step, the one upload whose label (without a parenthetical
- * size hint or required marker) is generic upload wording is the resume upload. Two such uploads, or a step that already has a
- * resume upload, are left as read.
+ * formField container labelled only "Upload a file (5MB max)", and some postings add a second drop beside it (GDIT, Proofpoint,
+ * Camping World, 2026-11-30 to 2026-12-05, Track 207). When no upload on the step is already labelled as the resume: the first
+ * generic drop whose section heading names the resume is the resume upload; otherwise, when no earlier step uploaded the
+ * resume, the one generic drop whose section is unknown is. A drop whose section names another document is never the resume,
+ * and every drop not chosen is left as read (required pauses, optional stays empty).
  */
-export function markWorkdayResumeUpload(stepName: string, form: RecognizedForm): RecognizedForm {
+export function markWorkdayResumeUpload(stepName: string, form: RecognizedForm, context: WorkdayResumeUploadContext = {}): RecognizedForm {
   if (!/^my experience$/i.test(stepName.trim())) return form;
   const files = form.fields.filter((field) => field.kind === "file");
   if (files.some((field) => classifyUploadRole(field.label, field.id) === "resume")) return form;
-  const generic = files.filter((field) => GENERIC_UPLOAD.test(field.label.replace(/\([^)]*\)/g, "").replace(/\*+$/, "").replace(/\s+/g, " ").trim()));
-  if (generic.length !== 1) return form;
-  return { ...form, fields: form.fields.map((field) => (field === generic[0] ? { ...field, label: WORKDAY_RESUME_LABEL } : field)) };
+  const generic = files.filter((field) => isGenericUploadLabel(field.label));
+  const role = (field: BrowserField) => workdayUploadSectionRole(context.sections?.get(field.id));
+  const unknown = generic.filter((field) => role(field) === "unknown");
+  const chosen = generic.find((field) => role(field) === "resume") ?? (!context.resumeAttached && unknown.length === 1 ? unknown[0] : undefined);
+  if (!chosen) return form;
+  return { ...form, fields: form.fields.map((field) => (field === chosen ? { ...field, label: WORKDAY_RESUME_LABEL } : field)) };
 }
 
 export function createWorkdayPage(page: Page): WorkdayPage {
   const base = createPlaywrightPage(page);
   const root = () => page.locator(`${APPLY_FLOW}, body`).first();
   // A file field's container is the one holding the file input: Workday can draw an upload in a "formField-" container with an empty suffix.
+  // (Track 207) A repeated file drop (`<id>~<n>`) is found by the data-ia-upload tag collectWorkdayControlsIn wrote.
   const container = (field: BrowserField): Locator => field.id === "file-upload-input-ref"
     ? page.locator("body")
-    : field.kind === "file"
-      ? page.locator(`[data-automation-id="${field.id}"]:has(input[type="file"])`).first()
-      : page.locator(`[data-automation-id="${field.id}"]`).first();
+    : field.kind === "file" && /~\d+$/.test(field.id)
+      ? page.locator(`[data-ia-upload="${field.id}"]`).first()
+      : field.kind === "file"
+        ? page.locator(`[data-automation-id="${field.id}"]:has(input[type="file"])`).first()
+        : page.locator(`[data-automation-id="${field.id}"]`).first();
   // (Track 129) Addresses Workday answered with HTTP 429 since this adapter was made; earlier ones come from the page's resource timings.
   const answered429: string[] = [];
   page.on("response", (response) => {
@@ -772,7 +846,10 @@ export function createWorkdayPage(page: Page): WorkdayPage {
       if (field.id === "file-upload-input-ref" || field.label === WORKDAY_RESUME_LABEL) {
         // A resume already attached (an earlier run, or the 2028 resume before a
         // transcript switched to 2029) is replaced, never kept alongside.
-        const attached = page.locator('[data-automation-id="delete-file"]:visible');
+        // (Track 207) With two or more file drops on the page, only this drop's own listed files are deleted, so a document
+        // in another drop stays; with one drop, any attached resume on the page is deleted as before.
+        const several = field.id !== "file-upload-input-ref" && (await page.locator('input[type="file"]').count()) > 1;
+        const attached = (several ? container(field) : page.locator("body")).locator('[data-automation-id="delete-file"]:visible');
         for (let guard = 0; guard < 5 && (await attached.count()) > 0; guard += 1) {
           await attached.first().click();
           await page.waitForTimeout(300);
@@ -1351,7 +1428,7 @@ export async function walkWorkdayApplication(
     }
     if (isWorkdayAccountStep(step.name)) throw new WorkdayAccountWall(`Workday showed its ${step.name} screen inside the application.`);
     await page.waitForFormReady?.();
-    const controls = await page.collectControls();
+    let controls = await page.collectControls();
     if (controls.some((control) => control.type === "password" || /\bpassword\b/i.test(control.label ?? ""))) {
       throw new WorkdayAccountWall(`Workday showed a password field on ${step.name}.`);
     }
@@ -1384,7 +1461,8 @@ export async function walkWorkdayApplication(
         historyStep = step.name;
         result.decisions.push(...filled.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) })));
         historyPauses.push(...filled.pauses);
-        form = recognizeForm(page.url(), await page.title(), await page.collectControls());
+        controls = await page.collectControls();
+        form = recognizeForm(page.url(), await page.title(), controls);
       }
     }
     // A step read with no fields (Workday may draw it before its fields can be read) is read once more and never saved past.
@@ -1394,13 +1472,16 @@ export async function walkWorkdayApplication(
       if (again.some((control) => control.type === "password" || /\bpassword\b/i.test(control.label ?? ""))) {
         throw new WorkdayAccountWall(`Workday showed a password field on ${step.name}.`);
       }
+      controls = again;
       form = recognizeForm(page.url(), await page.title(), again);
       if (form.fields.length === 0) {
         result.errors.push(`${step.name}: the run could not read any field on this step, so it did not save it.`);
         return result; // outcome stays "blocked"
       }
     }
-    form = markWorkdayResumeUpload(step.name, form);
+    // (Track 207) Each file drop's section heading, and whether an earlier step (never this step's own earlier visit) already uploaded the resume.
+    const earlierDecisions = result.decisions.filter((decision) => !decision.fieldId.startsWith(prefix(step, "")));
+    form = markWorkdayResumeUpload(step.name, form, { sections: workdayUploadSections(controls), resumeAttached: workdayResumeAttached(earlierDecisions) });
     const plan = await planStep(step, form, { transcript: result.transcript });
     for (const field of form.fields) result.fieldLabels[prefix(step, field.id)] = field.label;
     result.decisions.push(...plan.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) })));

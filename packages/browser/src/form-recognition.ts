@@ -45,6 +45,12 @@ export type RawControl = {
    * field's fullLabel.
    */
   fullLabel?: string;
+  /**
+   * (Track 207) Adapter-internal: the heading of the section a Workday file
+   * drop sits in (collectWorkdayControlsIn); markWorkdayResumeUpload reads it.
+   * recognizeFields ignores it.
+   */
+  section?: string;
 };
 
 /** Required markers sites append to labels: `*`, `∗`, `✱`, `＊`, or "(required)". */

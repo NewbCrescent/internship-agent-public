@@ -347,6 +347,39 @@ async function main(): Promise<void> {
   if (refusedWalk.pauses.some((pause) => pause.label.includes("loading"))) failures.push("workday refused upload: the loading status became a question");
   if ((await fixtureState(refusedTab)).step !== 1) failures.push("workday refused upload: My Experience was saved past a refused upload");
 
+  // (Track 207) Modelled on GDIT <run id>, Proofpoint <run id> / <run id> and Camping World <run id> (2026-11-30 to
+  // 2026-12-05; no DOM was captured, the section markup is assumed): My Experience holds two file drops in `formField-`
+  // containers with an empty suffix, both labelled "Upload a file (5MB max)". The drop in the Resume/CV section takes the
+  // resume, wherever it sits, and the other drop is left as read; two drops with no section heading both stay as read.
+  const dropsRun = async (variant: "resume-first" | "other-first" | "bare") => {
+    const tab = await launched.newPage();
+    await tab.goto(`${workdayUrl}?drops=${variant}`);
+    const dropsWorkday = createWorkdayPage(tab);
+    await dropsWorkday.enterApplication();
+    const walk = await walkWorkdayApplication(dropsWorkday, planWorkday, { mode: "fill", history: historyOptions });
+    const state = await tab.evaluate(() => (window as unknown as { fixture: { step: number; resumes: string[]; otherDrops?: string[] } }).fixture);
+    const action = (fieldId: string) => walk.decisions.filter((decision) => decision.fieldId === fieldId).map((decision) => decision.action).join("+");
+    const open = walk.pauses.filter((pause) => pause.status === "open").map((pause) => pause.fieldId).join();
+    const detail = `${walk.outcome}; ${walk.errors.join(" ")}; open ${open}; first ${action("My Experience::formField-")}; second ${action("My Experience::formField-~2")}; resumes ${state.resumes.join()}; other ${(state.otherDrops ?? []).join()}`;
+    return { walk, state, action, open, detail };
+  };
+  const resumeFirst = await dropsRun("resume-first");
+  if (resumeFirst.walk.outcome !== "review" || resumeFirst.state.resumes.join() !== "resume.pdf" || (resumeFirst.state.otherDrops ?? []).length > 0 ||
+    resumeFirst.action("My Experience::formField-") !== "upload" || resumeFirst.action("My Experience::formField-~2") !== "skip") {
+    failures.push(`workday two drops (resume first): the Resume/CV drop should take the resume and the optional Additional Documents drop stay empty, got ${resumeFirst.detail}`);
+  }
+  const otherFirst = await dropsRun("other-first");
+  if (otherFirst.walk.outcome !== "paused" || otherFirst.walk.steps.at(-1)?.name !== "My Experience" || otherFirst.open !== "My Experience::formField-" ||
+    otherFirst.state.step !== 1 || otherFirst.state.resumes.join() !== "resume.pdf" || (otherFirst.state.otherDrops ?? []).length > 0 ||
+    otherFirst.action("My Experience::formField-~2") !== "upload") {
+    failures.push(`workday two drops (cover letter first): the second, Resume/CV drop should take the resume and the required Cover Letter drop pause, got ${otherFirst.detail}`);
+  }
+  const bareDrops = await dropsRun("bare");
+  if (bareDrops.walk.outcome !== "paused" || bareDrops.open !== "My Experience::formField-" || bareDrops.state.resumes.length > 0 ||
+    bareDrops.action("My Experience::formField-~2") !== "skip") {
+    failures.push(`workday two drops (no section headings): both drops should stay as read, got ${bareDrops.detail}`);
+  }
+
   // A resume-parsed row that is not the candidate's is deleted; a transcript
   // on a later step sends the run back to backfill Berkeley's end year and the
   // resume with 2029, and walking the same step again adds no duplicate rows.
