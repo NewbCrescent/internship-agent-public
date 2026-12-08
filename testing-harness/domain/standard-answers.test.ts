@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   booleanOption,
   candidateFactSchema,
+  digitsOnlyPayAnswer,
   exportControlCategoriesOf,
   exportControlCategory,
+  formatHourlyPay,
   isStandardAnswerKey,
   matchExportControlOption,
   postingPayAnswer,
@@ -226,5 +228,27 @@ describe("standard fact scopes", () => {
     expect(fact("unrestricted_us_work_authorization", { kind: "global" }, true).success).toBe(true);
     expect(fact("unrestricted_us_work_authorization", { kind: "country", code: "US" }, true).success).toBe(false);
     expect(isStandardAnswerKey("unrestricted_us_work_authorization")).toBe(true);
+  });
+});
+
+describe("digitsOnlyPayAnswer (Track 204)", () => {
+  const HOURLY_QUESTION = "What hourly rate are you seeking?";
+
+  it("gives the digits of one whole-dollar hourly amount when the question asks for an hourly figure", () => {
+    expect(digitsOnlyPayAnswer("$25/hour", HOURLY_QUESTION)).toBe("25");
+    expect(digitsOnlyPayAnswer("$25/hour", "What is your desired hourly pay?")).toBe("25");
+    expect(digitsOnlyPayAnswer(formatHourlyPay({ low: 25, high: 25 }), HOURLY_QUESTION)).toBe("25");
+  });
+
+  it("holds a question naming no unit or another unit", () => {
+    for (const question of ["What is your desired salary?", "What is your desired annual salary?", "What is your desired compensation?"]) {
+      expect(digitsOnlyPayAnswer("$25/hour", question), question).toBeNull();
+    }
+  });
+
+  it("never takes a number from a range, cents, or any other text", () => {
+    for (const text of [formatHourlyPay({ low: 25, high: 30 }), "$25.50/hour", "Open to discussion", "25"]) {
+      expect(digitsOnlyPayAnswer(text, HOURLY_QUESTION), text).toBeNull();
+    }
   });
 });

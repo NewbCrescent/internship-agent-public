@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   classifyWorkdayAccountMessage,
+  FieldUnfillable,
   isWorkdayClosedPostingText,
   isWorkdayLoadFailure,
   isWorkdayMaintenancePage,
@@ -12,15 +13,18 @@ import {
   pickHearAboutOption,
   planAutofill,
   redrawnPromptSubList,
+  retypeDigitsOnly,
   TYPED_MULTI_SELECT_OPTIONAL_REASON,
+  workdayBoxKeptOnlyDigits,
   workdayErrorFieldIds,
   workdayErrorPauses,
   workdayUploadState,
   WORKDAY_RECOVERY_PATTERNS,
+  WORKDAY_TEXT_NOT_KEPT_REASON,
   type FieldResolution,
   type WorkdayPageError
 } from "@internship-agent/browser";
-import { browserSessionSchema, parseWorkdayUrl, PAUSE_OPTIONS_MAX, pauseRecordSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type BrowserField, type RecognizedForm } from "@internship-agent/domain";
+import { browserSessionSchema, parseWorkdayUrl, PAUSE_OPTIONS_MAX, pauseRecordSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, workdaySiteKey, type BrowserField, type FillDecision, type RecognizedForm } from "@internship-agent/domain";
 
 const FORM: RecognizedForm = {
   url: "https://fixture.wd1.myworkdayjobs.com/External/job/x/apply",
@@ -424,5 +428,89 @@ describe("(Track 174) Workday's skills prompt takes the saved answer's items", (
     const other = decide({ ...SKILLS, id: "question_123" });
     expect(other?.action === "choose" && other.values !== undefined).toBe(false);
     expect(other?.action).toBe("pause");
+  });
+});
+
+// Track 204 (2026-12-07), fixture: modelled. A numbers-only Workday questionnaire box and the salary rule's text answer;
+// amounts are synthetic, never a candidate's saved value.
+describe("Workday digits-only salary boxes (Track 204)", () => {
+  const HOURLY_LABEL = "What hourly rate are you seeking?";
+  const FIELD_ID = "primaryQuestionnaire--fixture-salary";
+  const SALARY_BASIS = { kind: "fact", key: "salary_expectation", scope: "global" } as const;
+  const formWith = (label: string): RecognizedForm => ({
+    url: "https://fixture.wd1.myworkdayjobs.com/External/job/x/apply",
+    title: "Apply",
+    fields: [{ id: FIELD_ID, label, kind: "text", required: false }]
+  });
+  const decisionWith = (value: string, basis: FillDecision["basis"] = SALARY_BASIS): FillDecision => ({
+    fieldId: FIELD_ID, action: "fill", value, basis, reason: "The salary rule's answer.", pause: null
+  });
+  const numbersOnlyPage = (acceptDigits = true) => {
+    const calls: string[] = [];
+    return {
+      calls,
+      page: {
+        fillField: async (_field: BrowserField, value: string) => {
+          calls.push(value);
+          if (!acceptDigits || !/^\d+$/.test(value)) throw new FieldUnfillable(WORKDAY_TEXT_NOT_KEPT_REASON);
+        }
+      }
+    };
+  };
+  const NOT_KEPT = [{ fieldId: FIELD_ID, reason: WORKDAY_TEXT_NOT_KEPT_REASON }];
+
+  it("reads a box that kept only the digits of a text with letters as not kept", () => {
+    expect(workdayBoxKeptOnlyDigits("$25–$30/hour", "2530")).toBe(true);
+    expect(workdayBoxKeptOnlyDigits("$25/hour", "25")).toBe(true);
+    expect(workdayBoxKeptOnlyDigits("123 Fixture St", "123")).toBe(true);
+    expect(workdayBoxKeptOnlyDigits("Open to discussion", "")).toBe(false);
+    expect(workdayBoxKeptOnlyDigits("25", "25")).toBe(false);
+    expect(workdayBoxKeptOnlyDigits("(555) 555-0100", "5555550100")).toBe(false);
+    expect(workdayBoxKeptOnlyDigits("Fixture City", "Fixture City")).toBe(false);
+  });
+
+  it("types one whole-dollar hourly amount as digits when the question asks for an hourly figure", async () => {
+    const { page, calls } = numbersOnlyPage();
+    const outcome = await retypeDigitsOnly(page, formWith(HOURLY_LABEL), [decisionWith("$25/hour")], NOT_KEPT);
+    expect(outcome.unfilled).toEqual([]);
+    expect([...outcome.retyped]).toEqual([[FIELD_ID, "25"]]);
+    expect(calls).toEqual(["25"]);
+  });
+
+  it("holds a question naming no unit, a range, cents, or the no-pay text", async () => {
+    for (const [label, value] of [
+      ["What is your desired salary?", "$25/hour"],
+      [HOURLY_LABEL, "$25–$30/hour"],
+      [HOURLY_LABEL, "$25.50/hour"],
+      [HOURLY_LABEL, "Open to discussion"]
+    ] as const) {
+      const { page, calls } = numbersOnlyPage();
+      const outcome = await retypeDigitsOnly(page, formWith(label), [decisionWith(value)], NOT_KEPT);
+      expect(outcome.unfilled, `${label} ${value}`).toEqual(NOT_KEPT);
+      expect(outcome.retyped.size).toBe(0);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it("retypes only a salary-fact fill whose box did not keep the text", async () => {
+    for (const basis of [{ kind: "profile", field: "salary" } as const, null]) {
+      const { page, calls } = numbersOnlyPage();
+      const outcome = await retypeDigitsOnly(page, formWith(HOURLY_LABEL), [decisionWith("$25/hour", basis)], NOT_KEPT);
+      expect(outcome.unfilled).toEqual(NOT_KEPT);
+      expect(calls).toEqual([]);
+    }
+    const other = [{ fieldId: FIELD_ID, reason: "the field did not respond in time" }];
+    const { page, calls } = numbersOnlyPage();
+    const outcome = await retypeDigitsOnly(page, formWith(HOURLY_LABEL), [decisionWith("$25/hour")], other);
+    expect(outcome.unfilled).toEqual(other);
+    expect(calls).toEqual([]);
+  });
+
+  it("keeps the original reason when the box rejects the digits too", async () => {
+    const { page, calls } = numbersOnlyPage(false);
+    const outcome = await retypeDigitsOnly(page, formWith(HOURLY_LABEL), [decisionWith("$25/hour")], NOT_KEPT);
+    expect(outcome.unfilled).toEqual(NOT_KEPT);
+    expect(outcome.retyped.size).toBe(0);
+    expect(calls).toEqual(["25"]);
   });
 });

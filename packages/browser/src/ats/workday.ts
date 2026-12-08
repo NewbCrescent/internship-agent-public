@@ -3,10 +3,13 @@ import { basename } from "node:path";
 import type { Locator, Page } from "playwright-core";
 
 import {
+  clipDecisionText,
+  digitsOnlyPayAnswer,
   isWorkdayRequiredErrorText,
   isWorkdaySkillsFieldId,
   normalizeAnswerText,
   pauseOptions,
+  questionTextOf,
   typedSearchPick,
   WORKDAY_REQUIRED_QUESTION_PREFIX,
   type ApplicationHistory,
@@ -387,6 +390,49 @@ function readWorkdayUploadArea(area: Element): WorkdayUploadReading {
 const UPLOAD_WAIT_MS = 60_000;
 /** (Track 122) Why a Workday text box that dropped a typed answer pauses (Copart <run id> and PTC <run id> were empty after the salary rule's text was typed). */
 export const WORKDAY_TEXT_NOT_KEPT_REASON = "the box did not keep the text (it may take only numbers)";
+/** (Track 204) Added to a salary decision's reason when its box did not keep the rule's text and took the amount's digits instead. */
+export const WORKDAY_DIGITS_ONLY_NOTE = "Typed as digits only: the box did not keep the text, and the question asks for an hourly figure.";
+const LETTER = /\p{L}/u;
+
+/**
+ * (Track 204) Whether a box kept only the digits of a text with letters ("$25–$30/hour" shown as "2530", "$25/hour" as "25"):
+ * the box shows something with no letter that differs from what was typed, so what it holds is no longer the answer.
+ */
+export function workdayBoxKeptOnlyDigits(typed: string, shown: string): boolean {
+  const kept = shown.trim();
+  return kept !== "" && LETTER.test(typed) && !LETTER.test(kept) && kept !== typed.trim();
+}
+
+/**
+ * (Track 204) Fields whose box did not keep the text (WORKDAY_TEXT_NOT_KEPT_REASON), when their fill is the salary fact
+ * (basis fact `salary_expectation`) and digitsOnlyPayAnswer gives digits for that text and the field's question, are typed
+ * once more as those digits through the same fillField (left and read back). Returns the fields still unfilled, each with its
+ * first reason, and the digits typed by field id.
+ */
+export async function retypeDigitsOnly(
+  page: Pick<BrowserPage, "fillField">,
+  form: RecognizedForm,
+  decisions: FillDecision[],
+  unfilled: UnfilledField[]
+): Promise<{ unfilled: UnfilledField[]; retyped: Map<string, string> }> {
+  const retyped = new Map<string, string>();
+  const left: UnfilledField[] = [];
+  for (const entry of unfilled) {
+    const field = form.fields.find((candidate) => candidate.id === entry.fieldId);
+    const decision = decisions.find((candidate) => candidate.fieldId === entry.fieldId && candidate.action === "fill");
+    const salary = decision?.basis?.kind === "fact" && decision.basis.key === "salary_expectation";
+    const digits = entry.reason === WORKDAY_TEXT_NOT_KEPT_REASON && field && salary && typeof decision?.value === "string"
+      ? digitsOnlyPayAnswer(decision.value, questionTextOf(field)) : null;
+    if (!field || digits === null) { left.push(entry); continue; }
+    try {
+      await page.fillField(field, digits);
+      retyped.set(field.id, digits);
+    } catch {
+      left.push(entry);
+    }
+  }
+  return { unfilled: left, retyped };
+}
 /** (Track 122) How long a Workday text box is given, after it is left, before it is read back. */
 const KEPT_WAIT_MS = 300;
 /** (Track 135) How long the submit waits for the Review step's footer button to say Submit: Workday draws the Review step's progress marker before the page and its footer (danaher.wd1 <run id>, 2026-12-03). */
@@ -663,13 +709,22 @@ export function createWorkdayPage(page: Page): WorkdayPage {
       const input = box.locator('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), textarea').first();
       // (Track 122) A Workday box can drop what was typed (a numbers-only box, or a value lost before it was committed): the box is
       // left (blur) and read back; an empty box is typed once more; a box still empty pauses the field. An unreadable box counts as kept.
+      // (Track 204) a box that kept only the digits of a text with letters counts as not kept and is emptied.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         await input.fill(value);
         if (value.trim() === "") return;
         await input.blur().catch(() => undefined);
         await page.waitForTimeout(KEPT_WAIT_MS);
         const shown = await input.inputValue().catch(() => null);
-        if (shown === null || shown.trim() !== "") return;
+        if (shown === null) return;
+        // (Track 204) A box that kept only the digits of a text with letters ("2530" for "$25–$30/hour") holds another answer:
+        // it is emptied and left, and the field pauses like a box that kept nothing (retypeDigitsOnly may then type the digits).
+        if (workdayBoxKeptOnlyDigits(value, shown)) {
+          await input.fill("").catch(() => undefined);
+          await input.blur().catch(() => undefined);
+          throw new FieldUnfillable(WORKDAY_TEXT_NOT_KEPT_REASON);
+        }
+        if (shown.trim() !== "") return;
       }
       throw new FieldUnfillable(WORKDAY_TEXT_NOT_KEPT_REASON);
     },
@@ -1363,9 +1418,21 @@ export async function walkWorkdayApplication(
         result.pauses = [...result.pauses.filter((pause) => pause.fieldId !== id), { ...held.pause, fieldId: id }];
       }
     };
+    // (Track 204) A salary box that did not keep the rule's text takes its one whole-dollar hourly amount as digits when the question
+    // asks for an hourly figure; the decision record then holds the digits typed.
+    const applyStep = async (stepForm: RecognizedForm, decisions: FillDecision[], uploadPathFor?: WorkdayStepPlan["uploadPathFor"]) => {
+      const outcome = await applyDecisions(page, stepForm, decisions, uploadPathFor);
+      const { unfilled, retyped } = await retypeDigitsOnly(page, stepForm, decisions, outcome.unfilled);
+      for (const [id, digits] of retyped) {
+        const key = prefix(step, id);
+        result.decisions = result.decisions.map((decision) => (decision.fieldId === key && decision.action === "fill"
+          ? { ...decision, value: digits, reason: clipDecisionText(`${decision.reason} ${WORKDAY_DIGITS_ONLY_NOTE}`) } : decision));
+      }
+      return { ...outcome, applied: outcome.applied + retyped.size, unfilled };
+    };
     // Fill what is known (so a paused step shows progress); a step with open questions, or a field the page would not take,
     // is never saved.
-    const applied = await applyDecisions(page, form, plan.decisions, plan.uploadPathFor);
+    const applied = await applyStep(form, plan.decisions, plan.uploadPathFor);
     pauseUnfilled(applied.unfilled);
     let held = open.length > 0 || applied.unfilled.length > 0;
     // (Track 95) Workday draws some questions only after an answer: read the step again, then plan, record, and fill the new
@@ -1379,7 +1446,7 @@ export async function walkWorkdayApplication(
       result.decisions.push(...extraPlan.decisions.map((decision) => ({ ...decision, fieldId: prefix(step, decision.fieldId) })));
       result.pauses.push(...extraPlan.pauses.map((pause) => ({ ...pause, fieldId: prefix(step, pause.fieldId) })));
       if (extraPlan.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return "halt"; }
-      const extraApplied = await applyDecisions(page, extra, extraPlan.decisions, extraPlan.uploadPathFor);
+      const extraApplied = await applyStep(extra, extraPlan.decisions, extraPlan.uploadPathFor);
       pauseUnfilled(extraApplied.unfilled);
       return extraPlan.pauses.some((pause) => pause.status === "open") || extraApplied.unfilled.length > 0 ? "held" : "ok";
     };
@@ -1428,13 +1495,13 @@ export async function walkWorkdayApplication(
         ];
         result.pauses.push(...replanned.pauses.map((pause) => ({ ...pause, fieldId: prefix(step, pause.fieldId) })));
         if (replanned.safeguardHalt) { result.errors.push(`A safeguard challenge appeared on ${step.name}.`); return "halt"; }
-        const outcome = await applyDecisions(page, replanForm, replanned.decisions, replanned.uploadPathFor);
+        const outcome = await applyStep(replanForm, replanned.decisions, replanned.uploadPathFor);
         pauseUnfilled(outcome.unfilled);
         applied += outcome.applied;
         stopped ||= replanned.pauses.some((pause) => pause.status === "open") || outcome.unfilled.length > 0;
       }
       if (reapply.length > 0) {
-        const outcome = await applyDecisions(page, form, reapply, plan.uploadPathFor);
+        const outcome = await applyStep(form, reapply, plan.uploadPathFor);
         pauseUnfilled(outcome.unfilled);
         applied += outcome.applied;
         stopped ||= outcome.unfilled.length > 0;

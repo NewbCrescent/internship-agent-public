@@ -1,6 +1,7 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
 import { aiConsentTopic, anyEmployerAuthorizationQuestion, plainWorkAuthorizationWording, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
+import { anyEmployerPostingCountryQuestion } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion, namesClearanceWords, questionAfterRequirement } from "./standard-question-mapper";
@@ -284,13 +285,19 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       if (anyEmployer !== "exact" || countries.some((code) => code.trim().toUpperCase() !== "US")) {
         return { status: "AMBIGUOUS", reason: "The unrestricted work authorization wording or country scope requires a direct answer." };
       }
+      // (Track 204) "… for any employer in the country to which you are applying?" names the posting's country without naming it:
+      // only the posting's one stated country (the U.S., checked above) scopes it, so none known, or several, holds.
+      const postingCountry = anyEmployerPostingCountryQuestion(trimmed);
+      if (postingCountry && context.postingCountryCode === undefined) {
+        return { status: "AMBIGUOUS", reason: "(Track 204) The question names the posting's country without naming it, and the posting states no one country; answer it directly." };
+      }
       return {
         status: "MAPPED",
         key: "unrestricted_us_work_authorization",
         scope: { kind: "global" },
         confidence: 0.99,
         method: "deterministic",
-        explanation: "Unrestricted U.S. work authorization for any employer."
+        explanation: postingCountry ? "Unrestricted work authorization for any employer in the posting's country, the United States." : "Unrestricted U.S. work authorization for any employer."
       };
     }
 

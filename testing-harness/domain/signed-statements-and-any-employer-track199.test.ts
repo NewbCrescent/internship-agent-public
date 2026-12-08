@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { anyEmployerAuthorizationQuestion, classifyStandingStatement, factGroupsOf, isSignedStatement } from "@internship-agent/domain";
+import { anyEmployerAuthorizationQuestion, anyEmployerPostingCountryQuestion, classifyStandingStatement, factGroupsOf, isSignedStatement } from "@internship-agent/domain";
 
 /**
  * Track 199 (2026-12-07): typed-name signed statements, the conditional-hire exemption from the first-person-fact veto,
@@ -66,5 +66,51 @@ describe("anyEmployerAuthorizationQuestion beside a clearance (Track 201)", () =
       expect(anyEmployerAuthorizationQuestion(question), question).toBe("ambiguous");
     }
     expect(anyEmployerAuthorizationQuestion("Employment Eligibility Information: Are you authorized to work in the United States for any employer?")).toBe("exact");
+  });
+});
+
+describe("anyEmployerAuthorizationQuestion in the posting's country (Track 204)", () => {
+  // Wordings modelled on Underwriters Laboratories' Workday question (2026-12-07); synthetic variants of it.
+  const POSTING_COUNTRY = [
+    "Are you legally authorized to work for any employer in the country to which you are applying?",
+    "Are you legally authorized to work for any employer in the country to which you are applying? *",
+    "Are you authorized to work for any employer in the country where this job is located?",
+    "Are you authorized to work in the country of this position for any employer?",
+    "Are you legally authorized to work for any employer in the country you are applying to?",
+    "Are you authorized to work for any employer in the country the job is located in?",
+    "Work Authorization: Are you legally authorized to work for any employer in the country to which you are applying?",
+    "Are you authorized to legally work for any employer in the country to which you are applying?"
+  ];
+
+  it("reads the posting-country wording as the exact any-employer wording", () => {
+    for (const question of POSTING_COUNTRY) {
+      expect(anyEmployerAuthorizationQuestion(question), question).toBe("exact");
+      expect(anyEmployerPostingCountryQuestion(question), question).toBe(true);
+    }
+  });
+
+  it("reads the U.S.-named wording with \"for any employer\" first as exact, and not as the posting's country", () => {
+    const reversed = "Are you legally authorized to work for any employer in the United States?";
+    expect(anyEmployerAuthorizationQuestion(reversed)).toBe("exact");
+    expect(anyEmployerPostingCountryQuestion(reversed)).toBe(false);
+    expect(anyEmployerAuthorizationQuestion("Are you authorized to work in the United States for any employer?")).toBe("exact");
+    expect(anyEmployerPostingCountryQuestion("Are you authorized to work in the United States for any employer?")).toBe(false);
+  });
+
+  it("keeps near misses and clearance headings ambiguous", () => {
+    for (const question of [
+      "Are you legally authorized to work for any employer in the country to which you are applying without sponsorship?",
+      "Are you legally authorized to work for any employer in the country where you live?",
+      "Are you legally authorized to work for any employer in this country?",
+      "Security Clearance: Are you legally authorized to work for any employer in the country to which you are applying?"
+    ]) {
+      expect(anyEmployerAuthorizationQuestion(question), question).toBe("ambiguous");
+    }
+    expect(anyEmployerPostingCountryQuestion("Are you legally authorized to work for any employer in the country where you live?")).toBe(false);
+  });
+
+  it("leaves ordinary posting-country authorization alone", () => {
+    expect(anyEmployerAuthorizationQuestion("Are you authorized to work in the country for which you applied?")).toBeNull();
+    expect(anyEmployerPostingCountryQuestion("Are you authorized to work in the country for which you applied?")).toBe(false);
   });
 });

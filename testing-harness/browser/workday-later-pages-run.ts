@@ -65,6 +65,16 @@
  *       WORKDAY_PROMPT_NONE_OFFERED_REASON, adds no chip, and saves nothing;
  *   (p) an optional prompt stays untouched (no search, no chip) and the step
  *       saves.
+ * And (Track 204), on the `?errors=1` numbers-only box (fixture: modelled;
+ * `&hourly=1` asks "What hourly rate are you seeking?"), with the salary
+ * rule's fictional text answers:
+ *   (q) "$25/hour" for the hourly question: the box drops the text, the walk
+ *       types "25", and the decision record holds "25" with the digits-only
+ *       note; no save is clicked (the list still pauses the step);
+ *   (r) "$25–$30/hour": the box would keep "2530"; it is emptied and the field
+ *       pauses with WORKDAY_TEXT_NOT_KEPT_REASON (no number from a range);
+ *   (s) "$25/hour" for "What is your desired compensation?" (no unit): the box
+ *       is emptied and the field pauses.
  *
  * Usage: pnpm test:browser:workday-later-pages
  */
@@ -79,6 +89,7 @@ import {
   matchSelfIdentificationOption,
   planAutofill,
   walkWorkdayApplication,
+  WORKDAY_DIGITS_ONLY_NOTE,
   WORKDAY_PROMPT_NONE_OFFERED_REASON,
   WORKDAY_TEXT_NOT_KEPT_REASON,
   type FieldResolution,
@@ -119,6 +130,8 @@ const DISABILITY_ID = "formField-disabilityStatus";
 const NO_DISABILITY = "No, I do not have a disability and have not had one in the past";
 /** The salary rule's fictional text answer, which a numbers-only box drops. */
 const SALARY: FieldResolution = { status: "RESOLVED", key: "salary_expectation", scope: "global", display: "Open to discussion", value: "Open to discussion" };
+/** (Track 204) The salary rule's answer the errors planner gives the compensation box; scenarios (q)–(s) set it and restore SALARY. */
+let salary: FieldResolution = SALARY;
 const ERRORS_PROFILE = { ...PROFILE, fullName: "Jordan Rivera" };
 // (Track 174) Workday's skills prompt fixture, on its own fictional posting.
 const SKILLS_HOST_PATH = "fixturecorp.wd1.myworkdayjobs.com/External/job/US-Remote/Fixture-Skills_R0002/apply/applyManually";
@@ -254,7 +267,7 @@ async function main(): Promise<void> {
     const planErrors = async (_step: unknown, form: RecognizedForm) => {
       const resolutions = new Map<string, FieldResolution>();
       for (const field of form.fields) {
-        if (field.id === COMP_ID) { resolutions.set(field.id, SALARY); continue; }
+        if (field.id === COMP_ID) { resolutions.set(field.id, salary); continue; }
         const saved = matchSelfIdentificationOption(field, disability);
         if (saved) resolutions.set(field.id, { status: "SELF_IDENTIFIED", key: saved.key, option: saved.option });
       }
@@ -398,6 +411,50 @@ async function main(): Promise<void> {
       check(afterL.submits === 1, `(l) Submit clicks: ${afterL.submits}`);
       await tab.close();
     }
+    // (Track 204) The numbers-only box and the salary rule's text answer (fictional amounts): one whole-dollar hourly amount is typed
+    // as its digits only when the question asks for an hourly figure; a range, or a question naming no unit, stays held, box empty.
+    const salaryWalk = async (query: string, resolution: FieldResolution) => {
+      errorAnswers.clear();
+      disability = {};
+      standing = undefined;
+      salary = resolution;
+      const tab = await context.newPage();
+      await tab.goto(`${URL_UNDER_TEST}${query}`);
+      const walk = await walkWorkdayApplication(createWorkdayPage(tab), planErrors, { mode: "fill" });
+      const after = await tab.evaluate(() => (window as unknown as { fixture: ErrorsState }).fixture);
+      const shown = await tab.inputValue("#desired-compensation", { timeout: 1_000 }).catch(() => "missing");
+      await tab.close();
+      salary = SALARY;
+      return { walk, after, shown };
+    };
+    const hourlyPay = (text: string): FieldResolution => ({ status: "RESOLVED", key: "salary_expectation", scope: "global", display: text, value: text });
+    const compKey = `Application Questions::${COMP_ID}`;
+    {
+      // (q) "What hourly rate are you seeking?" with "$25/hour": the box drops the text, then takes "25"; the list still pauses the step.
+      const { walk, after, shown } = await salaryWalk("?errors=1&hourly=1", hourlyPay("$25/hour"));
+      const decision = walk.decisions.find((entry) => entry.fieldId === compKey);
+      check(walk.outcome === "paused", `(q) outcome: ${walk.outcome} (${walk.errors.join(" | ")})`);
+      check(decision?.action === "fill" && decision.value === "25" && decision.reason.includes(WORKDAY_DIGITS_ONLY_NOTE), `(q) the compensation decision: ${decision?.action} ${decision?.value} / ${decision?.reason}`);
+      check(!openIds(walk).includes(compKey), `(q) open pauses: ${openIds(walk).join(" | ")}`);
+      check(shown === "25", `(q) the box shows: ${shown}`);
+      check(after.saves === 0, `(q) Save and Continue clicked ${after.saves} time(s)`);
+    }
+    {
+      // (r) A range: the box would keep "2530"; it is emptied and the field pauses, never with a number taken from the range.
+      const { walk, after, shown } = await salaryWalk("?errors=1&hourly=1", hourlyPay("$25–$30/hour"));
+      const pause = walk.pauses.find((entry) => entry.fieldId === compKey && entry.status === "open");
+      check(Boolean(pause?.question.includes(WORKDAY_TEXT_NOT_KEPT_REASON)), `(r) the compensation pause: ${pause?.question}`);
+      check(shown === "", `(r) the box shows: ${shown}`);
+      check(after.saves === 0, `(r) Save and Continue clicked ${after.saves} time(s)`);
+    }
+    {
+      // (s) "What is your desired compensation?" names no unit: "$25/hour" is not typed as digits; the box is emptied and the field pauses.
+      const { walk, after, shown } = await salaryWalk("?errors=1", hourlyPay("$25/hour"));
+      const pause = walk.pauses.find((entry) => entry.fieldId === compKey && entry.status === "open");
+      check(Boolean(pause?.question.includes(WORKDAY_TEXT_NOT_KEPT_REASON)), `(s) the compensation pause: ${pause?.question}`);
+      check(shown === "", `(s) the box shows: ${shown}`);
+      check(after.saves === 0, `(s) Save and Continue clicked ${after.saves} time(s)`);
+    }
     // (Track 174) Workday's skills prompt: a planner stub whose resolutions give the prompt the scenario's fictional saved answer.
     const skillsWalk = async (query: string, saved: string | null) => {
       const tab = await context.newPage();
@@ -489,7 +546,7 @@ async function main(): Promise<void> {
     console.error(`WORKDAY_LATER_PAGES_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":16}`);
+  console.log(`WORKDAY_LATER_PAGES_REPORT {"status":"passed","scenarios":19}`);
 }
 
 main().catch((error) => {

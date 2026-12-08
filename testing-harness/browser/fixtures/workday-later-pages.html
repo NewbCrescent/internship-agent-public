@@ -32,6 +32,7 @@
     window.fixture (errors mode): { step, saves, stepSaves (per step), sgeClicks (option clicks), model (the values
     recorded on each Save), submits (Submit clicks on Review), earlyClicks (footer clicks on Review before it says
     Submit), lostOnce }.
+    - &hourly=1 (Track 204): the same numbers-only box asks "What hourly rate are you seeking?". fixture: modelled.
 
     Track 135 flags for the errors mode. fixture: modelled, from Samsung <run id>'s 2026-12-03 workday-errors capture and
     trace and Danaher <run id>'s 2026-12-03 trace; no DOM was captured.
@@ -85,7 +86,7 @@
       let lastDate = null;
       let reviewLoading = false;
       window.fixture = state;
-      const COMP = "What is your desired compensation?";
+      const COMP = query.has("hourly") ? "What hourly rate are you seeking?" : "What is your desired compensation?";
       const SGE = "Have you ever served as a Special Government Employee?";
       const BOXES = [
         "Yes, I have a disability, or have had one in the past",

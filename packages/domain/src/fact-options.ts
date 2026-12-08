@@ -161,7 +161,14 @@ const UNRESTRICTED_AUTHORIZATION_QUESTION = /^are you legally authori[sz]ed to w
 const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout restrictions for any employer\b/;
 // (Track 199) "Are you authorized to work in the United States for any employer?" (GRVTY's Greenhouse "Employment Eligibility
 // Information", whose description holds the question), alone or after the short heading the collector puts in front.
-const ANY_EMPLOYER_QUESTION = /^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work (?:in|within) (?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?) for any employer\??$/;
+// (Track 204) "for any employer" may come before the place ("… to work for any employer in the United States?").
+const ANY_EMPLOYER_LEAD = String.raw`^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work `;
+const US_PLACE = String.raw`(?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?)`;
+// (Track 204) The posting's country named without naming it (Underwriters Laboratories on Workday, 2026-12-07: "… for any employer in the country to which you are applying?").
+const POSTING_COUNTRY = String.raw`the country (?:(?:to|for|in) which you (?:are applying|have applied|applied|apply)|(?:that |which )?you (?:are applying|have applied|applied|apply) (?:to|for|in)|(?:where|in which) (?:this|the) (?:job|position|role|internship|opening|opportunity) is (?:located|based)|(?:this|the) (?:job|position|role|internship|opening|opportunity) is (?:located|based) in|of (?:this|the) (?:job|position|role|internship|opening|opportunity|posting))`;
+const anyEmployerIn = (place: string) => new RegExp(`${ANY_EMPLOYER_LEAD}(?:(?:in|within) ${place} for any employer|for any employer (?:in|within) ${place})\\??$`);
+const ANY_EMPLOYER_QUESTION = anyEmployerIn(US_PLACE);
+const ANY_EMPLOYER_POSTING_COUNTRY = anyEmployerIn(POSTING_COUNTRY);
 const ANY_EMPLOYER_STEM = /\bauthori[sz]ed to work\b.*\bfor any employer\b/;
 // (Track 203) A legal adverb between "to" and "work" ("authorized to legally work", "eligible to lawfully work", "able to legally work",
 // "authorization to legally work"): moved in front of the wording ("legally authorized to work") or dropped after a noun ("authorization to work"),
@@ -176,6 +183,11 @@ export function plainWorkAuthorizationWording(question: string): string {
       /\blegally\s+$/i.test(whole.slice(0, offset)) ? `${word} to work` : `legally ${word} to work`)
     .replace(WORK_ADVERB_NOUN, "$1 to work");
 }
+
+/** The question as the any-employer rules read it: the Track 203 plain wording, option-key normalized, a trailing "*" or "(required)" dropped. */
+function anyEmployerText(question: string): string {
+  return optionKey(plainWorkAuthorizationWording(question)).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
+}
 // (Track 201) A clearance, a clearance level (Secret, TS, SCI, public trust), or a polygraph named anywhere, a heading included: never the exact wording.
 const CLEARANCE_NAMED = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trust\b|\bpolygraph\b|\bpoly\b/;
 
@@ -185,11 +197,17 @@ const CLEARANCE_NAMED = /\bclearances?\b|\bsecret\b|\bts\b|\bsci\b|\bpublic trus
  * any other wording of authorization "for any employer" is a near miss.
  * (Track 201) The exact wording after a heading that names a clearance, a clearance level, or a polygraph is a near miss.
  * (Track 203) A legal adverb between "to" and "work" ("authorized to legally work") is read as the plain wording first (`plainWorkAuthorizationWording`).
+ * (Track 204) "for any employer" before the U.S. place, and the posting's country named without naming it ("… in the country to which you are applying?"), are exact too; the mapper scopes the posting-country wording (`anyEmployerPostingCountryQuestion`).
  */
 export function anyEmployerAuthorizationQuestion(question: string): "exact" | "ambiguous" | null {
-  const text = optionKey(plainWorkAuthorizationWording(question)).replace(/\s*(?:\*+|\(required\))$/i, "").trim();
-  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text)) return CLEARANCE_NAMED.test(text) ? "ambiguous" : "exact";
+  const text = anyEmployerText(question);
+  if (UNRESTRICTED_AUTHORIZATION_QUESTION.test(text) || ANY_EMPLOYER_QUESTION.test(text) || ANY_EMPLOYER_POSTING_COUNTRY.test(text)) return CLEARANCE_NAMED.test(text) ? "ambiguous" : "exact";
   return UNRESTRICTED_AUTHORIZATION_STEM.test(text) || ANY_EMPLOYER_STEM.test(text) ? "ambiguous" : null;
+}
+
+/** (Track 204) The exact any-employer wording naming the posting's country without naming it ("… for any employer in the country to which you are applying?"); the mapper scopes it to the posting's one stated country and holds without one. */
+export function anyEmployerPostingCountryQuestion(question: string): boolean {
+  return ANY_EMPLOYER_POSTING_COUNTRY.test(anyEmployerText(question));
 }
 
 /** A unique bare Yes/No or affirmative/negative restatement of the same unrestricted proposition. */

@@ -435,3 +435,20 @@ export function postingPayAnswer(
   }
   return { kind: "answer", text: formatHourlyPay(range) };
 }
+
+// (Track 204) The salary rule's text naming one whole-dollar hourly amount, as formatHourlyPay writes it ("$25/hour").
+const SINGLE_WHOLE_HOURLY = /^\$(\d{1,4})\/hour$/;
+
+/**
+ * (Track 204) The digits a numbers-only box takes for the salary rule's text answer: the one whole-dollar amount of
+ * "$N/hour", only when the question asks for an hourly figure (HOURLY and not NOT_HOURLY, as postingPayAnswer reads a
+ * number field), so the number keeps its unit. Null for a range, an amount with cents, "Open to discussion", any other
+ * text, or a question that names no unit or another one ("What is your desired salary?", "annual salary"): the field
+ * then stays held, and no number is ever taken from a range.
+ */
+export function digitsOnlyPayAnswer(text: string, question: string): string | null {
+  const match = SINGLE_WHOLE_HOURLY.exec(text.trim());
+  if (!match) return null;
+  if (!HOURLY.test(question) || NOT_HOURLY.test(question)) return null;
+  return match[1]!;
+}

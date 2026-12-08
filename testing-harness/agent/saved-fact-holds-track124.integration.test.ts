@@ -10,6 +10,7 @@ import { answerRunPause, recheckRunPauses, resolveCandidateQuestion, startBrowse
 import { acquirePipelineLock } from "../../packages/agent/src/pipeline-lock";
 import { buildScoreboard } from "../../packages/agent/src/pipeline-scoreboard";
 import { runQuestionsRecheckCommand } from "../../packages/agent/src/run-answer";
+import { postingQuestionContext } from "../../packages/agent/src/saved-answers";
 import { approvedJobId, cleanupTemporaryDirectories, disposableWorkspace, fakePage } from "./application-record-fixture";
 
 /**
@@ -345,6 +346,71 @@ describe("rechecking application-specific saved-answer holds (Track 125)", () =>
     const result = await resolveCandidateQuestion(unrestricted, { countryCode: "US" }, { database: ws.database });
     expect(result.status).toBe(expected);
     if (answer) expect(result).toMatchObject({ displayAnswer: answer, fact: { key: "unrestricted_us_work_authorization", source: "user" } });
+    ws.database.close();
+  });
+});
+
+// Track 204 (2026-12-07): the any-employer wording naming the posting's country without naming it (captured from
+// Underwriters Laboratories' Workday pause record); postings, places, and answers are fictional.
+describe("rechecking the any-employer question in the posting's country (Track 204)", () => {
+  const LABEL = "Are you legally authorized to work for any employer in the country to which you are applying?";
+  const pause = () => questionPause(LABEL, "any-employer", { options: ["Select One", "Yes", "No"], heldByRule: true });
+  const memoryRows = (ws: Workspace) => [
+    ws.database.prepare("SELECT * FROM candidate_facts ORDER BY id").all(),
+    ws.database.prepare("SELECT * FROM candidate_question_answers ORDER BY id").all()
+  ];
+  const postingCountry = (ws: Workspace) => postingQuestionContext(getJobPosting(ws.database, ws.jobId)).postingCountryCode;
+
+  it("answers it on a U.S. posting from a user-saved citizenship, writing only with apply", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "us_citizen", scope: { kind: "global" }, value: true });
+    expect(postingCountry(ws)).toBe("US");
+    const held = await heldRun(ws, [pause()]);
+    const before = runRows(ws);
+    const beforeMemory = memoryRows(ws);
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches.map(({ fieldId, kind }) => [fieldId, kind])).toEqual([["any-employer", "standard_answer"]]);
+    expect(runRows(ws)).toEqual(before);
+    expect(memoryRows(ws)).toEqual(beforeMemory);
+
+    expect(await recheckRunPauses(ws.database, held.id, { apply: true })).toEqual(dry);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({
+      status: "answered", answer: "Yes", suggestedKey: "unrestricted_us_work_authorization", suggestedScope: "global"
+    });
+    ws.database.close();
+  });
+
+  it("holds it when the posting states no country", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "us_citizen", scope: { kind: "global" }, value: true });
+    ws.database.prepare("UPDATE job_locations SET raw = 'Remote', city = 'Remote', region = NULL, country_code = NULL WHERE job_id = ?").run(ws.jobId);
+    expect(postingCountry(ws)).toBeUndefined();
+    const held = await heldRun(ws, [pause()]);
+    expect((await recheckRunPauses(ws.database, held.id, { apply: true })).matches).toEqual([]);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "open", answer: null });
+    ws.database.close();
+  });
+
+  it("holds it when the posting is in two countries", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "us_citizen", scope: { kind: "global" }, value: true });
+    ws.database.prepare(`INSERT INTO job_locations (id, job_id, raw, city, region, country_code, work_mode, span_start, span_end, span_excerpt)
+      SELECT ?, job_id, 'Fixture Harbor, Canada', 'Fixture Harbor', NULL, 'CA', work_mode, span_start, span_end, span_excerpt FROM job_locations WHERE job_id = ? LIMIT 1`)
+      .run(randomUUID(), ws.jobId);
+    expect(postingCountry(ws)).toBeUndefined();
+    const held = await heldRun(ws, [pause()]);
+    expect((await recheckRunPauses(ws.database, held.id, { apply: true })).matches).toEqual([]);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "open", answer: null });
+    ws.database.close();
+  });
+
+  it("never answers it from ordinary work authorization alone", async () => {
+    const ws = workspace();
+    saveFact(ws.database, { key: "authorized_to_work", scope: { kind: "country", code: "US" }, value: true });
+    const held = await heldRun(ws, [pause()]);
+    expect((await recheckRunPauses(ws.database, held.id, { apply: true })).matches).toEqual([]);
+    expect(getBrowserRun(ws.database, held.id)!.pauses[0]).toMatchObject({ status: "open", answer: null });
     ws.database.close();
   });
 });
