@@ -142,3 +142,62 @@ describe("mapper: work authorization or sponsorship beside a clearance never map
     }
   });
 });
+
+// Track 202 (2026-12-07), fixture: modelled. U.S. citizenship or residence status beside work authorization or sponsorship;
+// synthetic wordings, no saved value.
+describe("mapper: citizenship beside work authorization or sponsorship is never answered from one saved fact (Track 202)", () => {
+  it("holds a Yes/No question asking citizenship or residence status and work authorization together", async () => {
+    for (const question of [
+      "Are you a U.S. citizen and authorized to work in the United States?",
+      "Are you authorized to work in the U.S. and a U.S. citizen?",
+      "Are you a U.S. citizen and legally eligible to work in the United States?",
+      "Are you a U.S. citizen and eligible to work?",
+      "Are you a U.S. citizen or permanent resident and authorized to work in the United States?",
+      "Are you a lawful permanent resident and authorized to work in the U.S.?",
+      "Are you a U.S. citizen with authorization to work in the United States?",
+      "Are you a U.S. person under ITAR and authorized to work in the United States?",
+      "Are you a U.S. person or otherwise authorized to work in the United States?",
+      "Are you a U.S. citizen and authorized to work in the U.S.: Yes/No"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("holds citizenship or residence status beside sponsorship, whichever way it is phrased", async () => {
+    for (const question of [
+      "Are you a U.S. citizen, or will you require sponsorship?",
+      "Are you a U.S. citizen and will you not require sponsorship now or in the future?",
+      "Will you require sponsorship? This position requires U.S. citizenship.",
+      "Do you require visa sponsorship, or are you a U.S. citizen or permanent resident?"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("holds a question that refers back to a heading or requirement naming both", async () => {
+    for (const question of [
+      "This position requires U.S. citizenship and work authorization. Do you meet these requirements?",
+      "U.S. Citizenship and Work Authorization: Do you meet these requirements?"
+    ]) {
+      expect(await keyOf(question), question).toBe("AMBIGUOUS");
+    }
+  });
+
+  it("reads the question actually asked after a citizenship or work-authorization heading or requirement sentence", async () => {
+    expect(await keyOf("U.S. Citizenship: Are you authorized to work in the United States for any employer?")).toBe("unrestricted_us_work_authorization");
+    expect(await keyOf("U.S. Citizenship: Are you legally authorized to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("Citizenship: Are you legally eligible to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("U.S. Citizenship: Are you eligible to work?")).toBe("authorized_to_work");
+    expect(await keyOf("This position requires U.S. citizenship. Are you legally eligible to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("This position requires U.S. citizenship. Will you now or in the future require sponsorship?")).toBe("requires_sponsorship");
+    expect(await keyOf("This position requires U.S. work authorization. Are you a U.S. citizen?")).toBe("us_citizen");
+  });
+
+  it("keeps the reviewed disjunction and single-condition questions", async () => {
+    expect(await keyOf("Are you a U.S. citizen or otherwise authorized to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("Are you a U.S. citizen?")).toBe("us_citizen");
+    expect(await keyOf("Are you authorized to work in the United States?")).toBe("authorized_to_work");
+    expect(await keyOf("Will you require sponsorship now or in the future?")).toBe("requires_sponsorship");
+    expect(await keyOf("This position requires U.S. citizenship pursuant to a government contract. Are you a U.S. citizen?")).toBe("us_citizen");
+  });
+});

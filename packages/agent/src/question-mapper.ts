@@ -47,6 +47,18 @@ const AUTHORIZATION_TO_WORK = /\bauthori[sz]ation to work\b/i;
 const WORK_IN_PLACE = /\b(?:eligible (?:to work|for (?:employment|work))|(?:able|permitted|entitled) to work|authori[sz]ation to work)\s+(?:in|within)\b/i;
 // (Track 201) The clearance facts a question naming a clearance may read instead of a work-authorization fact.
 const CLEARANCE_FACT_KEYS: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["holds_security_clearance", "security_clearance_eligible", "security_clearance_ever_held", "security_clearance_ever_denied_or_revoked"]);
+// (Track 202) Citizenship or residence status: U.S. citizenship, permanent residence or a green card, a U.S. national, or a U.S. person.
+const CITIZENSHIP_STATUS = /\bcitizen(?:s|ship)?\b|\bpermanent residen(?:t|ts|ce|cy)\b|\bgreen card\b|\bu\.?\s?s\.? (?:persons?|nationals?)\b/;
+const CITIZENSHIP_STATUS_ALL = new RegExp(CITIZENSHIP_STATUS.source, "g");
+// (Track 202) The short heading the collector puts in front of a question (a Greenhouse label over its description), as `anyEmployerAuthorizationQuestion` reads it.
+const SHORT_HEADING = /^[^:?]{1,60}:\s+/;
+// (Track 202) A Yes/No question about the candidate, at the start or after a sentence, heading, or list number.
+const ASKS_YES_NO = /(?:^|[.?!:;)]\s*)(?:\d+[.)]\s*)?(?:are|is|do|does|did|have|has|had|can|could|will|would|should|were|was)\s+you\b/;
+// (Track 202) The reviewed disjunction "Are you a U.S. citizen or otherwise authorized to work …" (question-mapper.test.ts): what lies between the citizenship words and the authorization wording.
+const OR_OTHERWISE = /^\s*,?\s*or\s+(?:(?:are|be)\s+(?:you\s+)?)?(?:otherwise\s+|else\s+)?$/;
+const CITIZENSHIP_AND_WORK_HOLD = "(Track 202) The question asks about U.S. citizenship or residence status and work authorization together; one saved answer does not settle both, so answer it directly.";
+const CITIZENSHIP_AND_SPONSORSHIP_HOLD = "(Track 202) The question asks about U.S. citizenship or residence status and sponsorship together; a saved sponsorship answer is phrased the other way and does not settle citizenship, so answer it directly.";
+const CITIZENSHIP_REFERS_BACK_HOLD = "(Track 202) The question refers back to a heading or requirement that names U.S. citizenship or residence status and work authorization or sponsorship together; answer it directly.";
 // An export-control list that also asks for "work authorization" status (Muon Space, 2026-11-26) is the export-control question: the candidate's saved export-control status decides it, never work authorization.
 const EXPORT_CONTROL = /\bexport[- ]?control\w*|\bitar\b|\bu\.?\s?s\.? persons?\b/i;
 // Ashby's short-titled form: "Visa Support: Do you require any visa support to work in the U.S.?" (Track 22).
@@ -353,6 +365,13 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
       };
     }
 
+    // (Track 202) "Are you a U.S. citizen and authorized to work in the United States?": citizenship or residence status beside work
+    // authorization or sponsorship is never answered from one saved fact; the question asked after a short heading or a requirement
+    // sentence decides when it names only one of them (Track 199's reading).
+    const citizenshipReading = citizenshipBesideWorkAuthorization(trimmed);
+    if (citizenshipReading?.kind === "hold") return { status: "AMBIGUOUS", reason: citizenshipReading.reason };
+    if (citizenshipReading?.kind === "asked") return this.map(citizenshipReading.question, context);
+
     if (EXPORT_CONTROL.test(normalized) && (AUTHORIZED_TO_WORK.test(normalized) || ELIGIBLE_TO_WORK.test(normalized))) {
       const standard = mapStandardQuestion(trimmed, context);
       if (standard?.status === "MAPPED") return standard;
@@ -362,7 +381,7 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
     // beside a clearance, a clearance level, or a polygraph is never answered from a work-authorization fact, and never from a clearance fact alone.
     if (namesClearanceWords(trimmed) && namesWorkAuthorization(trimmed)) return clearanceInsteadOfWorkAuthorization(trimmed, context);
 
-    const authorization =AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? (ELIGIBLE_TO_WORK.exec(normalized) ?? AUTHORIZATION_TO_WORK.exec(normalized)) : null);
+    const authorization = AUTHORIZED_TO_WORK.exec(normalized) ?? (!NOT_WORK_AUTHORIZATION.test(normalized) ? (ELIGIBLE_TO_WORK.exec(normalized) ?? AUTHORIZATION_TO_WORK.exec(normalized)) : null);
     const sponsorship = SPONSORSHIP.exec(normalized);
     // "Will you require sponsorship … or any immigration work authorization requiring …?" asks about sponsorship:
     // when both appear, the one asked first decides (an authorization question "… without the need for sponsorship" stays authorization).
@@ -777,6 +796,68 @@ function clearanceInsteadOfWorkAuthorization(question: string, context: Question
     if (mapping?.status === "MAPPED" && CLEARANCE_FACT_KEYS.has(mapping.key)) return mapping;
   }
   return { status: "AMBIGUOUS", reason: "(Track 201) The question asks about work authorization or sponsorship and also names a security clearance, a clearance level, or a polygraph, which work authorization alone does not settle; answer it directly." };
+}
+
+type CitizenshipReading = { kind: "hold"; reason: string } | { kind: "asked"; question: string };
+
+/** (Track 202) Lowercased text with straight apostrophes and single spaces, as the mapper's own normalized text. */
+function lowered(text: string): string {
+  return text.replace(/’/g, "'").toLocaleLowerCase("en-US").replace(/\s+/g, " ").trim();
+}
+
+/** (Track 202) Work authorization or sponsorship (`namesWorkAuthorization`), also counting eligibility or authorization to work that only a citizenship word vetoes ("Are you a U.S. citizen and eligible to work?"). */
+function namesWorkAuthorizationBesideCitizenship(n: string): boolean {
+  if (namesWorkAuthorization(n)) return true;
+  const withoutCitizenship = n.replace(CITIZENSHIP_STATUS_ALL, " ");
+  return (ELIGIBLE_TO_WORK.test(withoutCitizenship) || AUTHORIZATION_TO_WORK.test(withoutCitizenship)) && !NOT_WORK_AUTHORIZATION.test(withoutCitizenship);
+}
+
+/** (Track 202) The question after a short heading or a requirement sentence (Track 199's shape), or null when the text has neither. */
+function askedAfterHeadingOrRequirement(question: string): string | null {
+  const text = question.trim();
+  const heading = SHORT_HEADING.exec(text);
+  const rest = heading ? text.slice(heading[0].length) : text;
+  return questionAfterRequirement(rest) ?? (heading ? rest : null);
+}
+
+/** (Track 202) "Are you a U.S. citizen or otherwise authorized to work in the United States?": the citizenship words, then "or", then the authorization wording, with no export-control or U.S.-person words (which the export-control block would read instead). */
+function reviewedDisjunction(n: string): boolean {
+  if (EXPORT_CONTROL.test(n)) return false;
+  const authorization = AUTHORIZED_TO_WORK.exec(n);
+  if (!authorization) return false;
+  const last = [...n.matchAll(CITIZENSHIP_STATUS_ALL)].at(-1);
+  if (!last) return false;
+  const end = (last.index ?? 0) + last[0].length;
+  return end <= authorization.index && OR_OTHERWISE.test(n.slice(end, authorization.index));
+}
+
+/**
+ * (Track 202) A Yes/No question that names U.S. citizenship or residence status (`CITIZENSHIP_STATUS`) and work authorization or
+ * sponsorship. A short heading or a requirement sentence is a title, not a condition: the question after it decides when it names
+ * only one of the two ("Citizenship: Are you legally eligible to work in the United States?" is read as that question), and a
+ * question after it that names neither refers back to it ("… Do you meet these requirements?") and holds. Otherwise only the
+ * reviewed disjunction ("… a U.S. citizen or otherwise authorized to work …") keeps its reading; a conjunction, citizenship beside
+ * sponsorship (opposite polarity), or any other combination holds, because the mapper answers from one saved fact and never composes
+ * two. Clearance wordings are left to Tracks 200 and 201, and a text that is not a Yes/No question to the other rules (null).
+ */
+function citizenshipBesideWorkAuthorization(question: string): CitizenshipReading | null {
+  const full = lowered(question);
+  if (namesClearanceWords(question) || !CITIZENSHIP_STATUS.test(full)) return null;
+  let asked = askedAfterHeadingOrRequirement(question);
+  if (asked !== null && (asked.trim() === question.trim() || !ASKS_YES_NO.test(lowered(asked)))) asked = null;
+  const askedText = asked === null ? null : lowered(asked);
+  if (!namesWorkAuthorizationBesideCitizenship(full) && !(askedText !== null && namesWorkAuthorizationBesideCitizenship(askedText))) return null;
+  const text = askedText ?? full;
+  if (!ASKS_YES_NO.test(text)) return null;
+  if (asked !== null && askedText !== null) {
+    const citizenship = CITIZENSHIP_STATUS.test(askedText);
+    const authorization = namesWorkAuthorizationBesideCitizenship(askedText);
+    if (citizenship !== authorization) return { kind: "asked", question: asked };
+    if (!citizenship) return { kind: "hold", reason: CITIZENSHIP_REFERS_BACK_HOLD };
+  }
+  if (SPONSORSHIP.test(text)) return { kind: "hold", reason: CITIZENSHIP_AND_SPONSORSHIP_HOLD };
+  if (reviewedDisjunction(text)) return asked === null ? null : { kind: "asked", question: asked };
+  return { kind: "hold", reason: CITIZENSHIP_AND_WORK_HOLD };
 }
 
 /** "Austin, TX" is US; "London, UK" is GB; a bare city ("Seattle") names no country. */

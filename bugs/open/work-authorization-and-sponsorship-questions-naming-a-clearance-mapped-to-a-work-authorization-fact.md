@@ -51,6 +51,7 @@ Not fixed here (citizenship beside work authorization, with no clearance word; c
 - "Will you require sponsorship? This position requires U.S. citizenship." maps to `requires_sponsorship`.
 - "U.S. Citizenship: Are you authorized to work in the United States for any employer?" maps to `unrestricted_us_work_authorization` (heading).
 Changing the conjunction wordings is a separate plan-and-approve item.
+(Track 202, 2026-12-07) These wordings are now handled in bugs/open/citizenship-beside-work-authorization-or-sponsorship-answered-from-a-single-fact.md.
 
 fixture: modelled (synthetic wordings; no stored decision, alias, or pause carried one, so live confirmation is pending)
 
