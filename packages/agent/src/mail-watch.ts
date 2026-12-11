@@ -44,8 +44,8 @@ export type MailSession = {
   headers(uids: number[]): Promise<MailHeader[]>;
   /** First inline text part (plain preferred, else HTML converted to text), at most maxBytes; memory only. */
   bodyText(uid: number, maxBytes: number): Promise<string>;
-  /** Reads the same body and reports whether the bounded download was incomplete. */
-  bodyForReceipt?(uid: number, maxBytes: number): Promise<{ body: string; truncated: boolean }>;
+  /** Reads the same body and reports whether the bounded read was incomplete, with a short reason (Track 212). */
+  bodyForReceipt?(uid: number, maxBytes: number): Promise<{ body: string; truncated: boolean; reason?: string }>;
   /** Registers the IDLE new-mail callback. */
   onNewMail(listener: () => void): void;
   /** Resolves once the connection ends for any reason. */

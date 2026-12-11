@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -15,6 +16,7 @@ import {
 } from "@internship-agent/db";
 
 import type { DiscordFetch } from "../../packages/agent/src/discord-notify";
+import { readReceiptBody, type ReceiptBodyReader } from "../../packages/agent/src/gmail-mailbox";
 import type { MailHeader } from "../../packages/agent/src/mail-outcomes";
 import {
   addNotifiedKeys,
@@ -29,7 +31,7 @@ import {
   type MailContext,
   type MailSession
 } from "../../packages/agent/src/mail-watch";
-import { catchUpSubmissionReceipt, type ReceiptStore } from "../../packages/agent/src/submission-receipts";
+import { catchUpSubmissionReceipt, checkSubmissionReceipt, type ReceiptStore } from "../../packages/agent/src/submission-receipts";
 import { MailboxUnavailable } from "../../packages/agent/src/workday-verification-mail";
 
 /**
@@ -612,6 +614,108 @@ describe("submission receipt checks", () => {
     }));
     const plain: Draft = { ...quorvaneReceipt, fromName: "", subject: "Application Confirmation", body: "Hi Sam, We received your application and will be in touch on next steps." };
     expect(await receiptResult([plain, ...others], [quorvaneAttempt])).toBe("confirmed");
+  });
+
+  /**
+   * Track 212: a receipt check ends found or not found whenever the mailbox search can be completed, and a check that
+   * cannot finish names why (in-memory mailboxes; fixture: modelled).
+   */
+  const unrelated = (count: number, from: string): Draft[] => Array.from({ length: count }, (_, i) => ({
+    fromAddress: "news@example.test", fromName: "", subject: "Weekly news", body: "Nothing here.",
+    receivedAt: new Date(Date.parse(from) + i * 1_000)
+  }));
+  async function check(drafts: Draft[], at = now, wrap?: (session: MailSession) => MailSession) {
+    const box = new FakeMailbox();
+    for (const draft of drafts) box.add(draft);
+    const store: ReceiptStore = { attempts: () => [attempt], record: () => undefined };
+    return checkSubmissionReceipt({ runId: "fixture-run", store, connect: async () => (wrap ? wrap(box.session()) : box.session()), now: at });
+  }
+
+  it("reads past 300 newer messages: no receipt among 350 unrelated messages after the attempt is absent, not truncated", async () => {
+    expect(await receiptResult(unrelated(350, "2026-11-22T10:06:00Z"), [attempt])).toBe("absent");
+  });
+
+  it("finds a receipt older than 300 newer messages", async () => {
+    expect(await receiptResult([receipt, ...unrelated(350, "2026-11-22T10:06:00Z")], [attempt])).toBe("confirmed");
+  });
+
+  it("a single-run check of an attempt older than 14 days still ends found or not found", async () => {
+    const later = new Date(Date.parse(attemptedAt) + 15 * 86_400_000);
+    const store: ReceiptStore = { attempts: () => [attempt], record: () => undefined };
+    const full = new FakeMailbox();
+    full.add(receipt);
+    expect(await catchUpSubmissionReceipt({ runId: "fixture-run", store, connect: async () => full.session(), now: later })).toBe("confirmed");
+    const empty = new FakeMailbox();
+    expect(await catchUpSubmissionReceipt({ runId: "fixture-run", store, connect: async () => empty.session(), now: later })).toBe("absent");
+    expect(await checkSubmissionReceipt({ runId: "fixture-run", store, connect: async () => empty.session(), now: later }))
+      .toEqual({ result: "absent", detail: null });
+  });
+
+  it("5,001 messages: the newest 5,000 reaching back before the attempt end absent; otherwise truncated with the reason", async () => {
+    const reaching: Draft[] = [
+      { ...unrelated(1, "2026-11-22T09:58:00Z")[0]! }, { ...unrelated(1, "2026-11-22T09:59:00Z")[0]! },
+      ...unrelated(4_999, "2026-11-22T10:00:01Z")
+    ];
+    expect(await check(reaching)).toEqual({ result: "absent", detail: null });
+    const short = await check([{ ...unrelated(1, "2026-11-22T09:59:00Z")[0]! }, ...unrelated(5_000, "2026-11-22T10:00:01Z")]);
+    expect(short?.result).toBe("truncated");
+    expect(short?.detail).toContain("more than 5000 messages arrived since");
+  });
+
+  it("a body budget that runs out names it", async () => {
+    const updates: Draft[] = Array.from({ length: 201 }, (_, i) => ({
+      fromAddress: "no-reply@us.greenhouse-mail.io", fromName: "", subject: "Application update", body: "An update on your application.",
+      receivedAt: new Date(Date.parse("2026-11-22T10:01:00Z") + i * 1_000)
+    }));
+    const result = await check(updates);
+    expect(result?.result).toBe("truncated");
+    expect(result?.detail).toContain("the 200-message body budget ran out with 1 message(s)");
+  });
+
+  it("a body read the mailbox reports as cut names the sender and why", async () => {
+    const result = await check([receipt], now, (session) => ({
+      ...session, bodyForReceipt: async () => ({ body: "", truncated: true, reason: "its text part is 262144 bytes or larger" })
+    }));
+    expect(result?.result).toBe("truncated");
+    expect(result?.detail).toContain(
+      "a message from greenhouse-mail.io received 2026-11-22T10:05:00.000Z could not be read in full (its text part is 262144 bytes or larger)");
+  });
+});
+
+/** Track 212: Gmail receipt body reads over an imapflow-shaped fake (fixture: modelled; no real message captured). */
+describe("Track 212: Gmail receipt body reads", () => {
+  type Node = { type: string; part?: string; childNodes?: Node[] };
+  function reader(content: string | null, expectedSize: number, fetched: Node = { type: "text/plain", part: "1" }): ReceiptBodyReader {
+    return {
+      download: async () => (content === null ? {} : { meta: { expectedSize }, content: Readable.from([Buffer.from(content)]) }),
+      fetchOne: async () => ({ uid: 7, bodyStructure: fetched })
+    } as unknown as ReceiptBodyReader;
+  }
+  const alternative: Node = { type: "multipart/alternative", childNodes: [{ type: "text/plain", part: "1" }, { type: "text/html", part: "2" }] };
+
+  it("does not read a small text part as cut because the whole message is large", async () => {
+    const text = `We have received your application. ${"Details. ".repeat(220)}`.slice(0, 2_048);
+    expect(await readReceiptBody(reader(text, 300_000), 7, alternative, 65_536)).toEqual({ body: text, truncated: false });
+  });
+
+  it("reads a text part that reaches the read limit as cut, with the reason", async () => {
+    const result = await readReceiptBody(reader("x".repeat(1_000), 1_000), 7, alternative, 1_000);
+    expect(result.truncated).toBe(true);
+    expect(result.reason).toBe("its text part is 1000 bytes or larger");
+  });
+
+  it("reads a download without content as cut", async () => {
+    expect(await readReceiptBody(reader(null, 0), 7, alternative, 65_536)).toEqual({ body: "", truncated: true, reason: "the download returned no content" });
+  });
+
+  it("fetches a structure the session no longer holds", async () => {
+    expect(await readReceiptBody(reader("Application received.", 500), 7, null, 65_536)).toEqual({ body: "Application received.", truncated: false });
+  });
+
+  it("converts an HTML-only part to text", async () => {
+    const result = await readReceiptBody(reader("<p>We have received your application</p>", 500), 7, { type: "text/html" }, 65_536);
+    expect(result.body).toContain("We have received your application");
+    expect(result.truncated).toBe(false);
   });
 });
 

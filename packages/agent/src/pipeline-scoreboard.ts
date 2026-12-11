@@ -12,13 +12,14 @@ import {
 import {
   ATS_KIND_LABELS, atsKindSchema, autoSubmitBlockers, COMPANY_CAP_PREFIX, isQuestionCutOff, normalizeAnswerText, normalizeCompanyName,
   normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, UNCONFIRMED_SITE_VALUE_BLOCKER, workdayRequiredFieldLabel, type BrowserRun,
-  type PauseRecord
+  type PauseRecord, type TargetTerm
 } from "@internship-agent/domain";
 
 import {
   awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL,
   observeApplicationHolds
 } from "./application-holds";
+import { postingTargetDecision, targetTerm } from "./application-target";
 import { isYearHoldStop } from "./company-policy";
 import { discoveryTraceDirectory } from "./discovery-trace";
 import { redactNoticeText } from "./pass-notice";
@@ -410,6 +411,15 @@ const UNCONFIRMED_LABEL = "a submit may have gone through: check for a receipt b
 /** Track 85: a policy submit held as a possible submission; every pass checks its receipt, so it needs neither the candidate nor a fix. */
 export const AWAITING_RECEIPT_LABEL = "submitted under the auto-submit policy on a site whose confirmation page is not captured: waiting for the employer's receipt email";
 
+/**
+ * Track 212: a possible submission whose posting the target's text rules (postingTargetDecision) now rule out, such as
+ * one stated as unpaid, is never retried and needs no fix, so it leaves the board; its hold stays, so nothing retries it
+ * and a trusted receipt still marks it submitted.
+ */
+function ruledOutPossibleSubmission(database: DatabaseSync, observation: HoldObservation, target: TargetTerm | null): boolean {
+  return target !== null && observation.reason === "possible-submission" && postingTargetDecision(database, observation.jobId, target).outcome === "skip";
+}
+
 function observationCauses(
   database: DatabaseSync, observation: HoldObservation, company: string, passHeld: Map<string, string[]>,
   facts: { factScopes: Set<string>; questionKeys: Set<string>; matches: ValueMatcher }
@@ -540,8 +550,9 @@ function countBy(values: Iterable<string>): Array<{ reason: string; count: numbe
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }
 
-export function buildScoreboard(input: { database: DatabaseSync; dataDir: string; now: Date; days: number }): Scoreboard {
+export function buildScoreboard(input: { database: DatabaseSync; dataDir: string; now: Date; days: number; target?: TargetTerm | null }): Scoreboard {
   const { database, dataDir, now } = input;
+  const target = input.target === undefined ? targetTerm() : input.target;
   const days = Math.min(SCOREBOARD_MAX_DAYS, Math.max(1, Math.floor(input.days)));
   const dates = windowDates(now, days);
   const since = `${dates[0]!}T00:00:00.000Z`;
@@ -636,7 +647,11 @@ export function buildScoreboard(input: { database: DatabaseSync; dataDir: string
 
   // The blocker board, from the current hold observations (read-only; nothing is reconciled).
   const holdsAvailable = applicationHoldSchemaPresent(database);
-  const observations = holdsAvailable ? observeApplicationHolds(database, dataDir).observations : [];
+  const allObservations = holdsAvailable ? observeApplicationHolds(database, dataDir).observations : [];
+  const ruledOut = allObservations.filter((observation) => ruledOutPossibleSubmission(database, observation, target));
+  const observations = allObservations.filter((observation) => !ruledOut.includes(observation));
+  // Track 212: jobs held only as ruled-out possible submissions count neither as held nor as requeued or still running.
+  const offTarget = new Set(ruledOut.map((observation) => observation.jobId).filter((jobId) => !observations.some((observation) => observation.jobId === jobId)));
   const lastPass = readLastPass(dataDir);
   const facts = {
     factScopes: new Set(listCurrentFactScopes(database).map(({ key, scopeKey }) => `${key}\u0000${scopeKey}`)),
@@ -693,7 +708,7 @@ export function buildScoreboard(input: { database: DatabaseSync; dataDir: string
   for (const [jobId, time] of started) if (holdReasonsByJob.has(jobId)) stages.get("failedOrHeld")!.set(jobId, time);
   const failedOrHeldByHold = countBy([...stages.get("failedOrHeld")!.keys()].flatMap((jobId) => [...holdReasonsByJob.get(jobId)!]));
   const requeuedOrInProgress = [...started.keys()].filter((jobId) =>
-    !confirmedEver.has(jobId) && !holdReasonsByJob.has(jobId) && !markedUnconfirmed.has(jobId) && !ruledOutReasons.has(jobId)).length;
+    !confirmedEver.has(jobId) && !holdReasonsByJob.has(jobId) && !markedUnconfirmed.has(jobId) && !ruledOutReasons.has(jobId) && !offTarget.has(jobId)).length;
 
   const seen = readSeen(dataDir, dateSet);
   const countOn = (stage: Stage, date: string) => [...stages.get(stage)!.values()].filter((time) => utcDate(time) === date).length;

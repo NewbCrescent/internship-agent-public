@@ -22,6 +22,12 @@ const BODY_LIMIT = 20;
 /** The imapflow calls the verification mailbox makes; tests pass a fake. */
 export type ImapReader = Pick<ImapFlow, "getMailboxLock" | "search" | "fetch" | "download" | "logout" | "close">;
 
+/** The imapflow calls a receipt body read makes (Track 212); tests pass a fake. */
+export type ReceiptBodyReader = Pick<ImapFlow, "download" | "fetchOne">;
+
+/** Body structures a session keeps for later body reads: enough for a receipt check's 5,000 headers (Track 212). */
+const STRUCTURE_LIMIT = 5_000;
+
 export function gmailSettings(env: Record<string, string | undefined> = process.env): { address: string; appPassword: string } | null {
   const address = env.INTERNSHIP_AGENT_GMAIL_ADDRESS?.trim() ?? "";
   const appPassword = (env.INTERNSHIP_AGENT_GMAIL_APP_PASSWORD ?? "").replace(/\s+/g, "");
@@ -55,6 +61,33 @@ async function streamText(content: NodeJS.ReadableStream | undefined): Promise<s
   const chunks: Buffer[] = [];
   for await (const chunk of content) chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array));
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * Track 212: reads a message's first inline text part (plain preferred, else HTML converted to text) within maxBytes,
+ * and says whether, and why, the read is incomplete. imapflow 2.12.1's `download().meta.expectedSize` is the whole
+ * message's RFC822.SIZE, not the part's, so it is never used to judge a part: only a text part reaching maxBytes or
+ * 20,000 characters counts as cut. A structure the session no longer holds is fetched again.
+ */
+export async function readReceiptBody(
+  client: ReceiptBodyReader, uid: number, structure: StructureNode | null, maxBytes: number
+): Promise<{ body: string; truncated: boolean; reason?: string }> {
+  let node = structure;
+  if (!node) {
+    const message = await client.fetchOne(String(uid), { bodyStructure: true }, { uid: true });
+    node = message && message.bodyStructure ? (message.bodyStructure as StructureNode) : null;
+  }
+  if (!node) return { body: "", truncated: true, reason: "its structure could not be fetched" };
+  const parts = textParts(node);
+  const part = parts.plain ?? parts.html;
+  if (!part) return { body: "", truncated: true, reason: "it has no inline text part" };
+  const download = await client.download(String(uid), part, { uid: true, maxBytes });
+  if (!download.content) return { body: "", truncated: true, reason: "the download returned no content" };
+  const raw = await streamText(download.content);
+  const text = parts.plain ? raw : htmlToText(raw);
+  if (Buffer.byteLength(raw) >= maxBytes) return { body: text.slice(0, 20_000), truncated: true, reason: `its text part is ${maxBytes} bytes or larger` };
+  if (text.length >= 20_000) return { body: text.slice(0, 20_000), truncated: true, reason: "its text is 20,000 characters or longer" };
+  return { body: text, truncated: false };
 }
 
 /**
@@ -185,21 +218,10 @@ export function gmailMailSessionFactory(env: Record<string, string | undefined> 
     client.on("exists", () => listener?.());
     const structures = new Map<number, StructureNode>();
 
-    async function readBody(uid: number, maxBytes: number): Promise<{ body: string; truncated: boolean }> {
-      const structure = structures.get(uid);
+    async function readBody(uid: number, maxBytes: number): Promise<{ body: string; truncated: boolean; reason?: string }> {
+      const structure = structures.get(uid) ?? null;
       structures.delete(uid);
-      if (!structure) return { body: "", truncated: true };
-      const parts = textParts(structure);
-      const part = parts.plain ?? parts.html;
-      if (!part) return { body: "", truncated: true };
-      const download = await client.download(String(uid), part, { uid: true, maxBytes });
-      const raw = await streamText(download.content);
-      const body = parts.plain ? raw : htmlToText(raw);
-      return {
-        body: body.slice(0, 20_000),
-        truncated: !download.content || body.length >= 20_000 || Buffer.byteLength(raw) >= maxBytes
-          || (download.meta?.expectedSize ?? maxBytes) >= maxBytes
-      };
+      return readReceiptBody(client, uid, structure, maxBytes);
     }
 
     return {
@@ -223,7 +245,7 @@ export function gmailMailSessionFactory(env: Record<string, string | undefined> 
           const receivedAt = received ? new Date(received) : new Date();
           if (message.bodyStructure) structures.set(message.uid, message.bodyStructure as StructureNode);
           // Structures of mail whose body is never read: keep only the most recent ones.
-          for (const old of structures.keys()) { if (structures.size <= 1_000) break; structures.delete(old); }
+          for (const old of structures.keys()) { if (structures.size <= STRUCTURE_LIMIT) break; structures.delete(old); }
           rows.push({
             uid: message.uid,
             messageId: message.envelope?.messageId ?? null,

@@ -78,12 +78,14 @@ afterEach(() => {
 const dataDir = () => resolveProfileDataDirectory("real");
 const openSeed = () => createDatabase(resolveProfileDatabasePath("real"));
 
-function posting(database: DatabaseSync, companyName: string, status: string, createdAt = "2026-11-25T10:00:00.000Z"): string {
+function posting(
+  database: DatabaseSync, companyName: string, status: string, createdAt = "2026-11-25T10:00:00.000Z", title = "Software Engineering Intern"
+): string {
   const sourceUrl = `https://example.test/${companyName.toLowerCase().replace(/\W+/g, "-")}/${randomUUID()}`;
   const { jobId } = persistNormalizedPosting(database, {
-    companyName, title: "Software Engineering Intern", employmentType: "INTERNSHIP", applicationType: "UNKNOWN",
+    companyName, title, employmentType: "INTERNSHIP", applicationType: "UNKNOWN",
     sourceUrl, externalApplicationUrl: null, companyCareersUrl: null,
-    contentHash: `hash-${sourceUrl}`, normalizedText: "Software Engineering Intern\nFixture posting for the scoreboard.",
+    contentHash: `hash-${sourceUrl}`, normalizedText: `${title}\nFixture posting for the scoreboard.`,
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
@@ -447,6 +449,39 @@ describe("blocker board", () => {
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`[waiting for a receipt] ${AWAITING_RECEIPT_LABEL}`);
     expect(text).toContain("waiting for a receipt 1");
+  });
+
+  it("leaves a possible submission whose posting the target rules out (unpaid) off the board, held and never retried (Track 212)", async () => {
+    const approved = { submissionApprovedAt: "2026-11-25T10:30:00.000Z", updatedAt: "2026-11-25T10:40:00.000Z" };
+    let unpaid = "";
+    seed((database) => {
+      unpaid = posting(database, "Unpaid Co", "APPLYING", undefined, "Software Engineer Internship (UNPAID)");
+      run(database, unpaid, "failed", [], approved);
+      const plain = posting(database, "Plain Co", "APPLYING");
+      run(database, plain, "failed", [], approved);
+    });
+    const savedTerm = process.env.INTERNSHIP_AGENT_TARGET_TERM;
+    const shown = (result: Scoreboard) => result.blockers.map(({ label, category, kind, applications, companies }) => ({ label, category, kind, applications, companies }));
+    try {
+      delete process.env.INTERNSHIP_AGENT_TARGET_TERM;
+      const untargeted = await board();
+      expect(untargeted.blockers.find((blocker) => blocker.kind === "unconfirmed-submit")?.companies).toEqual(["Plain Co", "Unpaid Co"]);
+      process.env.INTERNSHIP_AGENT_TARGET_TERM = "summer-2027";
+      const targeted = await board();
+      expect(shown(targeted)).toEqual([
+        { label: "a submit may have gone through: check for a receipt before any retry", category: "needs-fix", kind: "unconfirmed-submit", applications: 1, companies: ["Plain Co"] }
+      ]);
+      expect(targeted.heldApplications).toBe(1);
+      expect(targeted.funnel.requeuedOrInProgress).toBe(0);
+    } finally {
+      if (savedTerm === undefined) delete process.env.INTERNSHIP_AGENT_TARGET_TERM;
+      else process.env.INTERNSHIP_AGENT_TARGET_TERM = savedTerm;
+    }
+    const database = openSeed();
+    try {
+      expect(observeApplicationHolds(database, dataDir()).observations.filter((observation) => observation.jobId === unpaid)
+        .map((observation) => observation.reason)).toEqual(["possible-submission"]);
+    } finally { database.close(); }
   });
 
   it("files a form held for having no resume on it as an agent gap to fix (Track 209)", () => {

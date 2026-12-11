@@ -136,6 +136,7 @@ export async function runPipelinePass(options: {
       if (report.possibleSubmissions) report.possibleSubmissions = report.possibleSubmissions.filter((entry) => !confirmedRuns.has(entry.runId));
       const line = receiptCheckLine(check);
       if (line) log(line);
+      for (const entry of check.incomplete ?? []) log(`  receipt check incomplete ${name(entry.jobId)}: ${entry.reason}`);
     } catch (error) {
       const code = error && typeof error === "object" && "code" in error ? String(error.code) : error instanceof Error ? error.name : "unexpected error";
       log(`Receipts: not checked (${code.slice(0, 40)}); the pass is unaffected.`);
@@ -328,10 +329,14 @@ function lastPassStartedAt(dataDir: string): string | null {
 /** The pass log's receipt-check line, or null when nothing was pending and nothing was marked submitted. */
 function receiptCheckLine(check: PendingReceiptCheck): string | null {
   if (check.mailbox === "checked") {
-    return `Receipts: checked ${check.pending} possible submission(s) for an employer receipt; ${check.confirmed.length} marked submitted.`;
+    const incomplete = check.incomplete?.length ?? 0;
+    return `Receipts: checked ${check.pending} possible submission(s) for an employer receipt; ${check.confirmed.length} marked submitted` +
+      `${incomplete > 0 ? `; ${incomplete} not checked completely` : ""}.`;
   }
   if (check.mailbox === "not-set-up") return `Receipts: ${check.pending} possible submission(s) wait for a receipt check; the Gmail mailbox is not set up.`;
-  if (check.mailbox === "unavailable") return `Receipts: ${check.pending} possible submission(s) wait for a receipt check; the mailbox could not be read.`;
+  if (check.mailbox === "unavailable") {
+    return `Receipts: ${check.pending} possible submission(s) wait for a receipt check; the mailbox could not be read${check.reason ? ` (${check.reason})` : ""}.`;
+  }
   return check.confirmed.length > 0 ? `Receipts: ${check.confirmed.length} application(s) with a trusted receipt marked submitted.` : null;
 }
 

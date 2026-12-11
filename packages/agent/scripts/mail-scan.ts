@@ -4,7 +4,7 @@ import { workspaceProfileSchema } from "@internship-agent/domain";
 import { discordSettings } from "../src/discord-notify";
 import { gmailMailSessionFactory, gmailSettings } from "../src/gmail-mailbox";
 import { MAIL_SETUP_MESSAGE, MailAuthFailed, parseMailSince, scanUids, workspaceMailStore, type MailSession } from "../src/mail-watch";
-import { catchUpSubmissionReceipt, workspaceReceiptStore } from "../src/submission-receipts";
+import { checkSubmissionReceipt, workspaceReceiptStore } from "../src/submission-receipts";
 import { MailboxUnavailable } from "../src/workday-verification-mail";
 
 /**
@@ -31,8 +31,8 @@ async function main() {
     try { runs = findBrowserRunIds(getProfileDatabase(profile), reference); }
     finally { closeProfileDatabase(profile); }
     if (runs.length !== 1) throw new Error("Give one unambiguous run reference.");
-    const result = await catchUpSubmissionReceipt({ runId: runs[0]!, store: workspaceReceiptStore(profile, dataDir), connect: gmailMailSessionFactory() });
-    console.log(result ? `Receipt check: ${result}.` : "No pending submission hold for that run.");
+    const check = await checkSubmissionReceipt({ runId: runs[0]!, store: workspaceReceiptStore(profile, dataDir), connect: gmailMailSessionFactory() });
+    console.log(check ? `Receipt check: ${check.result}${check.detail ? ` (${check.detail})` : ""}.` : "No pending submission hold for that run.");
     return;
   }
   const since = parseMailSince(value("--since") ?? "7d");

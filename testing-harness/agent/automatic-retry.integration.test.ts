@@ -3510,7 +3510,7 @@ describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submi
       expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
       const failing = fakeMailbox([], { fail: true });
       expect(await checkPendingSubmissionReceipts({ database, dataDir, connect: failing.connect }))
-        .toEqual({ pending: 1, mailbox: "unavailable", confirmed: [] });
+        .toEqual({ pending: 1, mailbox: "unavailable", confirmed: [], reason: "the mailbox read failed" });
       expect(failing.connects()).toBe(1);
       expect(readApplicationReceiptCheck(database, run.id)).toBeNull();
       const old = fakeMailbox([northstarReceipt(database, run)]);
@@ -3578,6 +3578,36 @@ describe("pnpm pipeline:retry --reopen-unsubmitted --candidate-verdict not-submi
       updateBrowserRun(other, cancelled.id, { status: "cancelled" });
       expect(listApplicationReceiptAttempts(other).map((entry) => entry.runId)).toContain(cancelled.id);
       other.close();
+    });
+
+    it("Track 212: a pass check ends found or not found for an attempt whose few messages fit, while another attempt's unread messages keep only it truncated", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDirectory("internship-agent-receipt212-");
+      const a = failedSubmit(database, { company: "Fixture Controls", applicationUrl: "https://apply.workable.com/fixture-controls/j/AB12CD34EF/apply/", atsKind: "workable" });
+      const b = failedSubmit(database, { company: "Fixture Robotics", applicationUrl: ASHBY_RUN_URL, atsKind: "ashby" });
+      refreshApplicationHolds(database, dataDir);
+      expect(storedActiveHolds(database, a.jobId)).toEqual([{ runId: a.id, reason: "possible-submission" }]);
+      expect(storedActiveHolds(database, b.jobId)).toEqual([{ runId: b.id, reason: "possible-submission" }]);
+      const aApproved = Date.parse(a.submissionApprovedAt!);
+      const bApproved = Date.parse(b.submissionApprovedAt!);
+      const box = fakeMailbox([
+        { fromAddress: "noreply@candidates.workablemail.com", fromName: "", subject: "New jobs for you", body: "Jobs you may like.", receivedAt: new Date(aApproved + 1_000) },
+        ...Array.from({ length: 205 }, (_, i): FakeMessage => ({
+          fromAddress: "no-reply@ashbyhq.com", fromName: "", subject: "Your application update", body: "An update on a role.",
+          receivedAt: new Date(bApproved + 1_000 + i)
+        }))
+      ]);
+      expect(await checkPendingSubmissionReceipts({ database, dataDir, connect: box.connect })).toEqual({
+        pending: 2, mailbox: "checked", confirmed: [],
+        incomplete: [{ jobId: b.jobId, runId: b.id, reason: expect.stringContaining("the 200-message body budget ran out with 6 message(s)") }]
+      });
+      expect(readApplicationReceiptCheck(database, a.id)?.result).toBe("absent");
+      expect(readApplicationReceiptCheck(database, b.id)?.result).toBe("truncated");
+      expect(runStatus(database, a)).toBe("failed");
+      expect(runStatus(database, b)).toBe("failed");
+      expect(statusOf(database, a.jobId)).toBe("APPLYING");
+      expect(statusOf(database, b.jobId)).toBe("APPLYING");
+      database.close();
     });
   });
 });

@@ -12,6 +12,7 @@ import {
   ASSESSMENT_DOMAINS, ATS_DOMAINS, atsTenant, companyKey, IGNORED_DOMAINS, mailItemKey, registrableLabel, SCHEDULING_DOMAINS,
   senderDomain, verificationSubject, type MailHeader
 } from "./mail-outcomes";
+import { MailboxUnavailable } from "./workday-verification-mail";
 
 /** Track 189: "thank you for your application" counts only when a period or exclamation mark follows on the same line (spaces allowed), as in Workday's "Thank You for Your Application!". */
 const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your (?:job )?application|your (?:job )?application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|thank(?:s| you)(?: so much)? for your application(?=[^\S\r\n]*[.!])|your application is in(?=[,.!]))\b/i;
@@ -24,11 +25,14 @@ const PROVIDERS: Readonly<Record<string, readonly string[]>> = {
   smartrecruiters: ["smartrecruiters.com"], jobvite: ["jobvite.com"], icims: ["icims.com"],
   dover: ["dover.com"], rippling: ["rippling.com"], workable: ["workable.com", "workablemail.com"]
 };
-const BODY_BYTES = 65_536;
-const MAX_UIDS = 300;
-const MAX_BODIES = 100;
+const BODY_BYTES = 262_144;
+const MAX_UIDS = 5_000;
+const HEADER_BATCH = 250;
+const MAX_BODIES = 200;
 const MAX_DAYS = 14;
-const MAX_CHECK_MS = 45_000;
+const MAX_CHECK_MS = 120_000;
+/** Bodies are not started with less than this left before the deadline, so a slow read cannot turn the whole check unavailable. */
+const BODY_RESERVE_MS = 5_000;
 
 const domainMatches = (domain: string, allowed: string): boolean => domain === allowed || domain.endsWith(`.${allowed}`);
 
@@ -240,13 +244,25 @@ async function openSession(connect: MailSessionFactory, deadline: number): Promi
   }
 }
 
-type ReceiptOutcome = { result: ReceiptResult; proof: string | null };
+type ReceiptOutcome = { result: ReceiptResult; proof: string | null; detail: string | null };
+
+/** Track 212: a short, fixed reason a check could not read the mailbox; never an error's own text. */
+function unavailableReason(error: unknown): string {
+  if (error instanceof MailboxUnavailable) return error.message || "the mailbox could not be reached";
+  if (error instanceof Error && error.name === "MailAuthFailed") return "the mailbox refused the sign-in";
+  if (error instanceof Error && error.message === "receipt check timed out") return `the check ran past its ${MAX_CHECK_MS / 1_000}-second limit`;
+  if (error instanceof Error && error.message === "receipt mailbox unavailable") return "the Gmail mailbox is not set up";
+  return "the mailbox read failed";
+}
 
 /**
  * Scans one mailbox session for the receipts of these targets (pending attempts with a run): headers of the newest
  * MAX_UIDS messages since the earliest attempt (and the window), then bounded bodies only for messages a target's
- * trusted sender sent after its attempt, at most MAX_BODIES in all, read newest first with headers addressed to a
- * target (receiptHeaderAddressed) before the rest (Track 183). Throws on any mailbox error.
+ * trusted sender sent after its attempt, at most MAX_BODIES in all, read with headers addressed to a target
+ * (receiptHeaderAddressed) first (Track 183), then those of the attempts with the fewest trusted-sender messages, then
+ * newest first (Track 212). Track 212: a UID window, header shortfall, body budget, time limit, or cut body marks
+ * truncated only the targets it left unchecked, each with the first reason (`detail`), so the other targets still end
+ * found or not found. Throws on any mailbox error.
  */
 async function scanForReceipts(
   session: MailSession,
@@ -257,80 +273,131 @@ async function scanForReceipts(
 ): Promise<Map<string, ReceiptOutcome>> {
   const outcomes = new Map<string, ReceiptOutcome>();
   for (const target of targets) {
-    outcomes.set(target.runId ?? "", { result: Date.parse(target.attemptedAt) < earliest ? "truncated" : "absent", proof: null });
+    const old = Date.parse(target.attemptedAt) < earliest;
+    outcomes.set(target.runId ?? "", {
+      result: old ? "truncated" : "absent", proof: null,
+      detail: old ? `the attempt (${target.attemptedAt}) is older than the ${MAX_DAYS}-day receipt window` : null
+    });
   }
   const outcomeOf = (target: ApplicationReceiptAttempt): ReceiptOutcome => outcomes.get(target.runId ?? "") as ReceiptOutcome;
   const unconfirmed = () => targets.filter((target) => outcomeOf(target).result !== "confirmed");
-  const truncateAll = () => { for (const target of unconfirmed()) outcomeOf(target).result = "truncated"; };
+  // The first reason wins; a confirmed target stays confirmed.
+  const incomplete = (target: ApplicationReceiptAttempt, detail: string) => {
+    const outcome = outcomeOf(target);
+    if (outcome.result === "confirmed") return;
+    outcome.result = "truncated";
+    outcome.detail ??= detail;
+  };
   if (targets.length === 0) return outcomes;
   const first = Math.min(...targets.map((target) => Date.parse(target.attemptedAt)));
-  const uids = await within(session.uidsAfter(0, { since: new Date(Math.max(earliest, first)) }), deadline);
-  if (uids.length > MAX_UIDS) truncateAll();
+  const since = new Date(Math.max(earliest, first));
+  const uids = await within(session.uidsAfter(0, { since }), deadline);
   const selected = uids.slice(-MAX_UIDS);
-  // Track 183: every header first, then bodies newest first, headers addressed to a target first (receiptHeaderAddressed),
+  // Track 183: every header first, then bodies, headers addressed to a target first (receiptHeaderAddressed),
   // still at most MAX_BODIES, so other companies' mail on a shared ATS sender cannot use up the budget before a target's receipt.
-  const candidates: Array<{ header: MailHeader; relevant: ApplicationReceiptAttempt[]; addressed: boolean }> = [];
-  for (let offset = 0; offset < selected.length; offset += 50) {
-    const batch = selected.slice(offset, offset + 50);
+  const candidates: Array<{ header: MailHeader; relevant: ApplicationReceiptAttempt[]; addressed: boolean; read: boolean }> = [];
+  let oldestRead = Number.POSITIVE_INFINITY;
+  for (let offset = 0; offset < selected.length; offset += HEADER_BATCH) {
+    const batch = selected.slice(offset, offset + HEADER_BATCH);
     const headers = await within(session.headers(batch), deadline);
-    if (headers.length !== batch.length) truncateAll();
+    if (headers.length !== batch.length) {
+      for (const target of targets) incomplete(target, `the mailbox returned ${headers.length} of ${batch.length} requested message headers`);
+    }
     for (const header of headers) {
+      oldestRead = Math.min(oldestRead, header.receivedAt.getTime());
       const relevant = targets.filter((target) => receiptHeaderRelevant(header, [target]));
-      if (relevant.length > 0) candidates.push({ header, relevant, addressed: relevant.some((target) => receiptHeaderAddressed(header, target)) });
+      if (relevant.length > 0) candidates.push({ header, relevant, addressed: relevant.some((target) => receiptHeaderAddressed(header, target)), read: false });
     }
   }
-  const newestFirst = (a: { header: MailHeader }, b: { header: MailHeader }) => b.header.uid - a.header.uid;
-  const ordered = [...candidates.filter(({ addressed }) => addressed).sort(newestFirst), ...candidates.filter(({ addressed }) => !addressed).sort(newestFirst)];
+  if (uids.length > MAX_UIDS) {
+    // A target attempted at or after the oldest kept message has every later message among the kept UIDs.
+    const reach = Number.isFinite(oldestRead) ? new Date(oldestRead).toISOString() : "none of them";
+    for (const target of targets) {
+      if (!(Date.parse(target.attemptedAt) >= oldestRead)) {
+        incomplete(target, `more than ${MAX_UIDS} messages arrived since ${since.toISOString()}, and the newest ${MAX_UIDS} reach back only to ${reach}`);
+      }
+    }
+  }
+  // Track 212: addressed headers first (Track 183), then the attempts with the fewest trusted-sender messages, then newest first.
+  const load = new Map<string, number>();
+  for (const candidate of candidates) {
+    for (const target of candidate.relevant) load.set(target.runId ?? "", (load.get(target.runId ?? "") ?? 0) + 1);
+  }
+  const lightest = (candidate: { relevant: ApplicationReceiptAttempt[] }) =>
+    Math.min(...candidate.relevant.map((target) => load.get(target.runId ?? "") ?? 0));
+  const ordered = [...candidates].sort((a, b) =>
+    Number(b.addressed) - Number(a.addressed) || lightest(a) - lightest(b) || b.header.uid - a.header.uid);
   let bodies = 0;
+  let stopped: string | null = null;
   for (const candidate of ordered) {
     const relevant = candidate.relevant.filter((target) => outcomeOf(target).result !== "confirmed");
     if (relevant.length === 0) continue;
-    if (bodies >= MAX_BODIES) { truncateAll(); break; }
+    if (bodies >= MAX_BODIES) { stopped = `the ${MAX_BODIES}-message body budget`; break; }
+    if (deadline - Date.now() < BODY_RESERVE_MS) { stopped = `the ${MAX_CHECK_MS / 1_000}-second time limit`; break; }
     bodies += 1;
+    candidate.read = true;
     const { header } = candidate;
-    const { body, truncated } = session.bodyForReceipt
+    const read: { body: string; truncated: boolean; reason?: string } = session.bodyForReceipt
       ? await within(session.bodyForReceipt(header.uid, BODY_BYTES), deadline)
       : { body: await within(session.bodyText(header.uid, BODY_BYTES), deadline), truncated: false };
-    if (truncated) for (const target of relevant) outcomeOf(target).result = "truncated";
-    const matches = evaluateSubmissionReceipt({ header, body, truncated, uidValidity: session.uidValidity, attempts });
+    const cut = `a message from ${senderDomain(header.fromAddress) || "an unknown sender"} received ${header.receivedAt.toISOString()} could not be read in full`;
+    if (read.truncated) for (const target of relevant) incomplete(target, read.reason ? `${cut} (${read.reason})` : cut);
+    const matches = evaluateSubmissionReceipt({ header, body: read.body, truncated: read.truncated, uidValidity: session.uidValidity, attempts });
     for (const target of relevant) {
       const outcome = outcomeOf(target);
       const match = matches.find(({ attempt }) => attempt.runId === target.runId);
-      if (match?.result === "confirmed") { outcome.result = "confirmed"; outcome.proof = match.proofRef; }
+      if (match?.result === "confirmed") { outcome.result = "confirmed"; outcome.proof = match.proofRef; outcome.detail = null; }
       else if (match?.result === "ambiguous" && outcome.result !== "truncated") outcome.result = "ambiguous";
-      else if (match?.result === "truncated") outcome.result = "truncated";
+      else if (match?.result === "truncated") incomplete(target, `${cut} (its text reached the read limit)`);
     }
     if (unconfirmed().length === 0) break;
+  }
+  if (stopped) {
+    for (const target of unconfirmed()) {
+      const unread = ordered.filter((candidate) => !candidate.read && candidate.relevant.includes(target)).length;
+      if (unread > 0) incomplete(target, `${stopped} ran out with ${unread} message(s) from its trusted senders since the attempt unread`);
+    }
   }
   return outcomes;
 }
 
-export async function catchUpSubmissionReceipt(input: {
+export type ReceiptCheck = { result: ReceiptResult; detail: string | null };
+
+/**
+ * Checks one run's open possible-submission hold for a trusted receipt and records the result. Track 212: it reaches
+ * back to the run's own attempt whatever its age (bounded by MAX_UIDS), and returns why a truncated or unavailable
+ * check could not finish.
+ */
+export async function checkSubmissionReceipt(input: {
   runId: string; store: ReceiptStore; connect: MailSessionFactory | null; now?: Date;
-}): Promise<ReceiptResult | null> {
+}): Promise<ReceiptCheck | null> {
   const attempts = input.store.attempts();
   const target = attempts.find((attempt) => attempt.pending && attempt.runId === input.runId);
   if (!target) return null;
   const now = input.now ?? new Date();
   const deadline = Date.now() + MAX_CHECK_MS;
-  const earliest = now.getTime() - MAX_DAYS * 86_400_000;
-  let result: ReceiptResult;
-  let proof: string | null = null;
+  const attempted = Date.parse(target.attemptedAt);
+  const windowStart = now.getTime() - MAX_DAYS * 86_400_000;
+  const earliest = Number.isFinite(attempted) ? Math.min(windowStart, attempted) : windowStart;
+  let outcome: ReceiptOutcome;
   let session: MailSession | undefined;
   try {
     if (!input.connect) throw new Error("receipt mailbox unavailable");
     session = await openSession(input.connect, deadline);
-    const outcome = (await scanForReceipts(session, [target], attempts, earliest, deadline)).get(input.runId) as ReceiptOutcome;
-    result = outcome.result;
-    proof = outcome.proof;
-  } catch {
-    result = "unavailable";
-    proof = null;
+    outcome = (await scanForReceipts(session, [target], attempts, earliest, deadline)).get(input.runId) as ReceiptOutcome;
+  } catch (error) {
+    outcome = { result: "unavailable", proof: null, detail: unavailableReason(error) };
   } finally {
     if (session) void session.close().catch(() => undefined);
   }
-  input.store.record(target, result, proof, now.toISOString());
-  return result;
+  input.store.record(target, outcome.result, outcome.proof, now.toISOString());
+  return { result: outcome.result, detail: outcome.detail };
+}
+
+export async function catchUpSubmissionReceipt(input: {
+  runId: string; store: ReceiptStore; connect: MailSessionFactory | null; now?: Date;
+}): Promise<ReceiptResult | null> {
+  return (await checkSubmissionReceipt(input))?.result ?? null;
 }
 
 export type PendingReceiptCheck = {
@@ -340,15 +407,21 @@ export type PendingReceiptCheck = {
   mailbox: "checked" | "none-pending" | "not-set-up" | "unavailable";
   /** Applications this call marked submitted on a trusted receipt (backfilled ones first). */
   confirmed: Array<{ jobId: string; runId: string; confirmation: string }>;
+  /** Track 212: attempts whose check could not finish (recorded truncated), each with its reason; present only when there are any. */
+  incomplete?: Array<{ jobId: string; runId: string; reason: string }>;
+  /** Track 212: why the mailbox could not be read (mailbox "unavailable" only). */
+  reason?: string;
 };
 
 /**
  * Track 85: the receipt check every pipeline pass runs. It first marks submitted the runs whose trusted receipt was
  * recorded earlier (`promoteConfirmedReceiptRuns`), then checks every open possible-submission hold attempted within
  * the last 14 days in one mailbox session. It is read-only on the mailbox (headers, then bounded bodies only for
- * messages from a trusted sender after the attempt, newest first with headers addressed to a pending attempt first
- * (Track 183), with the single-run check's bounds), never retries a run, and
- * marks nothing submitted without a trusted receipt. Nothing is recorded when the mailbox is not set up or unreadable.
+ * messages from a trusted sender after the attempt, with headers addressed to a pending attempt first (Track 183),
+ * then the attempts with the fewest trusted-sender messages (Track 212), with the single-run check's bounds: headers
+ * of at most 5,000 messages, at most 200 bodies, 120 seconds), never retries a run, and marks nothing submitted
+ * without a trusted receipt. Nothing is recorded when the mailbox is not set up or unreadable. Track 212: each attempt
+ * whose check could not finish is listed under `incomplete` with its reason, and an unreadable mailbox's `reason` says why.
  */
 export async function checkPendingSubmissionReceipts(input: {
   database: DatabaseSync; dataDir: string; connect: MailSessionFactory | null; now?: Date;
@@ -370,18 +443,20 @@ export async function checkPendingSubmissionReceipts(input: {
   try {
     session = await openSession(input.connect, deadline);
     outcomes = await scanForReceipts(session, targets, attempts, earliest, deadline);
-  } catch {
-    return { pending, mailbox: "unavailable", confirmed };
+  } catch (error) {
+    return { pending, mailbox: "unavailable", confirmed, reason: unavailableReason(error) };
   } finally {
     if (session) void session.close().catch(() => undefined);
   }
+  const incomplete: NonNullable<PendingReceiptCheck["incomplete"]> = [];
   for (const target of targets) {
     const runId = target.runId as string;
     const outcome = outcomes.get(runId);
     if (!outcome) continue;
     recordApplicationReceipt(database, target, outcome.result, outcome.proof, target.attemptedAt, now.toISOString());
+    if (outcome.result === "truncated") incomplete.push({ jobId: target.jobId, runId, reason: outcome.detail ?? "the check could not finish" });
     const run = outcome.result === "confirmed" ? getBrowserRun(database, runId) : null;
     if (run?.status === "submitted") confirmed.push({ jobId: target.jobId, runId, confirmation: run.confirmationText ?? RECEIPT_CONFIRMATION_TEXT });
   }
-  return { pending, mailbox: "checked", confirmed };
+  return { pending, mailbox: "checked", confirmed, ...(incomplete.length > 0 ? { incomplete } : {}) };
 }

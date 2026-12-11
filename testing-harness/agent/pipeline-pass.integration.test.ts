@@ -685,6 +685,27 @@ describe("pipeline watcher pass", () => {
     expect(failing).toContainEqual(expect.stringMatching(/^Analyzed 0 left over;/));
     expect(existsSync(join(dataDir, "pipeline.lock"))).toBe(false);
   });
+
+  it("names each receipt check that could not finish, and why the mailbox could not be read (Track 212)", async () => {
+    const [first, second] = [randomUUID(), randomUUID()];
+    const [firstRun, secondRun] = [randomUUID(), randomUUID()];
+    const reason = "The auto-submit policy clicked the final submit and the page read as a confirmation, so it is held as a possible submission until a receipt check finds the site's receipt.";
+    const advance = async (): Promise<PipelineReport> => ({
+      analyzed: [], prepared: [], started: [], stopped: [], waiting: [], held: [], skipped: [], submitted: [], errors: [],
+      possibleSubmissions: [{ jobId: first, runId: firstRun, reason }, { jobId: second, runId: secondRun, reason }]
+    });
+    const why = "the 200-message body budget ran out with 6 message(s) from its trusted senders since the attempt unread";
+    const receipts = async () => ({ pending: 2, mailbox: "checked" as const, confirmed: [], incomplete: [{ jobId: first, runId: firstRun, reason: why }] });
+    const lines: string[] = [];
+    await runPipelinePass({ profile: "real", sourceIds: [], log: (line) => lines.push(line), advance, receipts });
+    expect(lines).toContain("Receipts: checked 2 possible submission(s) for an employer receipt; 0 marked submitted; 1 not checked completely.");
+    expect(lines).toContain(`  receipt check incomplete ${first}: ${why}`);
+
+    const unreadable: string[] = [];
+    const refused = async () => ({ pending: 1, mailbox: "unavailable" as const, confirmed: [], reason: "the mailbox refused the sign-in" });
+    await runPipelinePass({ profile: "real", sourceIds: [], log: (line) => unreadable.push(line), advance, receipts: refused });
+    expect(unreadable).toContain("Receipts: 1 possible submission(s) wait for a receipt check; the mailbox could not be read (the mailbox refused the sign-in).");
+  });
 });
 
 const TOKEN = "tok-SECRET-123";
