@@ -14,11 +14,20 @@ import {
   saveApplicationPackage,
   saveBrowserRun
 } from "@internship-agent/db";
-import { answerInboxSubmissionSchema, WORKDAY_REQUIRED_QUESTION_PREFIX, type AnswerInboxAnswer, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import {
+  answerInboxSubmissionSchema,
+  STANDARD_ANSWER_KEYS,
+  WORKDAY_REQUIRED_QUESTION_PREFIX,
+  type AnswerInboxAnswer,
+  type BrowserRun,
+  type JobLocation,
+  type PauseRecord
+} from "@internship-agent/domain";
 import {
   answeredContinueBlocker,
   answerInboxOrder,
   listAnswerInbox,
+  openPauseRoute,
   readPipelineLock,
   submitInboxAnswers,
   type AnswerInboxApplication,
@@ -68,13 +77,13 @@ function workspace(): Workspace {
   return { database, dataDir, jobId: approvedJobId(database) };
 }
 
-function fixtureJob(ws: Workspace, company: string): string {
+function fixtureJob(ws: Workspace, company: string, locations: Array<Omit<JobLocation, "jobId">> = []): string {
   const unique = randomUUID().slice(0, 8);
   const { jobId } = persistNormalizedPosting(ws.database, {
     companyName: company, title: "Software Intern", employmentType: "INTERNSHIP", applicationType: "EXTERNAL_ATS",
     sourceUrl: `https://example.test/jobs/${unique}`, externalApplicationUrl: null, companyCareersUrl: null, contentHash: `inbox-${unique}`,
     normalizedText: "Fixture posting for the answer inbox.",
-    locations: [], compensation: null, requirements: [], technologies: [],
+    locations, compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
   return jobId;
@@ -215,7 +224,8 @@ describe("listing the answer inbox", () => {
     const inbox = await listAnswerInbox(ws.database);
     expect(inbox.applications).toEqual([]);
     expect(inbox.browserOnlyRuns).toBe(2);
-    expect(inbox.order).toEqual({ recent: [], fit: [] });
+    expect(inbox.order).toEqual({ release: [], recent: [], fit: [] });
+    expect(inbox.groups).toEqual([]);
   });
 
   it("marks a reusable question asked on several applications, never a sensitive one", async () => {
@@ -244,16 +254,20 @@ describe("listing the answer inbox", () => {
     // No current AI fit on these fixture postings: both unknown, so AI order falls back to recent.
     expect(application(inbox.applications, older.id).fitScore).toBeNull();
     expect(inbox.order.fit).toEqual([newer.id, older.id]);
+    // (Track 218) Both have one question, in one group that releases both, so the fewest-left order falls back to fit, then recent.
+    expect(inbox.order.release).toEqual([newer.id, older.id]);
 
+    const same = { questionsLeft: 1, browserSteps: 0, mostReleased: 0 };
     const entries = [
-      { runId: "a", recentAt: "2026-11-01T00:00:00.000Z", fitScore: null },
-      { runId: "b", recentAt: "2026-11-03T00:00:00.000Z", fitScore: 70 },
-      { runId: "c", recentAt: "2026-11-02T00:00:00.000Z", fitScore: 90 },
-      { runId: "d", recentAt: "2026-11-04T00:00:00.000Z", fitScore: null },
-      { runId: "e", recentAt: "2026-11-05T00:00:00.000Z", fitScore: 70 },
-      { runId: "f", recentAt: "2026-11-05T00:00:00.000Z", fitScore: 70 }
+      { runId: "a", recentAt: "2026-11-01T00:00:00.000Z", fitScore: null, ...same },
+      { runId: "b", recentAt: "2026-11-03T00:00:00.000Z", fitScore: 70, ...same },
+      { runId: "c", recentAt: "2026-11-02T00:00:00.000Z", fitScore: 90, ...same },
+      { runId: "d", recentAt: "2026-11-04T00:00:00.000Z", fitScore: null, ...same },
+      { runId: "e", recentAt: "2026-11-05T00:00:00.000Z", fitScore: 70, ...same },
+      { runId: "f", recentAt: "2026-11-05T00:00:00.000Z", fitScore: 70, ...same }
     ];
     expect(answerInboxOrder(entries)).toEqual({
+      release: ["c", "e", "f", "b", "d", "a"],
       recent: ["e", "f", "d", "b", "c", "a"],
       fit: ["c", "e", "f", "b", "d", "a"]
     });
@@ -498,5 +512,139 @@ describe("check-all-that-apply questions in the inbox (Track 111)", () => {
     expect(getBrowserRun(ws.database, run.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "Python; Java" });
     expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "programming_languages", { kind: "global" })?.value).toBe("Python; Java");
     expect(JSON.stringify(saved)).not.toContain("Python; Java");
+  });
+});
+
+describe("fewest questions left first and one answer for identical questions (Track 218)", () => {
+  const RELOCATE_LABEL = "Are you willing to relocate?";
+  const CITIZEN_LABEL = "Are you a U.S. citizen?";
+  const located = (raw: string, countryCode: string): Omit<JobLocation, "jobId"> => ({
+    raw, city: null, region: null, countryCode, workMode: "ONSITE", span: { start: 0, end: raw.length, excerpt: raw }
+  });
+  const relocate = () => questionPause(RELOCATE_LABEL, "relocate", { fieldKind: "radio", question: RELOCATE_LABEL });
+
+  it("orders fewest questions left first, then no browser step, most released, AI fit, and recent", () => {
+    const entries = [
+      { runId: "a", questionsLeft: 2, browserSteps: 0, mostReleased: 0, fitScore: 90, recentAt: "2026-11-05T00:00:00.000Z" },
+      { runId: "b", questionsLeft: 1, browserSteps: 0, mostReleased: 1, fitScore: null, recentAt: "2026-11-01T00:00:00.000Z" },
+      { runId: "c", questionsLeft: 1, browserSteps: 0, mostReleased: 3, fitScore: 50, recentAt: "2026-11-02T00:00:00.000Z" },
+      { runId: "d", questionsLeft: 1, browserSteps: 1, mostReleased: 0, fitScore: 99, recentAt: "2026-11-04T00:00:00.000Z" },
+      { runId: "e", questionsLeft: 1, browserSteps: 0, mostReleased: 1, fitScore: 70, recentAt: "2026-11-03T00:00:00.000Z" },
+      { runId: "f", questionsLeft: 1, browserSteps: 0, mostReleased: 1, fitScore: 70, recentAt: "2026-11-04T00:00:00.000Z" }
+    ];
+    expect(answerInboxOrder(entries).release).toEqual(["c", "f", "e", "b", "d", "a"]);
+  });
+
+  it("counts the applications each question releases and groups an identical reusable question", async () => {
+    const ws = workspace();
+    const r1 = heldRun(ws, [questionPause(SELECT_LABEL, "python")], { updatedAt: "2026-11-02T10:00:00.000Z" });
+    const r2 = heldRun(ws, [questionPause(SELECT_LABEL, "python")], { updatedAt: "2026-11-03T10:00:00.000Z" });
+    const r3 = heldRun(ws, [
+      questionPause(SELECT_LABEL, "python"),
+      questionPause("Fixture favourite editor?", "editor", { fieldKind: "text", options: undefined })
+    ]);
+    const r4 = heldRun(ws, [
+      questionPause(SELECT_LABEL, "python"),
+      questionPause(UPLOAD_LABEL, "portfolio", { fieldKind: "file", options: undefined, upload: true })
+    ]);
+    const inbox = await listAnswerInbox(ws.database);
+    const pythons = [r1, r2, r3, r4].map((run) => application(inbox.applications, run.id).questions.find((question) => question.fieldId === "python")!);
+    const shareKey = pythons[0]!.shareKey;
+    expect(shareKey).not.toBeNull();
+    for (const python of pythons) expect(python).toMatchObject({ memory: "question", shareKey, sharedWith: 3, releases: 2 });
+    expect(application(inbox.applications, r3.id).questions.find((question) => question.fieldId === "editor")!.releases).toBe(0);
+    expect(inbox.order.release).toEqual([r2.id, r1.id, r4.id, r3.id]);
+    expect(inbox.groups).toHaveLength(1);
+    expect(inbox.groups[0]).toMatchObject({ shareKey, label: SELECT_LABEL, memory: "question", applications: 4, releases: 2 });
+    expect(inbox.groups[0]!.members.map((member) => member.runId)).toEqual([r2.id, r1.id, r4.id, r3.id]);
+    expect(inbox.groups[0]!.members.every((member) => member.fieldId === "python")).toBe(true);
+  });
+
+  it("groups a fact question only within one fact scope", async () => {
+    const ws = workspace();
+    const us = fixtureJob(ws, "Fixture States Co", [located("Fixture City, NY", "US")]);
+    const ca = fixtureJob(ws, "Fixture Maple Co", [located("Fixture Town, ON", "CA")]);
+    const first = heldRun(ws, [relocate()], { jobId: us });
+    const second = heldRun(ws, [relocate()], { jobId: us });
+    const canadian = heldRun(ws, [relocate()], { jobId: ca });
+    const inbox = await listAnswerInbox(ws.database);
+    const [a, b, c] = [first, second, canadian].map((run) => application(inbox.applications, run.id).questions[0]!);
+    // Precondition: the question routes to fact memory.
+    for (const question of [a, b, c]) expect(question.memory).toBe("fact");
+    expect(a!.shareKey).toContain("country:US");
+    expect(b!.shareKey).toBe(a!.shareKey);
+    expect(a!.sharedWith).toBe(1);
+    expect(b!.sharedWith).toBe(1);
+    expect(c!.shareKey).not.toBeNull();
+    expect(c!.shareKey).not.toBe(a!.shareKey);
+    expect(c!.sharedWith).toBe(0);
+    expect(inbox.groups).toHaveLength(1);
+    expect(inbox.groups[0]!.members.map((member) => member.runId).sort()).toEqual([first.id, second.id].sort());
+  });
+
+  it("never groups a standard-answer or a sensitive question", async () => {
+    const ws = workspace();
+    const citizen = () => questionPause(CITIZEN_LABEL, "citizen", { fieldKind: "radio", question: CITIZEN_LABEL });
+    // Precondition: the label routes to a standard-answer fact, which the inbox uses once.
+    const route = await openPauseRoute(citizen(), "question", getJobPosting(ws.database, ws.jobId));
+    expect(route).toMatchObject({ answerable: true, memory: "fact" });
+    expect(route.answerable && route.factKey !== null && STANDARD_ANSWER_KEYS.has(route.factKey)).toBe(true);
+    const runs = [heldRun(ws, [citizen()]), heldRun(ws, [citizen()]), mixedRun(ws), mixedRun(ws)];
+    const inbox = await listAnswerInbox(ws.database);
+    for (const run of runs.slice(0, 2)) {
+      expect(application(inbox.applications, run.id).questions[0]).toMatchObject({ fieldId: "citizen", shareKey: null, sharedWith: 0 });
+    }
+    expect(inbox.groups.length).toBeGreaterThan(0);
+    for (const group of inbox.groups) {
+      expect(group.label).not.toBe(CITIZEN_LABEL);
+      expect(group.members.some((member) => member.fieldId === "gender" || member.fieldId === "citizen")).toBe(false);
+    }
+  });
+
+  it("submits a group's one answer for one application, and the saved answer's re-check answers the rest", async () => {
+    const ws = workspace();
+    const runs = [heldRun(ws, [questionPause(SELECT_LABEL, "python")]), heldRun(ws, [questionPause(SELECT_LABEL, "python")])];
+    const listed = await listAnswerInbox(ws.database);
+    expect(listed.groups).toHaveLength(1);
+    const representative = listed.groups[0]!.members[0]!;
+    const result = done(await submitInboxAnswers([{ runId: representative.runId, fieldId: "python", answer: "Yes", once: false }], { database: ws.database, dataDir: ws.dataDir }));
+    expect(result.runs).toHaveLength(1);
+    expect(result.runs[0]!.answers[0]!.outcome).toBe("saved");
+    expect(result.rechecked).toBeGreaterThanOrEqual(1);
+    for (const run of runs) expect(getBrowserRun(ws.database, run.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "Yes" });
+    const after = await listAnswerInbox(ws.database);
+    expect(after.applications).toEqual([]);
+    expect(after.groups).toEqual([]);
+  });
+
+  it("submits a fact group's one answer and saves it under the group's scope, answering every member", async () => {
+    const ws = workspace();
+    const us = fixtureJob(ws, "Fixture States Co", [located("Fixture City, NY", "US")]);
+    const runs = [heldRun(ws, [relocate()], { jobId: us }), heldRun(ws, [relocate()], { jobId: us })];
+    const listed = await listAnswerInbox(ws.database);
+    expect(listed.groups).toHaveLength(1);
+    const representative = listed.groups[0]!.members[0]!;
+    const result = done(await submitInboxAnswers([{ runId: representative.runId, fieldId: "relocate", answer: "No", once: false }], { database: ws.database, dataDir: ws.dataDir }));
+    expect(result.runs[0]!.answers[0]!.outcome).toBe("saved");
+    for (const run of runs) expect(getBrowserRun(ws.database, run.id)!.pauses[0]).toMatchObject({ status: "answered", answer: "No" });
+    expect(getCurrentFact(ws.database, LOCAL_CANDIDATE_ID, "willing_to_relocate", { kind: "country", code: "US" })?.value).toBe(false);
+  });
+
+  it("returns no answer value and no protected question in the groups", async () => {
+    const ws = workspace();
+    const answered = heldRun(ws, [
+      questionPause("Fixture favourite editor?", "editor", { fieldKind: "text", options: undefined }),
+      questionPause(SELECT_LABEL, "python")
+    ]);
+    mixedRun(ws);
+    mixedRun(ws);
+    done(await submitInboxAnswers([{ runId: answered.id, fieldId: "editor", answer: "QuokkaEdit 9000", once: true }], { database: ws.database, dataDir: ws.dataDir }));
+    const inbox = await listAnswerInbox(ws.database);
+    expect(inbox.groups.length).toBeGreaterThan(0);
+    const text = JSON.stringify(inbox.groups);
+    expect(text).not.toContain("QuokkaEdit");
+    expect(text).not.toContain("A fixture suggestion from the AI review.");
+    expect(text).not.toContain(`"label":"${GENDER_LABEL}"`);
+    for (const group of inbox.groups) expect(group.members.some((member) => member.fieldId === "gender")).toBe(false);
   });
 });

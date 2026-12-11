@@ -74,7 +74,6 @@ export function MissingInfoList({ rows, manualOnly }: { rows: MissingInfoRow[]; 
                     question={row.answer.question}
                     value={typed ?? { answer: "", once: false }}
                     onChange={(next) => setAnswers((current) => ({ ...current, [row.id]: next }))}
-                    sharedTypedOn={null}
                   />
                   {row.answer.question.memory === "once" ? (
                     <p className="missing-info-note">This question is answered for that application only; to add this information to your basis, add it to your Resume or Profile.</p>

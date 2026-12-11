@@ -4,6 +4,7 @@ import type { AnswerInboxApplication } from "@internship-agent/agent";
 import type { AnswerInboxSort } from "@internship-agent/domain";
 
 const SORTS: Array<{ value: AnswerInboxSort; label: string }> = [
+  { value: "release", label: "Fewest left" },
   { value: "recent", label: "Recent" },
   { value: "fit", label: "AI score" }
 ];

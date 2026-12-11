@@ -11,19 +11,21 @@ export default async function AnswersPage() {
   const passRunning = readPipelineLock(dataDir) !== null;
   const manual = manualOnly();
   const questionCount = inbox.applications.reduce((total, application) => total + application.questions.length, 0);
+  const oneLeft = inbox.applications.filter((application) => application.questions.length === 1 && application.browserOnly.length === 0).length;
 
   return (
     <div className="answer-page">
       <header className="page-header compact-header">
         <div>
           <h1>Answer inbox</h1>
-          <p>Every held application with questions only you can answer. Type answers in any order, then submit them all at once.</p>
+          <p>Every held application with questions only you can answer, fewest questions left first. An identical question asked on several applications is typed once; the saved answer is reused wherever it fits. Type answers in any order, then submit them all at once.</p>
         </div>
       </header>
 
       <section className="metric-grid" aria-label="Answer inbox totals">
         <article className="metric-card"><span>Applications</span><strong>{inbox.applications.length}</strong></article>
         <article className="metric-card"><span>Questions</span><strong>{questionCount}</strong></article>
+        <article className="metric-card"><span>One question left</span><strong>{oneLeft}</strong><small>applications one answer releases</small></article>
         <article className="metric-card"><span>Browser only</span><strong>{inbox.browserOnlyRuns}</strong><small>held runs that need a browser step</small></article>
       </section>
 
@@ -39,7 +41,7 @@ export default async function AnswersPage() {
           <p>Held applications with questions for you appear here.</p>
         </section>
       ) : (
-        <AnswerInbox applications={inbox.applications} order={inbox.order} manualOnly={manual} />
+        <AnswerInbox applications={inbox.applications} order={inbox.order} groups={inbox.groups} manualOnly={manual} />
       )}
     </div>
   );

@@ -17,7 +17,7 @@ export const answerInboxSubmissionSchema = z.object({ answers: z.array(answerInb
 
 export type AnswerInboxAnswer = z.infer<typeof answerInboxAnswerSchema>;
 
-/** The inbox sidebar's sort keys: most recently updated run, or current AI fit. */
-export const answerInboxSortSchema = z.enum(["recent", "fit"]);
+/** The inbox sidebar's sort keys: fewest questions left first (Track 218, the default), most recently updated run, or current AI fit. */
+export const answerInboxSortSchema = z.enum(["release", "recent", "fit"]);
 
 export type AnswerInboxSort = z.infer<typeof answerInboxSortSchema>;

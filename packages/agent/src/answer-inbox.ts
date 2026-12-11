@@ -2,12 +2,16 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { getBrowserRun, getJobPosting, listBrowserRunIdsByStatus, listFitScores } from "@internship-agent/db";
 import {
+  COURSEWORK_FACT_KEY,
   factDefinitions,
   isExclusiveOption,
   isMultiSelectPause,
   manualOnly,
   normalizeQuestionText,
   notSavedReasonText,
+  scopeKey,
+  SKILL_SET_FACT_KEYS,
+  STANDARD_ANSWER_KEYS,
   workdayRequiredFieldLabel,
   type AnswerInboxAnswer,
   type AnswerInboxSort,
@@ -32,6 +36,9 @@ import { postingQuestionContext } from "./saved-answers";
  * answers them all through `answerRunPause` (the call `pnpm run:answer`
  * makes) under the pipeline lock. Fully deterministic: no model is called.
  * Answer values are never logged and never appear in anything returned here.
+ * (Track 218) The listing also orders applications fewest questions left
+ * first, counts how many applications each question releases, and groups
+ * identical reusable questions so one answer is typed once.
  */
 
 type Posting = ReturnType<typeof getJobPosting>;
@@ -92,6 +99,8 @@ export type AnswerInboxQuestion = {
   suggestion: string | null;
   shareKey: string | null;
   sharedWith: number;
+  /** (Track 218) Held applications answering this question (or, for a group, its one answer) would leave with no question and no browser step on this page; for a group an upper bound, since the saved answer's re-check may leave some open. */
+  releases: number;
 };
 
 export type AnswerInboxBrowserItem = { number: number; label: string; hint: string };
@@ -110,9 +119,25 @@ export type AnswerInboxApplication = {
   browserOnly: AnswerInboxBrowserItem[];
 };
 
+export type AnswerInboxGroupMember = { runId: string; fieldId: string };
+
+/** (Track 218) One reusable question asked on two or more held applications: typed once, submitted once for members[0]-first representative. */
+export type AnswerInboxGroup = {
+  shareKey: string;
+  label: string;
+  memory: "fact" | "question";
+  hint: string;
+  applications: number;
+  releases: number;
+  members: AnswerInboxGroupMember[];
+};
+
+export type AnswerInboxOrderEntry = { runId: string; recentAt: string; fitScore: number | null; questionsLeft: number; browserSteps: number; mostReleased: number };
+
 export type AnswerInbox = {
   applications: AnswerInboxApplication[];
   order: Record<AnswerInboxSort, string[]>;
+  groups: AnswerInboxGroup[];
   browserOnlyRuns: number;
   unreadableRuns: number;
 };
@@ -129,20 +154,37 @@ function byRecentThenId(a: Pick<AnswerInboxApplication, "runId" | "recentAt">, b
   return a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0;
 }
 
-/** The sidebar's two orders: most recently updated first, and current AI fit (unknown last, ties by recent). */
-export function answerInboxOrder(
-  applications: ReadonlyArray<Pick<AnswerInboxApplication, "runId" | "recentAt" | "fitScore">>
-): Record<AnswerInboxSort, string[]> {
+function byFit(a: AnswerInboxOrderEntry, b: AnswerInboxOrderEntry): number {
+  if (a.fitScore !== b.fitScore) {
+    if (a.fitScore === null) return 1;
+    if (b.fitScore === null) return -1;
+    return b.fitScore - a.fitScore;
+  }
+  return 0;
+}
+
+/**
+ * The sidebar's three orders: fewest questions left first (Track 218: then no
+ * browser step, then the question that releases the most applications, then AI
+ * fit with unknown last, then recent), most recently updated first, and
+ * current AI fit (unknown last, ties by recent).
+ */
+export function answerInboxOrder(applications: ReadonlyArray<AnswerInboxOrderEntry>): Record<AnswerInboxSort, string[]> {
   const recent = [...applications].sort(byRecentThenId);
-  const fit = [...applications].sort((a, b) => {
-    if (a.fitScore !== b.fitScore) {
-      if (a.fitScore === null) return 1;
-      if (b.fitScore === null) return -1;
-      return b.fitScore - a.fitScore;
-    }
-    return byRecentThenId(a, b);
+  const fit = [...applications].sort((a, b) => byFit(a, b) || byRecentThenId(a, b));
+  const release = [...applications].sort((a, b) => {
+    if (a.questionsLeft !== b.questionsLeft) return a.questionsLeft - b.questionsLeft;
+    const aBrowser = a.browserSteps > 0 ? 1 : 0;
+    const bBrowser = b.browserSteps > 0 ? 1 : 0;
+    if (aBrowser !== bBrowser) return aBrowser - bBrowser;
+    if (a.mostReleased !== b.mostReleased) return b.mostReleased - a.mostReleased;
+    return byFit(a, b) || byRecentThenId(a, b);
   });
-  return { recent: recent.map((entry) => entry.runId), fit: fit.map((entry) => entry.runId) };
+  return {
+    release: release.map((entry) => entry.runId),
+    recent: recent.map((entry) => entry.runId),
+    fit: fit.map((entry) => entry.runId)
+  };
 }
 
 function inputFor(pause: PauseRecord, memory: AnswerInboxQuestion["memory"]): AnswerInboxInput {
@@ -162,11 +204,36 @@ function heldBecause(run: BrowserRun, pause: PauseRecord): string {
   return clip(chosen ?? NO_SAVED_ANSWER, 300);
 }
 
-function shareKeyFor(pause: PauseRecord, route: Extract<OpenPauseRoute, { answerable: true }>): string | null {
-  if (pause.sensitive || (route.memory !== "fact" && route.memory !== "question")) return null;
+/** (Track 218) The fact scope a fact-route answer is saved under: the mapper's scope when it maps the question to this fact, else global (pronouns, skill sets). */
+async function factScopeKey(pause: PauseRecord, factKey: CandidateFactKey, posting: Posting, mapper: SemanticQuestionMapper): Promise<string> {
+  const context = { ...postingQuestionContext(posting), ...(pauseContext(pause.suggestedScope) ?? {}) };
+  const mapping = await mapper.map(pause.question, context);
+  return mapping.status === "MAPPED" && mapping.key === factKey ? scopeKey(mapping.scope) : "global";
+}
+
+/** (Track 218) A yes on these is used once unless it is scoped to the company (candidate-service.ts). */
+const COMPANY_SCOPED_ONLY: ReadonlySet<CandidateFactKey> = new Set<CandidateFactKey>(["previously_worked_here", "relatives_at_company", "referred_to_job"]);
+
+/**
+ * The key identical reusable questions share, or null when the question is
+ * never grouped (Track 218): sensitive and check-all-that-apply questions, and
+ * fact questions whose inbox answer is not saved for reuse (standard answers,
+ * coursework, skill sets, protected facts, and company-only facts without a
+ * company scope). The key holds the fact scope, so the saved answer's re-check
+ * can carry one answer to every member.
+ */
+function shareKeyFor(pause: PauseRecord, route: Extract<OpenPauseRoute, { answerable: true }>, input: AnswerInboxInput, scope: string | null): string | null {
+  if (pause.sensitive || input === "choices" || (route.memory !== "fact" && route.memory !== "question")) return null;
+  if (route.memory === "fact") {
+    const key = route.factKey;
+    if (key === null || STANDARD_ANSWER_KEYS.has(key) || key === COURSEWORK_FACT_KEY || SKILL_SET_FACT_KEYS.has(key)) return null;
+    if (factDefinitions[key].sensitivity === "protected") return null;
+    if (COMPANY_SCOPED_ONLY.has(key) && !(scope ?? "").startsWith("company:")) return null;
+  }
   return [
     route.memory,
     route.factKey ?? "",
+    scope ?? "",
     normalizeQuestionText(pause.label),
     pause.fieldKind ?? "",
     (pause.options ?? []).map((option) => normalizeQuestionText(option)).join("\u0001")
@@ -202,6 +269,7 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
         }
         const input = inputFor(pause, route.memory);
         const suggestion = pause.draft?.source === "pause_review" && pause.draft.text.trim() ? pause.draft.text.trim() : null;
+        const scope = route.memory === "fact" && route.factKey ? await factScopeKey(pause, route.factKey, found, mapper) : null;
         questions.push({
           fieldId: pause.fieldId,
           number: index + 1,
@@ -215,8 +283,9 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
           heldBecause: heldBecause(run, pause),
           sensitive: pause.sensitive,
           suggestion,
-          shareKey: shareKeyFor(pause, route),
-          sharedWith: 0
+          shareKey: shareKeyFor(pause, route, input, scope),
+          sharedWith: 0,
+          releases: 0
         });
       }
       if (questions.length === 0) {
@@ -257,7 +326,62 @@ export async function listAnswerInbox(database: DatabaseSync): Promise<AnswerInb
       question.sharedWith = set ? set.size - (set.has(application.runId) ? 1 : 0) : 0;
     }
   }
-  return { applications, order: answerInboxOrder(applications), browserOnlyRuns, unreadableRuns };
+  // (Track 218) How many applications answering each question releases: no question and no browser step left here.
+  const byRun = new Map(applications.map((application) => [application.runId, application]));
+  for (const application of applications) {
+    for (const question of application.questions) {
+      const key = question.shareKey;
+      if (key) {
+        let released = 0;
+        for (const runId of holders.get(key) ?? []) {
+          const holder = byRun.get(runId);
+          if (holder && holder.browserOnly.length === 0 && holder.questions.every((other) => other.shareKey === key)) released += 1;
+        }
+        question.releases = released;
+      } else {
+        question.releases = application.browserOnly.length === 0 && application.questions.length === 1 ? 1 : 0;
+      }
+    }
+  }
+  const order = answerInboxOrder(applications.map((application) => ({
+    runId: application.runId,
+    recentAt: application.recentAt,
+    fitScore: application.fitScore,
+    questionsLeft: application.questions.length,
+    browserSteps: application.browserOnly.length,
+    mostReleased: Math.max(0, ...application.questions.map((question) => question.releases))
+  })));
+  // (Track 218) One group per reusable question asked on two or more applications, members in the fewest-left order.
+  const position = new Map(order.release.map((runId, index) => [runId, index]));
+  const groups: AnswerInboxGroup[] = [];
+  for (const [shareKey, runIds] of holders) {
+    if (runIds.size < 2) continue;
+    const entries: Array<{ runId: string; question: AnswerInboxQuestion }> = [];
+    for (const application of applications) {
+      for (const question of application.questions) {
+        if (question.shareKey === shareKey) entries.push({ runId: application.runId, question });
+      }
+    }
+    entries.sort((a, b) => (position.get(a.runId) ?? 0) - (position.get(b.runId) ?? 0) || a.question.number - b.question.number);
+    const first = entries[0];
+    if (!first || (first.question.memory !== "fact" && first.question.memory !== "question")) continue;
+    groups.push({
+      shareKey,
+      label: first.question.label,
+      memory: first.question.memory,
+      hint: first.question.hint,
+      applications: runIds.size,
+      releases: first.question.releases,
+      members: entries.map((entry) => ({ runId: entry.runId, fieldId: entry.question.fieldId }))
+    });
+  }
+  groups.sort((a, b) => {
+    if (a.releases !== b.releases) return b.releases - a.releases;
+    if (a.applications !== b.applications) return b.applications - a.applications;
+    if (a.label !== b.label) return a.label < b.label ? -1 : 1;
+    return a.shareKey < b.shareKey ? -1 : a.shareKey > b.shareKey ? 1 : 0;
+  });
+  return { applications, order, groups, browserOnlyRuns, unreadableRuns };
 }
 
 export type AnswerInboxAnswerOutcome = "saved" | "used-once" | "already-answered" | "refused";

@@ -7,6 +7,8 @@ import type { PauseRecord } from "@internship-agent/domain";
  * Track 110: the answer inbox lists held applications in the sidebar, keeps
  * typed answers while switching between them, and submits them all at once.
  * Fictional postings and held runs in the disposable demo workspace only.
+ * Track 218: the Fewest left order is the default, and an identical question on
+ * several applications is typed once and released together.
  */
 
 function pause(label: string, fieldId: string, overrides: Partial<PauseRecord>): PauseRecord {
@@ -68,6 +70,11 @@ test("the answer inbox keeps answers across applications and submits them all at
     const entries = sidebar.locator(".answer-app");
     await expect(entries.filter({ hasText: alpha })).toHaveCount(1);
     await expect(entries.filter({ hasText: beta })).toHaveCount(1);
+    // (Track 218) Fewest left is the default order; switch to Recent for the recent-order check.
+    await expect(sidebar.getByRole("button", { name: "Fewest left", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const recent = sidebar.getByRole("button", { name: "Recent", exact: true });
+    await recent.click();
+    await expect(recent).toHaveAttribute("aria-pressed", "true");
     // Recent first: the newer application comes before the older one (other specs may list more).
     const recentOrder = await entries.allInnerTexts();
     expect(recentOrder.findIndex((text) => text.includes(beta))).toBeLessThan(recentOrder.findIndex((text) => text.includes(alpha)));
@@ -103,6 +110,70 @@ test("the answer inbox keeps answers across applications and submits them all at
     await expect(entries.filter({ hasText: beta })).toHaveCount(0);
     await expect(entries.filter({ hasText: alpha })).toContainText("1 question");
     await expect(page.getByText("0 answer(s) typed across 0 application(s)")).toBeVisible();
+  } finally {
+    const database = getDatabase();
+    for (const jobId of jobIds) database.prepare("DELETE FROM jobs WHERE id = ?").run(jobId);
+  }
+});
+
+test("an identical question on several applications is typed once and released together (Track 218)", async ({ page }) => {
+  const unique = randomUUID().slice(0, 8);
+  const first = `Fixture Group Alpha ${unique}`;
+  const second = `Fixture Group Beta ${unique}`;
+  const third = `Fixture Group Gamma ${unique}`;
+  const shiftLabel = `Fixture preferred shift ${unique}?`;
+  const shift = () => pause(shiftLabel, "shift", { fieldKind: "radio", options: ["Morning", "Evening"] });
+  const jobIds = [
+    seedHeldApplication(first, unique, "2026-01-02T10:00:00.000Z", [shift()]),
+    seedHeldApplication(second, unique, "2026-01-03T10:00:00.000Z", [shift()]),
+    seedHeldApplication(third, unique, new Date().toISOString(), [
+      shift(),
+      // Left unanswered, so this application stays listed after the submit.
+      pause(`Fixture favourite colour ${unique}?`, "colour", { fieldKind: "text" })
+    ])
+  ];
+  try {
+    await page.goto("/answers");
+    await expect(page.getByRole("heading", { name: "Answer inbox", level: 1 })).toBeVisible();
+    const sidebar = page.getByRole("complementary", { name: "Applications with questions" });
+    const entries = sidebar.locator(".answer-app");
+    await expect(sidebar.getByRole("button", { name: "Fewest left", exact: true })).toHaveAttribute("aria-pressed", "true");
+    await expect(entries.filter({ hasText: third })).toHaveCount(1);
+    const order = await entries.allInnerTexts();
+    const at = (company: string) => order.findIndex((text) => text.includes(company));
+    expect(at(first)).toBeLessThan(at(third));
+    expect(at(second)).toBeLessThan(at(third));
+
+    await entries.filter({ hasText: first }).click();
+    const firstMain = page.getByRole("region", { name: `Questions for ${first} — Software Intern` });
+    await expect(firstMain.getByText("Answering this releases up to 2 application(s).")).toBeVisible();
+    await expect(firstMain.getByText(/Asked on 3 applications/)).toBeVisible();
+    await firstMain.getByRole("radiogroup", { name: shiftLabel }).getByRole("radio", { name: "Morning", exact: true }).check();
+    for (const company of [first, second, third]) await expect(entries.filter({ hasText: company })).toContainText("1 typed");
+    await expect(page.getByText("1 answer(s) typed across 3 application(s)")).toBeVisible();
+
+    await entries.filter({ hasText: second }).click();
+    const secondMain = page.getByRole("region", { name: `Questions for ${second} — Software Intern` });
+    await expect(secondMain.getByRole("radiogroup", { name: shiftLabel }).getByRole("radio", { name: "Morning", exact: true })).toBeChecked();
+
+    const groups = page.getByRole("region", { name: "Answers that release the most" });
+    const groupItem = groups.getByRole("listitem").filter({ hasText: shiftLabel });
+    await expect(groupItem).toContainText("releases up to 2");
+
+    await page.getByRole("button", { name: "Submit all answers" }).click();
+    const summary = page.getByRole("status", { name: "Submit summary" });
+    await expect(summary).toBeVisible({ timeout: 30_000 });
+    await expect(summary).toContainText("Saved for reuse");
+    await expect(summary).toContainText("Your saved answers also answered");
+
+    await expect(entries.filter({ hasText: first })).toHaveCount(0);
+    await expect(entries.filter({ hasText: second })).toHaveCount(0);
+    await expect(entries.filter({ hasText: third })).toContainText("1 question");
+    const database = getDatabase();
+    for (const jobId of jobIds) {
+      const stored = listBrowserRuns(database, jobId)[0];
+      expect(stored?.pauses.find((entry) => entry.fieldId === "shift")).toMatchObject({ status: "answered", answer: "Morning" });
+    }
   } finally {
     const database = getDatabase();
     for (const jobId of jobIds) database.prepare("DELETE FROM jobs WHERE id = ?").run(jobId);

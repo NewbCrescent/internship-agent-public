@@ -14,13 +14,18 @@ function capitalised(text: string): string {
   return text ? `${text.charAt(0).toLocaleUpperCase("en-US")}${text.slice(1)}` : text;
 }
 
-/** (Track 110) One open question in the answer inbox; presentation and input only. */
-export function AnswerQuestionField({ name, question, value, onChange, sharedTypedOn }: {
+/**
+ * (Track 110) One open question in the answer inbox; presentation and input only.
+ * (Track 218) `releaseNote` says how many applications answering it releases;
+ * `groupNote` replaces the "also asked on" line when given (null shows neither).
+ */
+export function AnswerQuestionField({ name, question, value, onChange, releaseNote, groupNote }: {
   name: string;
   question: AnswerInboxQuestion;
   value: TypedAnswer;
   onChange: (next: TypedAnswer) => void;
-  sharedTypedOn: string | null;
+  releaseNote?: string | null;
+  groupNote?: string | null;
 }) {
   const setAnswer = (answer: string) => onChange({ ...value, answer });
   const { label } = question;
@@ -109,6 +114,7 @@ export function AnswerQuestionField({ name, question, value, onChange, sharedTyp
       ) : null}
       <p className="answer-held">Why it is held: {question.heldBecause}</p>
       <p className="answer-memory">{capitalised(question.hint)}</p>
+      {typeof releaseNote === "string" ? <p className="answer-release">{releaseNote}</p> : null}
       {input}
       {question.memory === "fact" || question.memory === "question" ? (
         <label>
@@ -125,14 +131,12 @@ export function AnswerQuestionField({ name, question, value, onChange, sharedTyp
           <button type="button" onClick={() => setAnswer(question.suggestion ?? "")}>Use this suggestion</button>
         </>
       ) : null}
-      {question.sharedWith > 0 ? (
+      {groupNote === undefined && question.sharedWith > 0 ? (
         <p className="answer-shared">
           Also asked on {question.sharedWith} other application(s). Once saved, your answer is reused there where it fits (same scope and a matching option); answer it once.
         </p>
       ) : null}
-      {sharedTypedOn ? (
-        <p className="answer-shared">You answered this on {sharedTypedOn}; leave it empty here to reuse that saved answer where it fits.</p>
-      ) : null}
+      {typeof groupNote === "string" ? <p className="answer-shared">{groupNote}</p> : null}
       {question.sensitive ? <p className="answer-sensitive">Answered for this application only; never saved or reused.</p> : null}
     </fieldset>
   );

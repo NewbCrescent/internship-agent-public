@@ -4,7 +4,7 @@
 
 The localhost Next.js App Router control plane. Pages perform server reads through domain services. Mutations live in colocated `actions.ts` files. Reusable UI lives in `components/`, never inline as large page-local components. `scripts/with-root-env.mjs` runs the Next.js CLI for `dev`, `build`, and `start` with the repository-root `.env` loaded. `lib/active-profile.ts` reads the validated local profile cookie, and every page and action passes the selected profile's database to its services. `/resume` edits structured resume entries, and its `preview` route handler streams the current resume as a PDF. `/review` (Track 112) only redirects to `/answers`; Applications lists prepared packages (Ready to apply), skipped postings with Restore (`components/applications/SkippedPostings.tsx`), and Refresh all (`components/applications/ResumeRefreshAll.tsx`), and each application page has the two-click skip and, in manual checklist mode, the check-off; `lib/status-label.ts` shows READY_FOR_REVIEW as "ready to apply".
 
-`/answers` (Track 110) is the answer inbox: `components/answers/` renders every held application's open questions with one submit for all, `app/answers/actions.ts` calls `submitInboxAnswers`, and `scripts/serve.mjs` backs `pnpm dashboard:serve` (production build in `.next-serve`, 127.0.0.1:3110).
+`/answers` (Track 110) is the answer inbox: `components/answers/` renders every held application's open questions with one submit for all, sorted by fewest questions left by default with identical reusable questions grouped and typed once (`AnswerInboxTopGroups.tsx` lists the groups that release the most; Track 218), `app/answers/actions.ts` calls `submitInboxAnswers`, and `scripts/serve.mjs` backs `pnpm dashboard:serve` (production build in `.next-serve`, 127.0.0.1:3110).
 
 `/captchas` (Track 113) is the CAPTCHAs tab: `app/captchas/page.tsx` lists the applications a CAPTCHA holds (`listCaptchaHolds`), `app/captchas/actions.ts` starts and cancels a CAPTCHA session, the route handlers under `app/captchas/session/` (`status`, `frame`, `input`) serve the session's view, its live picture, and the candidate's input only to the dashboard's own origin (`lib/request-origin.ts`), and `components/captchas/` renders the list, the session's status, and the picture that relays the candidate's clicks and keys.
 
@@ -18,7 +18,7 @@ Shared Zod schemas, candidate-fact definitions, provenance types, scope rules, a
 
 `span-answers.ts` (Track 160) holds span answering's pure rules: the protected-topic and ID-or-secret filters, tiers and misread guards, the whitelisted transforms (date formats, class year, academic standing, duration, GPA rounding), the value check, the derived-answer reason and timeline wordings, the tier A entailment table (`us_person` from a saved U.S. citizen Yes), and the missing-basis-item key and text helpers; `browser.ts` holds the `derived` decision basis and the pause's `span` decision record.
 
-`answer-inbox.ts` holds the answer inbox's submission schema (Track 110).
+`answer-inbox.ts` holds the answer inbox's submission schema and sort keys (Track 110; Track 218 adds the fewest-left sort).
 
 `self-identification-hold.ts` (Track 134) names the self-identification field a held sensitive question asks and the saved keys that settle it, so the board groups those questions by field and names a missing key, never a value.
 
@@ -64,7 +64,7 @@ Track 210: `packages/browser/src/ats/smartrecruiters-oneclick-controls.ts` reads
 
 `src/pipeline-orchestrator.ts`'s `readyStartGate` decides what the start step does with each ready package and why not (Track 112): the pass notes each reason once per change, and `explainReadyPackages` backs the read-only `pnpm pipeline:ready` (`scripts/pipeline-ready.ts`).
 
-`src/answer-inbox.ts` (Track 110) lists held runs' open questions for the dashboard's answer inbox (`listAnswerInbox`, `openPauseRoute`, which `pnpm run:questions` also uses) and submits a batch through `answerRunPause` under the pipeline lock (`submitInboxAnswers`); `src/dashboard-schedule.ts` and `scripts/schedule-dashboard.ts` back `pnpm dashboard:schedule`.
+`src/answer-inbox.ts` (Track 110) lists held runs' open questions for the dashboard's answer inbox (`listAnswerInbox` with each question's release count and the groups of identical reusable questions (Track 218), `openPauseRoute`, which `pnpm run:questions` also uses) and submits a batch through `answerRunPause` under the pipeline lock (`submitInboxAnswers`); `src/dashboard-schedule.ts` and `scripts/schedule-dashboard.ts` back `pnpm dashboard:schedule`.
 
 `src/skill-sets.ts` (Track 111) reads the candidate's saved skill sets (programming languages, ML frameworks) for check-all-that-apply questions and grows them only from the candidate's own answers.
 
