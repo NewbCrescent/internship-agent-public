@@ -834,6 +834,50 @@ describe("sensitive stops and the saved self-identification answers (Track 91, f
     ws.database.close();
   });
 
+  it("settles held stops with Track 215 wordings: a section prefix, a question kept only in the whole question text over SVG-prefixed radio options, and a (select one) hint (Track 215)", async () => {
+    // Labels and options copied from held runs' pause records (iCapital, Geoprobe, United Educators); saved values are fictional.
+    const S = "SVGs not supported by this browser.";
+    const raceFull = "To help us comply with federal equal opportunity record keeping, we appreciate you voluntarily providing the following information. Completion of this data will not affect your opportunity for employment or terms or conditions of employment. The information provided shall be held in the strictest confidence and will be maintained in a separate file. Completion of this form is required, but you have the option to select \"I do not wish to answer.\" Race / Ethnicity";
+    const raceLabel = `${raceFull.slice(0, 299)}…`;
+    const raceOptions = [
+      `${S}American Indian or Alaska Native: A person having origins in any of the original peoples of North and South America (including Central America) and who maintains tribal affiliation or community attachment.`,
+      `${S}Asian: A person having origins in any of the original peoples of the Far East, Southeast Asia, or the Indian Subcontinent.`,
+      `${S}Black or African American: A person having origins in any of the black racial groups of Africa.`,
+      `${S}Hispanic or Latino: A person of Cuban, Mexican, Puerto Rican, South or Central American, or other Spanish culture of origin, regardless of race.`,
+      `${S}Native Hawaiian or Other Pacific Islander: A person having origins in any of the original peoples of Hawaii, Guam, Samoa, or other Pacific Islands.`,
+      `${S}White: A person having origins in any of the original peoples of Europe, the Middle East, or North Africa.`,
+      `${S}Multiracial - people who identify as more than one race`,
+      `${S}I don't wish to answer`
+    ].map((option) => (option.length <= 200 ? option : `${option.slice(0, 199).trimEnd()}…`)); // clipped to 200 as form recognition records them
+    const genderLabel = "Voluntary Self-Identification: What is your Gender?";
+    const transgenderLabel = "Do you identify as transgender? (select one)";
+    const ws = workspace();
+    const like = await start(ws, [pythonSelect(), submitButton]);
+    const held = heldRun(ws, like, [
+      sensitivePause(genderLabel, "gender", { options: ["Male", "Female", "Decline to Self Identify"] }),
+      sensitivePause(raceLabel, "CA_27849", { fieldKind: "radio", fullLabel: raceFull, options: raceOptions }),
+      sensitivePause(transgenderLabel, "transgender", { options: ["Yes", "No", "I prefer to self-describe", "I don't wish to answer"] })
+    ]);
+
+    const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+    expect(dry.matches).toEqual([]);
+
+    saveFact(ws.database, { key: "eeo_gender", scope: { kind: "global" }, value: "female" });
+    saveFact(ws.database, { key: "eeo_race_ethnicity", scope: { kind: "global" }, value: "black_or_african_american" });
+    saveFact(ws.database, { key: "eeo_transgender", scope: { kind: "global" }, value: "not_transgender" });
+    const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+    expect(result.matches.map((match) => [match.fieldId, match.kind])).toEqual([
+      ["gender", "self_identification"],
+      ["CA_27849", "self_identification"],
+      ["transgender", "self_identification"]
+    ]);
+    for (const pause of getBrowserRun(ws.database, held.id)!.pauses) expect(pause).toMatchObject({ status: "answered", answer: null });
+    expect(ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_answers").get()).toEqual({ n: 0 });
+    expect(aliasRows(ws.database)).toEqual([]);
+    expect(rowsText(ws)).not.toMatch(/\bfemale\b|black_or_african_american|not_transgender/i);
+    ws.database.close();
+  });
+
   it("settles a pronoun question an older run recorded as sensitive from the saved pronouns answer, never through a recorded wording", async () => {
     const ws = workspace();
     const like = await start(ws, [pythonSelect(), submitButton]);

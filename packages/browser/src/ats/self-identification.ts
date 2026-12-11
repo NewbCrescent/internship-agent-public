@@ -41,6 +41,7 @@ import type { BrowserField, SelfIdentificationAnswers, SelfIdentificationKey } f
  *    "Race/Ethnicity?" checkbox group is a list, and a bare "Veteran Status" list whose options each name a veteran status
  *    is voluntary without a decline option (Samsung).
  *    (Track 188) "Please confirm your veteran status" (NCR Voyix's Workday) is a "please <verb> your <category>" shape, and a saved protected veteran answer takes OFCCP's short "I identify as one or more of the classifications listed."
+ *    (Track 215) A "Voluntary Self-Identification:" section prefix, a "(select one)" hint, "(A definition of each ethnic group is provided above.)", the OMB definition after "Are you Hispanic or Latino", OFCCP's classification list after NVIDIA's "Do you identify as one of the following protected veterans", Workable's equal-opportunity preamble before a bare category, and a spaced slash ("race / ethnic group") are not part of the question; Workday's "Please select your <category> which most accurately describes how you identify yourself.", Lockheed's "the ethnic group with which you identify", and Waymo's "Please indicate if you are a veteran or active member …" are shapes; the whole question text (fullLabel) is read; Workable's "SVGs not supported by this browser." option prefix is dropped; Workable's "Individual with a Disability:" definition over Yes/No disability statements is the disability question; and Boston Scientific's veteran options are read without their service note only when the saved answers make the note true.
  * 3. Exactly one offered option matches the saved answer; two matches are
  *    ambiguous and none is no answer.
  * 4. The candidate's race-only rule (2026-11-26): on a race-only question (the
@@ -95,10 +96,13 @@ export type SelfIdentificationRule = "race_only_decline" | "veteran_classificati
 /** The decision reason for the race-only rule; it never names the saved answer. */
 export const RACE_ONLY_DECLINE_REASON = "Answered a race-only self-identification question with its decline option (the candidate's rule, 2026-11-26).";
 
+// (Track 215) Workable's radio labels start with an icon's fallback text (Geoprobe <run id>): not part of the option.
+const SVG_FALLBACK = /^\s*svgs not supported by this browser\.\s*/;
 function normalize(text: string): string {
   return text
     .normalize("NFKC")
     .toLocaleLowerCase("en-US")
+    .replace(SVG_FALLBACK, "")
     .replace(/[‘’`]/g, "'")
     .replace(/&/g, " and ")
     .replace(/\*+/g, " ")
@@ -108,7 +112,17 @@ function normalize(text: string): string {
 }
 
 // A list hint a form puts in parentheses at the end of a label; any other parenthetical stays part of the question.
-const HINT_PARENTHETICAL = /\s*\((?:(?:please )?(?:mark|select|check|choose) (?:all|one) that appl(?:y|ies)|optional|voluntary|required|a definition of each group is provided above\.?)\)\s*$/;
+const HINT_PARENTHETICAL = /\s*\((?:(?:please )?(?:mark|select|check|choose) (?:all|one) that appl(?:y|ies)|(?:please )?(?:select|choose) one|optional|voluntary|required|a definition of each (?:ethnic |racial )?group is provided above\.?)\)\s*$/;
+// (Track 215) A form's section name before the question (iCapital's Greenhouse "Voluntary Self-Identification: What is your Gender?").
+const SELF_ID_PREFIX = /^(?:voluntary )?self[- ]identification: /;
+// (Track 215) The federal (OMB) definition a form appends to "Are you Hispanic or Latino" (KLA's Workday), word for word.
+const OMB_HISPANIC_DEFINITION = /\s*(?:-|–|—|:)\s*a person of cuban, mexican, puerto rican, south or central american,? or other spanish culture or origin,? regardless of race$/;
+// (Track 215) OFCCP's four protected veteran classifications in parentheses after the question (NVIDIA's Workday): they name
+// "disabled" and "active duty" but ask neither a disability nor a service question.
+const OFCCP_CLASSIFICATION_LIST = /\s*\(disabled veteran, recently separated veteran, active duty wartime or campaign badge veteran,? (?:and |or )?armed forces service medal veteran\)$/;
+// (Track 215) Workable's equal-opportunity preamble before a bare category heading (Geoprobe's "… Race / Ethnicity"), kept only
+// in the field's fullLabel: everything to its last sentence end goes, so what is left must still be an identity shape in full.
+const EEO_PREAMBLE = /^to help us comply with federal equal opportunity record ?keeping\b.*[.!?]["”']?\s+(?=\S)/;
 
 /**
  * (Track 82, round 3) The question a label asks, without its list hints: a trailing hint parenthetical
@@ -117,11 +131,13 @@ const HINT_PARENTHETICAL = /\s*\((?:(?:please )?(?:mark|select|check|choose) (?:
  * Any other parenthetical ("(veteran-owned business)") stays, so the label is not an identity shape.
  */
 function identityQuestionText(label: string): string {
-  let text = normalize(label);
+  let text = normalize(label).replace(/\s*\/\s*/g, "/").replace(EEO_PREAMBLE, "").replace(SELF_ID_PREFIX, "");
   for (let i = 0; i < 4; i += 1) {
     const before = text;
     text = text
       .replace(HINT_PARENTHETICAL, "")
+      .replace(OMB_HISPANIC_DEFINITION, "")
+      .replace(OFCCP_CLASSIFICATION_LIST, "")
       .replace(/[.?!:;,\s]*(?:please )?(?:mark|select|check|choose) all that apply$/, "")
       .replace(/[.?!:;,\s]+$/, "")
       .trim();
@@ -131,11 +147,11 @@ function identityQuestionText(label: string): string {
 }
 
 // A category as an EEO question names it.
-const CAT = String.raw`(?:gender(?: identity)?|sex|race|racial (?:background|category|identity)|race(?: or |\/)ethnicity|ethnicity(?: or |\/)race|race(?: or |\/)ethnic (?:identity|background|origin|category)|racial\/ethnic (?:background|identity|category)|ethnicity(?:\(ies\))?|ethnic (?:background|identity|origin)|hispanic(?:\/latin[oaxe]| or latino(?:\/a)?| or latinx)?|latino\/a|(?:protected )?veteran status|veteran self-identification(?: status)?|veteran|disability(?: status)?|sexual orientation|sexuality|transgender(?: identity| status)?|lgbt[a-z]*\+?(?: identity| status)?)`;
+const CAT = String.raw`(?:gender(?: identity)?|sex|race|racial (?:background|category|identity)|race(?: or |\/)ethnicity|ethnicity(?: or |\/)race|race(?: or |\/)ethnic (?:identity|background|origin|category|group)|racial\/ethnic (?:background|identity|category)|ethnicity(?:\(ies\))?|ethnic (?:background|identity|origin)|hispanic(?:\/latin[oaxe]| or latino(?:\/a)?| or latinx)?|latino\/a|(?:protected )?veteran status|veteran self-identification(?: status)?|veteran|disability(?: status)?|sexual orientation|sexuality|transgender(?: identity| status)?|lgbt[a-z]*\+?(?: identity| status)?)`;
 // A member of a category, as "are you …", "do you identify as …", "please indicate if you are …" name it.
 const MEMBER = String.raw`(?:(?:a |an )?(?:protected )?veteran|transgender|lgbt[a-z]*\+?|hispanic(?:\/latin[oaxe]| or latino(?:\/a)?| or latinx)?|latino|latina|latinx|latine|non-?binary|(?:a )?person with a disability|disabled|of hispanic(?:,| or)? (?:latino|latinx|latine)(?:,? or spanish)? origin|of hispanic(?: or latino)? origin)`;
 // Workday's veteran and ethnicity lists: "Please select the race/ethnicity which most accurately describes how you identify yourself."
-const WORKDAY_DESCRIBES_SHAPE = new RegExp(`^(?:please )?(?:select|choose) the ${CAT} (?:which|that) (?:most accurately |best )?describes? (?:your status|you|yourself|how you identify(?: yourself)?)$`);
+const WORKDAY_DESCRIBES_SHAPE = new RegExp(`^(?:please )?(?:select|choose) (?:the|your) ${CAT} (?:which|that) (?:most accurately |best )?describes? (?:your status|you|yourself|how you identify(?: yourself)?)$`);
 // A bare category: "Gender", "Veteran Status", "LGBTQIA+ identity".
 const BARE_CATEGORY_SHAPE = new RegExp(`^(?:your )?${CAT}$`);
 const IDENTITY_SHAPES: readonly RegExp[] = [
@@ -171,8 +187,12 @@ const IDENTITY_SHAPES: readonly RegExp[] = [
   /^i have a disability(?: \((?:physical or non-physical|physical or mental)\))?$/,
   // (Track 134) Samsara
   /^do you have a physical or mental disability, impairment,? or condition that substantially limits (?:a |one or more )?major life activit(?:y|ies)$/,
-  // (Track 134) Greenhouse (EQT, ParetoHealth, SharkNinja, Veeam, Zipline)
-  /^are you a veteran or (?:an )?active(?: duty)? member of the (?:united states|u\.s\.?) (?:armed forces|military)$/
+  // (Track 215) Lockheed Martin's Eightfold "Please indicate the ethnic group with which you identify." (<run id>)
+  /^(?:please )?(?:indicate|select|choose|identify) the (?:ethnic|racial|race(?:\/| or )ethnic) group (?:with which you identify|you identify with)$/,
+  // (Track 215) NVIDIA's Workday veteran question, its OFCCP classification list removed (OFCCP_CLASSIFICATION_LIST)
+  /^do you identify as one (?:or more )?of the following protected veterans$/,
+  // (Track 134) Greenhouse (EQT, ParetoHealth, SharkNinja, Veeam, Zipline); (Track 215) Waymo's "Please indicate if you are …"
+  /^(?:are you|please indicate (?:if|whether) you are) a veteran or (?:an )?active(?: duty)? member of the (?:united states|u\.s\.?) (?:armed forces|military)$/
 ];
 
 // (Track 134) Samsara's "If you are based in the US, what is your veteran status?": the condition is not part of the question.
@@ -239,25 +259,37 @@ function veteranStatementList(label: string, answerable: string[], category: Sel
   return statements.length >= 2 && statements.every((option) => /\bveterans?\b/.test(option));
 }
 
+// (Track 215) The whole question text a field kept (fullLabel past the 300-character label), as questionTextOf reads it.
+const questionText = (field: BrowserField) => field.fullLabel ?? field.label;
+// (Track 215) Workable's disability question is the Minnesota and federal definition alone (Geoprobe <run id>), over Yes/No
+// disability statements and a decline option; like CC-305 (isCc305DisabilityQuestion), the label names no question.
+const DISABILITY_DEFINITION_LABEL = /^individual with a disability: any person who has a physical, sensory,? or mental impairment\b/;
+function isDisabilityDefinitionQuestion(field: BrowserField): boolean {
+  if (field.kind !== "radio" && field.kind !== "select") return false;
+  if (!DISABILITY_DEFINITION_LABEL.test(normalize(questionText(field)))) return false;
+  const options = (field.options ?? []).map(normalize);
+  return options.some((o) => /^yes,? i have a disability\b/.test(o)) && options.some((o) => /^no,? i (?:do not|don't) have a disability\b/.test(o)) && options.some((o) => DECLINE.test(o));
+}
 export function selfIdentificationCategory(field: BrowserField): SelfIdentificationCategory | null {
   if (isCc305DisabilityQuestion(field)) return "disability";
+  if (isDisabilityDefinitionQuestion(field)) return "disability";
   // (Track 95) Workday's "Please select the race/ethnicity which most accurately describes how you identify yourself." is drawn
   // as one checkbox per option (danaher.wd1, littelfuse.wd1) and asks for the one option that describes the candidate.
   // (Track 134) So is Samsung's "Race/Ethnicity?" group (RACE_GROUP_LABEL).
   const listGroup =
     field.kind === "checkbox" &&
     (field.options?.length ?? 0) >= 2 &&
-    (ALL_THAT_APPLY.test(normalize(field.label)) ||
-      WORKDAY_DESCRIBES_SHAPE.test(identityQuestionText(field.label)) ||
-      RACE_GROUP_LABEL.test(identityQuestionText(field.label)));
+    (ALL_THAT_APPLY.test(normalize(questionText(field))) ||
+      WORKDAY_DESCRIBES_SHAPE.test(identityQuestionText(questionText(field))) ||
+      RACE_GROUP_LABEL.test(identityQuestionText(questionText(field))));
   if (field.kind !== "select" && field.kind !== "radio" && !listGroup) return null;
   const options = (field.options ?? []).map(normalize).filter(Boolean);
   if (options.length < 2) return null;
   const declines = options.some((option) => DECLINE.test(option));
   // "How would you describe your gender identity?" is the standard EEO lead-in, not an open prompt.
-  const label = normalize(field.label).replace(/^how (?:would|do) you (?:best )?describe (?:your(?:self)?|you)\b\s*/, "");
+  const label = normalize(questionText(field)).replace(EEO_PREAMBLE, "").replace(SELF_ID_PREFIX, "").replace(OFCCP_CLASSIFICATION_LIST, "").replace(/^how (?:would|do) you (?:best )?describe (?:your(?:self)?|you)\b\s*/, "");
   if (NOT_SELF_ID.test(label)) return null;
-  if (!isIdentityQuestion(field.label)) return null;
+  if (!isIdentityQuestion(questionText(field))) return null;
   const answerable = options.filter((option) => !DECLINE.test(option));
   const categories: SelfIdentificationCategory[] = [];
   const lgbtq = LGBTQ.test(label);
@@ -273,7 +305,7 @@ export function selfIdentificationCategory(field: BrowserField): SelfIdentificat
   if (!lgbtq && /\btransgender\b/.test(label)) categories.push("transgender");
   if (categories.length !== 1) return null;
   const category = categories[0]!;
-  if (!declines && !(NO_DECLINE_CATEGORIES.has(category) && label.length <= 100) && !veteranStatementList(field.label, answerable, category)) return null;
+  if (!declines && !(NO_DECLINE_CATEGORIES.has(category) && label.replace(OMB_HISPANIC_DEFINITION, "").length <= 100) && !veteranStatementList(questionText(field), answerable, category)) return null;
   return category;
 }
 
@@ -466,9 +498,9 @@ export function matchSelfIdentificationOption(
     if (!verdict) return null;
     key = verdict.key;
     tiers = lgbtqTiers(verdict.member);
-  } else if (category === "veteran" && (SERVICE_LABEL.test(normalize(field.label)) || options.some((option) => SERVICE_OPTION.test(option)))) {
+  } else if (category === "veteran" && (SERVICE_LABEL.test(normalize(questionText(field)).replace(OFCCP_CLASSIFICATION_LIST, "")) || options.some((option) => SERVICE_OPTION.test(option)))) {
     // (Track 134) A military service question is answered from the saved military service and veteran answers together.
-    const everServed = /\bever served\b/.test(normalize(field.label)) || options.some((option) => /\bhave served\b|\bnever served\b/.test(option));
+    const everServed = /\bever served\b/.test(normalize(questionText(field))) || options.some((option) => /\bhave served\b|\bnever served\b/.test(option));
     const verdict = serviceVerdict(answers, everServed);
     if (!verdict) return null;
     key = verdict.key;
@@ -476,11 +508,11 @@ export function matchSelfIdentificationOption(
   } else {
     const value = answers[key];
     if (!value) return null;
-    tiers = tiersFor(category, value, normalize(field.label));
+    tiers = tiersFor(category, value, normalize(questionText(field)));
   }
   if (!tiers) return null;
   const candidates = (field.options ?? [])
-    .map((option) => ({ option, normalized: answerPart(normalize(option)) }))
+    .map((option) => ({ option, normalized: category === "veteran" ? veteranServiceNote(answerPart(normalize(option)), answers) : answerPart(normalize(option)) }))
     .filter(({ normalized }) => normalized && !DECLINE.test(normalized));
   for (const tier of tiers) {
     const hits = candidates.filter(({ normalized }) => tier(normalized));
@@ -490,7 +522,7 @@ export function matchSelfIdentificationOption(
   // No offered option matches (one match returned above, several are ambiguous). The candidate's
   // rule (2026-11-26): a race-only list (not a combined race-or-ethnicity or Hispanic/Latino
   // question) takes its one decline option.
-  const label = normalize(field.label);
+  const label = normalize(questionText(field));
   if (category === "race" && RACE_ONLY.test(label) && !ETHNICITY_WORDING.test(label)) {
     const declines = (field.options ?? []).filter((option) => DECLINE.test(normalize(option)));
     if (declines.length === 1) return { key, option: declines[0]!, rule: "race_only_decline" };
@@ -498,6 +530,19 @@ export function matchSelfIdentificationOption(
   return null;
 }
 
+// (Track 215) Boston Scientific's Eightfold veteran options carry a note on military service: "I am not a Veteran (I did not serve in
+// the Military)" and "I am not a Protected Veteran (I served in the Military but do not fall into any Veteran category listed
+// above)". An option is read without its note only when the saved answers make the note true (never served saved; a veteran,
+// not protected, saved and never served not saved); otherwise it keeps the note and matches no anchored tier, so the question stays held.
+const NOT_SERVED_NOTE = /^(.+?)\s*\(i (?:did not|have not|never) serve[d]? in the (?:u\.s\. )?military\)$/;
+const SERVED_NOTE = /^(.+?)\s*\(i served in the (?:u\.s\. )?military but do not fall into any (?:of the )?veteran categor(?:y|ies)(?: listed(?: above)?)?\)$/;
+function veteranServiceNote(option: string, answers: SelfIdentificationAnswers): string {
+  const notServed = NOT_SERVED_NOTE.exec(option);
+  if (notServed) return answers.eeo_military_service === "never_served" ? notServed[1]! : option;
+  const served = SERVED_NOTE.exec(option);
+  if (served) return answers.eeo_veteran_status === "veteran_not_protected" && answers.eeo_military_service !== "never_served" ? served[1]! : option;
+  return option;
+}
 // (Track 82, round 3) The exact labels of the OFCCP veteran classifications and the newly separated veteran's discharge date.
 // (Track 90) INL's and Corvane's Oracle forms say "Active Duty Wartime or Campaign Badge Veterans", plural.
 const VETERAN_CLASSIFICATION_LABEL = /^(?:disabled|recently separated|newly separated|armed forces service medal|active duty wartime(?: or campaign badge)?|campaign badge|protected) veterans?$/;

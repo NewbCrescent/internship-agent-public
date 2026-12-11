@@ -1482,3 +1482,351 @@ describe("OFCCP veteran question \"Please confirm your veteran status:\" (Track 
       .toBeNull();
   });
 });
+
+describe("held self-identification wordings (Track 215, fictional answers)", () => {
+  // Labels and option texts copied from held runs' pause records (2026-12-11). Every saved value is fictional, and each
+  // table iterates over every value of the key, one saved combination at a time.
+  const GENDER_VALUES = ["male", "female", "non_binary"] as const;
+  const RACE_VALUES = [
+    "hispanic_or_latino", "white", "black_or_african_american", "asian", "american_indian_or_alaska_native",
+    "native_hawaiian_or_pacific_islander", "two_or_more_races"
+  ] as const;
+  const VETERAN_VALUES = [undefined, "not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const SERVICE_VALUES = [undefined, "never_served", "serving_now", "served_before"] as const;
+  const SAVED_VETERAN = ["not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const DISABILITY_VALUES = ["has_disability", "no_disability"] as const;
+  const TRANSGENDER_VALUES = ["transgender", "not_transgender"] as const;
+  type Veteran = (typeof VETERAN_VALUES)[number];
+  type Service = (typeof SERVICE_VALUES)[number];
+  const service = (v: Veteran, s: Service): SelfIdentificationAnswers => ({
+    ...(v ? { eeo_veteran_status: v } : {}),
+    ...(s ? { eeo_military_service: s } : {})
+  });
+  const withFull = (target: BrowserField, fullLabel: string): BrowserField => ({ ...target, fullLabel });
+  const clip = (text: string) => `${text.slice(0, 299)}…`;
+
+  // iCapital's Greenhouse (<run id>, <run id>).
+  const ICAPITAL_GENDER = field("Voluntary Self-Identification: What is your Gender?", ["Male", "Female", "Decline to Self Identify"]);
+  const ICAPITAL_HISPANIC = field("Voluntary Self-Identification: Are you Hispanic / Latino?", ["Yes", "No", "Decline to Self Identify"]);
+  const ICAPITAL_VETERAN_OPTIONS = [
+    "I am not a protected veteran", "I identify as one or more of the classifications of a protected veteran", "I don't wish to answer"
+  ];
+  const ICAPITAL_VETERAN = field("Voluntary Self-Identification: What is your veteran status?", ICAPITAL_VETERAN_OPTIONS);
+  const ICAPITAL_DISABILITY = field("Voluntary Self-Identification: What is your disability status?", [
+    "Yes, I've have a disability, or have had one in the past", "No, I do not have a disability and have not had one in the past", "I do not wish to answer"
+  ]);
+  // KLA's Workday (<run id>, <run id>), Voluntary Disclosures step.
+  const KLA_LABEL = "Are you Hispanic or Latino - A person of Cuban, Mexican, Puerto Rican, South or Central American, or other Spanish culture or origin regardless of race?";
+  const YES_NO_SELECT = ["Select One", "Yes", "No"];
+  const KLA = field(KLA_LABEL, YES_NO_SELECT);
+  // Johnson Controls' Workday (<run id>).
+  const JCI_GENDER = field("Please select your gender which most accurately describes how you identify yourself.", [
+    "Select One", "Female", "Male", "None", "Not Declared"
+  ]);
+  const JCI_RACE_LABEL = "Please select your race which most accurately describes how you identify yourself.";
+  const JCI_RACE_OPTIONS = [
+    "Select One",
+    "American Indian or Alaska Native (Not Hispanic or Latino) (United States of America)",
+    "Asian (Not Hispanic or Latino) (United States of America)",
+    "Black or African American (Not Hispanic or Latino) (United States of America)",
+    "Hispanic or Latino (United States of America)",
+    "Native Hawaiian or Other Pacific Islander (Not Hispanic or Latino) (United States of Ameri",
+    "Two or More Races (Not Hispanic or Latino) (United States of America)",
+    "White (United States of America)"
+  ];
+  const JCI_RACE = field(JCI_RACE_LABEL, JCI_RACE_OPTIONS);
+  const JCI_RACE_EXPECTED: Record<(typeof RACE_VALUES)[number], string> = {
+    american_indian_or_alaska_native: JCI_RACE_OPTIONS[1]!,
+    asian: JCI_RACE_OPTIONS[2]!,
+    black_or_african_american: JCI_RACE_OPTIONS[3]!,
+    hispanic_or_latino: JCI_RACE_OPTIONS[4]!,
+    native_hawaiian_or_pacific_islander: JCI_RACE_OPTIONS[5]!,
+    two_or_more_races: JCI_RACE_OPTIONS[6]!,
+    white: JCI_RACE_OPTIONS[7]!
+  };
+  // Lockheed Martin's Eightfold (<run id>).
+  const LOCKHEED_LABEL = "Please indicate the ethnic group with which you identify. (A definition of each ethnic group is provided above.)";
+  const LOCKHEED_OPTIONS = [
+    "American Indian /Alaskan Native (Not Hispanic/Latino)",
+    "Asian (Not Hispanic/Latino)",
+    "Black or African American (Not Hispanic/Latino)",
+    "Native Hawaiian/Pacific Islander (Not Hispanic/Latino)",
+    "White (Not Hispanic/Latino)",
+    "Two or More Races (Not Hispanic/Latino)",
+    "I do not wish to self-identify",
+    "Hispanic or Latino"
+  ];
+  const LOCKHEED = field(LOCKHEED_LABEL, LOCKHEED_OPTIONS);
+  const LOCKHEED_EXPECTED: Record<(typeof RACE_VALUES)[number], string> = {
+    american_indian_or_alaska_native: LOCKHEED_OPTIONS[0]!,
+    asian: LOCKHEED_OPTIONS[1]!,
+    black_or_african_american: LOCKHEED_OPTIONS[2]!,
+    native_hawaiian_or_pacific_islander: LOCKHEED_OPTIONS[3]!,
+    white: LOCKHEED_OPTIONS[4]!,
+    two_or_more_races: LOCKHEED_OPTIONS[5]!,
+    hispanic_or_latino: LOCKHEED_OPTIONS[7]!
+  };
+  // Waymo's Greenhouse (<run id>).
+  const WAYMO_RACE_OPTIONS = [
+    "American Indian or Alaska Native", "Asian", "Black or African American", "Hispanic or Latino", "Middle Eastern or North African",
+    "Native Hawaiian or Other Pacific Islander", "White (Not of Hispanic Origin)", "I don't wish to answer"
+  ];
+  const WAYMO_RACE: BrowserField = { ...field("Please indicate your race / ethnic group (choose all that apply)", WAYMO_RACE_OPTIONS), multiple: true };
+  const WAYMO_RACE_EXPECTED: Record<(typeof RACE_VALUES)[number], string | null> = {
+    american_indian_or_alaska_native: WAYMO_RACE_OPTIONS[0]!,
+    asian: WAYMO_RACE_OPTIONS[1]!,
+    black_or_african_american: WAYMO_RACE_OPTIONS[2]!,
+    hispanic_or_latino: WAYMO_RACE_OPTIONS[3]!,
+    native_hawaiian_or_pacific_islander: WAYMO_RACE_OPTIONS[5]!,
+    white: WAYMO_RACE_OPTIONS[6]!,
+    two_or_more_races: null
+  };
+  const SERVICE_YES = "Yes, I am a veteran or active member";
+  const SERVICE_NO = "No, I am not a veteran or active member";
+  const WAYMO_SERVICE_OPTIONS = [SERVICE_YES, SERVICE_NO, "I don't wish to answer"];
+  const WAYMO_SERVICE = field("Please indicate if you are a veteran or active member of the United States Armed Forces.", WAYMO_SERVICE_OPTIONS);
+  // United Educators' Greenhouse (<run id>).
+  const UE_SERVICE = field("Are you a veteran or active member of the United States Armed Forces? (select one)", [
+    SERVICE_YES, SERVICE_NO, "I prefer to self-describe", "I don't wish to answer"
+  ]);
+  const UE_OPTIONS = ["Yes", "No", "I prefer to self-describe", "I don't wish to answer"];
+  const UE_TRANSGENDER = field("Do you identify as transgender? (select one)", UE_OPTIONS);
+  const UE_DISABILITY_LABEL = "Do you have a disability or chronic condition (physical, visual, auditory, cognitive, mental, emotional, or other) that substantially limits one or more of your major life activities, including mobility, communication (seeing, hearing, speaking), and learning? (select one)";
+  const UE_DISABILITY = field(UE_DISABILITY_LABEL, UE_OPTIONS);
+  // NVIDIA's Workday (<run id>, <run id>).
+  const NVIDIA_LABEL = "Do you identify as one of the following protected veterans (Disabled Veteran, Recently Separated Veteran, Active Duty Wartime or Campaign Badge Veteran, Armed Forces Service Medal Veteran)?";
+  const NVIDIA_PROTECTED = "I IDENTIFY AS ONE OR MORE OF THE CLASSIFICATIONS OF PROTECTED VETERANS LISTED ABOVE";
+  const NVIDIA_NOT_PROTECTED = "I IDENTIFY AS A VETERAN, JUST NOT A PROTECTED VETERAN";
+  const NVIDIA_NOT_VETERAN = "I AM NOT A VETERAN";
+  const NVIDIA = field(NVIDIA_LABEL, ["Select One", NVIDIA_PROTECTED, NVIDIA_NOT_PROTECTED, NVIDIA_NOT_VETERAN, "I DO NOT WISH TO SELF-IDENTIFY"]);
+  // Boston Scientific's Eightfold (<run id>).
+  const BSC_NOT_SERVED = "I am not a Veteran (I did not serve in the Military)";
+  const BSC_PROTECTED = "I am a Protected Veteran";
+  const BSC_SERVED = "I am not a Protected Veteran (I served in the Military but do not fall into any Veteran category listed above)";
+  const BSC_OPTIONS = [BSC_NOT_SERVED, BSC_PROTECTED, "I choose not to self identify", BSC_SERVED];
+  const BSC = field("Veteran Status", BSC_OPTIONS);
+  // Geoprobe's Workable (<run id>): every radio label starts with an icon's fallback text.
+  const S = "SVGs not supported by this browser.";
+  const GEOPROBE_GENDER_OPTIONS = [`${S}Male`, `${S}Female`, `${S}I don't wish to answer`];
+  const GEOPROBE_GENDER = field("Gender", GEOPROBE_GENDER_OPTIONS, "radio");
+  const GEOPROBE_PREAMBLE = "To help us comply with federal equal opportunity record keeping, we appreciate you voluntarily providing the following information. Completion of this data will not affect your opportunity for employment or terms or conditions of employment. The information provided shall be held in the strictest confidence and will be maintained in a separate file. Completion of this form is required, but you have the option to select \"I do not wish to answer.\"";
+  const GEOPROBE_RACE_FULL = `${GEOPROBE_PREAMBLE} Race / Ethnicity`;
+  const GEOPROBE_RACE_OPTIONS = [
+    `${S}American Indian or Alaska Native: A person having origins in any of the original peoples of North and South America (including Central America) and who maintains tribal affiliation or community attachment.`,
+    `${S}Asian: A person having origins in any of the original peoples of the Far East, Southeast Asia, or the Indian Subcontinent.`,
+    `${S}Black or African American: A person having origins in any of the black racial groups of Africa.`,
+    `${S}Hispanic or Latino: A person of Cuban, Mexican, Puerto Rican, South or Central American, or other Spanish culture of origin, regardless of race.`,
+    `${S}Native Hawaiian or Other Pacific Islander: A person having origins in any of the original peoples of Hawaii, Guam, Samoa, or other Pacific Islands.`,
+    `${S}White: A person having origins in any of the original peoples of Europe, the Middle East, or North Africa.`,
+    `${S}Multiracial - people who identify as more than one race`,
+    `${S}I don't wish to answer`
+  ];
+  const GEOPROBE_RACE_CLIPPED = field(clip(GEOPROBE_RACE_FULL), GEOPROBE_RACE_OPTIONS, "radio");
+  const GEOPROBE_RACE = withFull(GEOPROBE_RACE_CLIPPED, GEOPROBE_RACE_FULL);
+  const GEOPROBE_RACE_EXPECTED: Record<(typeof RACE_VALUES)[number], string> = {
+    american_indian_or_alaska_native: GEOPROBE_RACE_OPTIONS[0]!,
+    asian: GEOPROBE_RACE_OPTIONS[1]!,
+    black_or_african_american: GEOPROBE_RACE_OPTIONS[2]!,
+    hispanic_or_latino: GEOPROBE_RACE_OPTIONS[3]!,
+    native_hawaiian_or_pacific_islander: GEOPROBE_RACE_OPTIONS[4]!,
+    white: GEOPROBE_RACE_OPTIONS[5]!,
+    two_or_more_races: GEOPROBE_RACE_OPTIONS[6]!
+  };
+  const GEOPROBE_DISABILITY_FULL = "Individual with a Disability: any person who has a physical, sensory, or mental impairment which \"materially\" (Minnesota) or \"substantially\" (federal) limits one or more major life activities, or has a recored of or is regarded as having such an impairment. \"Individual with a Disability\" does not include an alcohol or drug abuser whose current use of alcohol or drugs renders that individual a direct threat to property or the safety of others.";
+  const GEOPROBE_DISABILITY_YES = `${S}Yes, I have a disability (or previously had a disability)`;
+  const GEOPROBE_DISABILITY_NO = `${S}No, I don't have a disability`;
+  const GEOPROBE_DISABILITY_OPTIONS = [GEOPROBE_DISABILITY_YES, GEOPROBE_DISABILITY_NO, `${S}I don't wish to answer`];
+  const GEOPROBE_DISABILITY = withFull(field(clip(GEOPROBE_DISABILITY_FULL), GEOPROBE_DISABILITY_OPTIONS, "radio"), GEOPROBE_DISABILITY_FULL);
+
+  const OTHER_RACE = (v: (typeof RACE_VALUES)[number]) => v === "hispanic_or_latino" ? "Yes" : "No";
+
+  it("reads the held labels as identity questions", () => {
+    const labels = [
+      ICAPITAL_GENDER.label, ICAPITAL_HISPANIC.label, ICAPITAL_VETERAN.label, ICAPITAL_DISABILITY.label, KLA_LABEL, JCI_GENDER.label,
+      JCI_RACE_LABEL, LOCKHEED_LABEL, WAYMO_RACE.label, WAYMO_SERVICE.label, UE_TRANSGENDER.label, UE_DISABILITY_LABEL, UE_SERVICE.label,
+      NVIDIA_LABEL
+    ];
+    for (const label of labels) expect(isIdentityQuestion(label), label).toBe(true);
+    expect(selfIdentificationCategory(NVIDIA)).toBe("veteran");
+  });
+
+  it("maps every saved value to its one option on the held option lists", () => {
+    const genderExpected = { male: "Male", female: "Female", non_binary: null } as const;
+    for (const g of GENDER_VALUES) {
+      for (const target of [ICAPITAL_GENDER, JCI_GENDER]) {
+        const expected = genderExpected[g];
+        expect(matchSelfIdentificationOption(target, { eeo_gender: g }), `${target.label} ${g}`)
+          .toEqual(expected ? { key: "eeo_gender", option: expected } : null);
+      }
+    }
+    for (const r of RACE_VALUES) {
+      for (const target of [ICAPITAL_HISPANIC, KLA]) {
+        expect(matchSelfIdentificationOption(target, { eeo_race_ethnicity: r }), `${target.label} ${r}`)
+          .toEqual({ key: "eeo_race_ethnicity", option: OTHER_RACE(r) });
+      }
+      expect(matchSelfIdentificationOption(JCI_RACE, { eeo_race_ethnicity: r }), `jci ${r}`)
+        .toEqual({ key: "eeo_race_ethnicity", option: JCI_RACE_EXPECTED[r] });
+      expect(matchSelfIdentificationOption(LOCKHEED, { eeo_race_ethnicity: r }), `lockheed ${r}`)
+        .toEqual({ key: "eeo_race_ethnicity", option: LOCKHEED_EXPECTED[r] });
+      const waymo = WAYMO_RACE_EXPECTED[r];
+      expect(matchSelfIdentificationOption(WAYMO_RACE, { eeo_race_ethnicity: r }), `waymo ${r}`)
+        .toEqual(waymo ? { key: "eeo_race_ethnicity", option: waymo } : null);
+    }
+    const icapitalVeteran = {
+      not_veteran: ICAPITAL_VETERAN_OPTIONS[0]!, veteran_not_protected: ICAPITAL_VETERAN_OPTIONS[0]!, protected_veteran: ICAPITAL_VETERAN_OPTIONS[1]!
+    };
+    for (const v of SAVED_VETERAN) {
+      expect(matchSelfIdentificationOption(ICAPITAL_VETERAN, { eeo_veteran_status: v }), `icapital veteran ${v}`)
+        .toEqual({ key: "eeo_veteran_status", option: icapitalVeteran[v] });
+    }
+    const icapitalDisability = { has_disability: ICAPITAL_DISABILITY.options![0]!, no_disability: ICAPITAL_DISABILITY.options![1]! };
+    const yesNo = { has_disability: "Yes", no_disability: "No" };
+    for (const d of DISABILITY_VALUES) {
+      expect(matchSelfIdentificationOption(ICAPITAL_DISABILITY, { eeo_disability_status: d }), `icapital disability ${d}`)
+        .toEqual({ key: "eeo_disability_status", option: icapitalDisability[d] });
+      expect(matchSelfIdentificationOption(UE_DISABILITY, { eeo_disability_status: d }), `ue disability ${d}`)
+        .toEqual({ key: "eeo_disability_status", option: yesNo[d] });
+    }
+    const transgender = { transgender: "Yes", not_transgender: "No" };
+    for (const t of TRANSGENDER_VALUES) {
+      expect(matchSelfIdentificationOption(UE_TRANSGENDER, { eeo_transgender: t }), `ue transgender ${t}`)
+        .toEqual({ key: "eeo_transgender", option: transgender[t] });
+    }
+  });
+
+  it("answers the veteran-or-active-member questions from the saved military service and veteran answers", () => {
+    const veteranValue = (v: Veteran) => v === "veteran_not_protected" || v === "protected_veteran";
+    const expected = (v: Veteran, s: Service) => {
+      if (s === "never_served") return veteranValue(v) ? null : { key: "eeo_military_service", option: SERVICE_NO };
+      if (s === "serving_now") return { key: "eeo_military_service", option: SERVICE_YES };
+      if (s === "served_before") return veteranValue(v) ? { key: "eeo_military_service", option: SERVICE_YES } : null;
+      return veteranValue(v) ? { key: "eeo_veteran_status", option: SERVICE_YES } : null;
+    };
+    for (const target of [WAYMO_SERVICE, UE_SERVICE]) {
+      for (const v of VETERAN_VALUES) {
+        for (const s of SERVICE_VALUES) {
+          expect(matchSelfIdentificationOption(target, service(v, s)), `${target.label} ${v} ${s}`).toEqual(expected(v, s));
+        }
+      }
+    }
+  });
+
+  it("reads NVIDIA's classification-list question as a veteran status question, not a service or disability one", () => {
+    const nvidia = { not_veteran: NVIDIA_NOT_VETERAN, veteran_not_protected: NVIDIA_NOT_PROTECTED, protected_veteran: NVIDIA_PROTECTED };
+    for (const v of VETERAN_VALUES) {
+      for (const s of SERVICE_VALUES) {
+        expect(matchSelfIdentificationOption(NVIDIA, service(v, s)), `nvidia ${v} ${s}`)
+          .toEqual(v ? { key: "eeo_veteran_status", option: nvidia[v] } : null);
+      }
+    }
+    expect(matchSelfIdentificationOption(NVIDIA, { eeo_disability_status: "has_disability" })).toBeNull();
+  });
+
+  it("reads Boston Scientific's veteran options without their service note only when the saved answers make it true", () => {
+    const expected = (v: Veteran, s: Service): string | null => {
+      if (v === "not_veteran") return s === "never_served" ? BSC_NOT_SERVED : null;
+      if (v === "veteran_not_protected") return s === "never_served" ? null : BSC_SERVED;
+      if (v === "protected_veteran") return BSC_PROTECTED;
+      return null;
+    };
+    for (const v of VETERAN_VALUES) {
+      for (const s of SERVICE_VALUES) {
+        const option = expected(v, s);
+        expect(matchSelfIdentificationOption(BSC, service(v, s)), `bsc ${v} ${s}`)
+          .toEqual(option ? { key: "eeo_veteran_status", option } : null);
+      }
+    }
+  });
+
+  it("drops Workable's SVG fallback text and reads the question kept in fullLabel", () => {
+    const genderExpected = { male: GEOPROBE_GENDER_OPTIONS[0]!, female: GEOPROBE_GENDER_OPTIONS[1]!, non_binary: null } as const;
+    for (const g of GENDER_VALUES) {
+      const option = genderExpected[g];
+      expect(matchSelfIdentificationOption(GEOPROBE_GENDER, { eeo_gender: g }), `geoprobe gender ${g}`)
+        .toEqual(option ? { key: "eeo_gender", option } : null);
+    }
+    expect(GEOPROBE_RACE_CLIPPED.label.length).toBe(300);
+    expect(selfIdentificationCategory(GEOPROBE_RACE)).toBe("race");
+    expect(selfIdentificationCategory(GEOPROBE_RACE_CLIPPED)).toBeNull();
+    for (const r of RACE_VALUES) {
+      expect(matchSelfIdentificationOption(GEOPROBE_RACE, { eeo_race_ethnicity: r }), `geoprobe race ${r}`)
+        .toEqual({ key: "eeo_race_ethnicity", option: GEOPROBE_RACE_EXPECTED[r] });
+      expect(matchSelfIdentificationOption(GEOPROBE_RACE_CLIPPED, { eeo_race_ethnicity: r }), `geoprobe clipped race ${r}`).toBeNull();
+    }
+    expect(selfIdentificationCategory(GEOPROBE_DISABILITY)).toBe("disability");
+    const disabilityExpected = { has_disability: GEOPROBE_DISABILITY_YES, no_disability: GEOPROBE_DISABILITY_NO };
+    for (const d of DISABILITY_VALUES) {
+      expect(matchSelfIdentificationOption(GEOPROBE_DISABILITY, { eeo_disability_status: d }), `geoprobe disability ${d}`)
+        .toEqual({ key: "eeo_disability_status", option: disabilityExpected[d] });
+    }
+    for (const g of ["male", "female"] as const) {
+      const match = matchSelfIdentificationOption(GEOPROBE_GENDER, { eeo_gender: g })!;
+      const result = plan([GEOPROBE_GENDER], [[GEOPROBE_GENDER.id, { status: "SELF_IDENTIFIED", key: match.key, option: match.option }]]);
+      expect(result.pauses).toEqual([]);
+      expect(result.decisions[0]).toMatchObject({ action: "choose", value: genderExpected[g] });
+      expect(result.decisions[0]!.reason).not.toMatch(/\bmale\b|\bfemale\b|non_binary/i);
+    }
+  });
+
+  it("keeps a list with two matching options held", () => {
+    const jci = field(JCI_RACE_LABEL, [...JCI_RACE_OPTIONS, "White (Not Hispanic or Latino) (United States of America)"]);
+    expect(matchSelfIdentificationOption(jci, { eeo_race_ethnicity: "white" })).toBeNull();
+    const geoprobe = field("Gender", [...GEOPROBE_GENDER_OPTIONS, "Male"], "radio");
+    expect(matchSelfIdentificationOption(geoprobe, { eeo_gender: "male" })).toBeNull();
+    const bsc = field("Veteran Status", [...BSC_OPTIONS, "I am not a Veteran"]);
+    expect(matchSelfIdentificationOption(bsc, service("not_veteran", "never_served"))).toBeNull();
+    const lockheed = field(LOCKHEED_LABEL, [...LOCKHEED_OPTIONS, "Hispanic/Latino"]);
+    expect(matchSelfIdentificationOption(lockheed, { eeo_race_ethnicity: "hispanic_or_latino" })).toBeNull();
+  });
+
+  it("keeps look-alike and non-voluntary wordings held for every saved value", () => {
+    const genderLists = [field("Voluntary Self-Identification: What is your manager's gender?", ["Male", "Female", "Decline to Self Identify"])];
+    for (const g of GENDER_VALUES) for (const target of genderLists) expect(matchSelfIdentificationOption(target, { eeo_gender: g }), `${target.label} ${g}`).toBeNull();
+    const veteranLists = [
+      field("Voluntary Self-Identification: Are you a veteran-owned business?", ICAPITAL_VETERAN_OPTIONS),
+      field("Please indicate if you are a veteran or active member of the United States Armed Forces reserve unit.", WAYMO_SERVICE_OPTIONS),
+      field(NVIDIA_LABEL, ["Yes", "No"])
+    ];
+    for (const v of VETERAN_VALUES) {
+      for (const s of SERVICE_VALUES) {
+        for (const target of veteranLists) expect(matchSelfIdentificationOption(target, service(v, s)), `${target.label} ${v} ${s}`).toBeNull();
+      }
+    }
+    const raceLists = [
+      field("Is your spouse Hispanic or Latino - A person of Cuban, Mexican, Puerto Rican, South or Central American, or other Spanish culture or origin regardless of race?", YES_NO_SELECT),
+      field("Are you Hispanic or Latino - A person who speaks Spanish at work?", YES_NO_SELECT),
+      field("Please select your manager's race which most accurately describes how you identify yourself.", JCI_RACE_OPTIONS),
+      field("Please indicate the ethnic group with which your team identifies.", LOCKHEED_OPTIONS),
+      withFull(field(clip(`${GEOPROBE_PREAMBLE} Favorite race car`), GEOPROBE_RACE_OPTIONS, "radio"), `${GEOPROBE_PREAMBLE} Favorite race car`)
+    ];
+    for (const r of RACE_VALUES) {
+      for (const target of raceLists) expect(matchSelfIdentificationOption(target, { eeo_race_ethnicity: r }), `${target.label} ${r}`).toBeNull();
+    }
+    const disabilityLists = [
+      withFull(field(clip(GEOPROBE_DISABILITY_FULL), ["Yes", "No", "I don't wish to answer"], "radio"), GEOPROBE_DISABILITY_FULL),
+      withFull(field(clip(GEOPROBE_DISABILITY_FULL), [GEOPROBE_DISABILITY_YES, GEOPROBE_DISABILITY_NO], "radio"), GEOPROBE_DISABILITY_FULL)
+    ];
+    for (const d of DISABILITY_VALUES) {
+      for (const target of disabilityLists) expect(matchSelfIdentificationOption(target, { eeo_disability_status: d }), `${target.label} ${d}`).toBeNull();
+    }
+  });
+
+  it("keeps every held wording paused with no saved answer", () => {
+    const fields = [
+      ICAPITAL_GENDER, ICAPITAL_HISPANIC, ICAPITAL_VETERAN, ICAPITAL_DISABILITY, KLA, JCI_GENDER, JCI_RACE, LOCKHEED, WAYMO_RACE, WAYMO_SERVICE,
+      UE_SERVICE, UE_TRANSGENDER, UE_DISABILITY, NVIDIA, BSC, GEOPROBE_GENDER, GEOPROBE_RACE, GEOPROBE_DISABILITY
+    ];
+    for (const target of fields) expect(matchSelfIdentificationOption(target, {}), target.label).toBeNull();
+  });
+
+  it("applies the race-only decline rule through the widened Workday shape only with one decline option", () => {
+    const twoDeclines = field(JCI_RACE_LABEL, [
+      "Select One", "Asian (United States of America)", "White (United States of America)", "I do not wish to answer", "Decline to self-identify"
+    ]);
+    expect(matchSelfIdentificationOption(twoDeclines, { eeo_race_ethnicity: "black_or_african_american" })).toBeNull();
+    const oneDecline = field(JCI_RACE_LABEL, ["Select One", "Asian (United States of America)", "White (United States of America)", "I do not wish to answer"]);
+    expect(matchSelfIdentificationOption(oneDecline, { eeo_race_ethnicity: "black_or_african_american" }))
+      .toEqual({ key: "eeo_race_ethnicity", option: "I do not wish to answer", rule: "race_only_decline" });
+    expect(matchSelfIdentificationOption(WAYMO_RACE, { eeo_race_ethnicity: "two_or_more_races" })).toBeNull();
+  });
+});
