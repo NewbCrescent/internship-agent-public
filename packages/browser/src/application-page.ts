@@ -4,6 +4,7 @@ import { icimsAccountSteps, type IcimsAccountSteps } from "./ats/icims-account";
 import { icimsApplicationSteps, type IcimsApplicationSteps } from "./ats/icims-application";
 import { passJobviteConsent, type JobviteConsentOutcome } from "./ats/jobvite-consent";
 import { oracleApplySteps, type OracleApplySteps } from "./ats/oracle-apply";
+import { smartRecruitersOneClickSteps, type SmartRecruitersOneClickSteps } from "./ats/smartrecruiters-oneclick";
 import { createCandidateReads } from "./candidate-reads";
 import { rejectCookieConsent } from "./cookie-consent";
 import { createPlaywrightPage, ensureNameShim, type BrowserPage } from "./handshake-executor";
@@ -18,13 +19,17 @@ import { STEP_NEXT_MARK, tagStepNextIn } from "./stepped-form";
  * orchestrator takes with the saved email and the candidate's own mailbox,
  * the bounded navigation toward an unrecognized site's form
  * (site-navigation.ts), and the page's step buttons and its several-page
- * steps (stepped-form.ts), and (Track 115) iCIMS's application behind the
- * account step, read in its content frame (ats/icims-application.ts).
+ * steps (stepped-form.ts), (Track 115) iCIMS's application behind the
+ * account step, read in its content frame (ats/icims-application.ts), and
+ * (Track 210) SmartRecruiters' one-click application
+ * (ats/smartrecruiters-oneclick.ts).
  */
 export type ApplicationPage = BrowserPage & {
   icims: IcimsAccountSteps;
   /** Track 115: iCIMS's application behind the account step (ats/icims-application.ts). */
   icimsApplication: IcimsApplicationSteps;
+  /** Track 210: SmartRecruiters' one-click application (ats/smartrecruiters-oneclick.ts). */
+  smartRecruitersOneClick: SmartRecruitersOneClickSteps;
   oracle: OracleApplySteps;
   jobviteConsent(choose: (options: string[]) => string | null): Promise<JobviteConsentOutcome>;
   /** Walks toward the application form (reject cookies, guest, Apply, manual, continue; at most four entries). */
@@ -53,6 +58,7 @@ export function createApplicationPage(page: Page): ApplicationPage {
       (selector) => (base.scopeToContentFrame ? base.scopeToContentFrame(selector) : Promise.resolve(false)),
       (mark) => base.setSubmitMark?.(mark)
     ),
+    smartRecruitersOneClick: smartRecruitersOneClickSteps(page, (mark) => base.setSubmitMark?.(mark)),
     oracle: oracleApplySteps(page, reads),
     jobviteConsent: (choose) => passJobviteConsent(page, choose, { reads }),
     useCandidateReads: () => {

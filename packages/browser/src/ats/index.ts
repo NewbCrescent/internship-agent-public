@@ -8,6 +8,8 @@ export * from "./workday-history";
 export * from "./self-identification";
 export * from "./icims-account";
 export * from "./icims-application";
+export * from "./smartrecruiters-oneclick-controls";
+export * from "./smartrecruiters-oneclick";
 export * from "./jobvite-consent";
 export * from "./ashby-submit";
 export * from "./ashby-network";

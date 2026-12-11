@@ -1,5 +1,7 @@
 # Receipt checks of possible submissions ended truncated instead of found or not found
 
+Fixed in Track 212 (merge <run id>), confirmed live 2026-12-11.
+
 Found 2026-12-11 (Track 212, board blocker bfce8f473a0 "a submit may have gone through: check for a receipt before any retry"): four possible submissions stayed held because every receipt check of them read "truncated".
 Holiday World's Dover runs <run id> (job <run id>, "AI Engineer Internship (UNPAID)", attempted 2026-11-25T00:02:16.571Z) and <run id> (job <run id>, "Software Engineer Internship (UNPAID)", attempted 2026-11-25T00:11:42.504Z) read "truncated" at 2026-12-08T23:56:33.844Z.
 Digital Control's Workable run <run id> (job <run id>, attempted 2026-11-28T17:46:16.542Z) and Pacific Defense's Workable run <run id> (job <run id>, attempted 2026-12-06T13:37:01.260Z) read "truncated" at 2026-12-11T09:17:13.623Z.
@@ -31,7 +33,9 @@ Not automatable: the real Gmail mailbox (how many messages arrived since the att
 
 fixture: modelled (in-memory mailboxes and a fake imapflow download; no real message captured)
 
-Not resolved until a live check gives a definite result: `pnpm mail:scan --profile real --receipt <run id>` (and <run id>, <run id>, <run id>) prints absent or confirmed, or the next pass's Receipts line has no `not checked completely` for them.
+live-confirmed: 2026-12-11 (after merge <run id>)
+
+Confirmed live 2026-12-11 (merge <run id>): `pnpm mail:scan --profile real --receipt <run>` printed "Receipt check: absent." for all four runs (Digital Control <run id>, Pacific Defense <run id>, Holiday World <run id> and <run id>), where before each check ended "truncated".
 Not verified (no mailbox access for workers): which `truncateAll` trigger fired at the real checks, and whether Dover mails from `dover.com` (the only Dover domain `PROVIDERS` trusts).
 
 ## Refuted causes

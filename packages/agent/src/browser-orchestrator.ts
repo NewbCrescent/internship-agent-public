@@ -59,6 +59,7 @@ import {
   hasApplicationFields,
   hasIcimsApplication,
   hasIcimsSteps,
+  hasSmartRecruitersOneClick,
   icimsChallengeHandOff,
   hasJobviteConsent,
   gotoNoticingClosedJobRedirect,
@@ -74,6 +75,7 @@ import {
   isCityOrPostalLabel,
   isHandshakeHost,
   isSensitiveRole,
+  isSmartRecruitersOneClickUrl,
   matchSelfIdentificationOption,
   multiStepStopReason,
   planAutofill,
@@ -106,6 +108,7 @@ import {
   FORM_CHANGED_FIELD,
   FORM_CHANGED_KEPT_NOTE,
   SECURITY_CODE_FIELD_ID,
+  SMARTRECRUITERS_CONTROL_PREFIX,
   SUBMIT_TARGET_FIELD,
   SubmissionChallenged,
   SubmissionCodeNotFound,
@@ -227,6 +230,7 @@ import {
 } from "./submit-evidence";
 import { ensureIcimsAccount, type IcimsAccountRuntime } from "./icims-account-service";
 import { icimsSteppedSite } from "./icims-application-run";
+import { smartRecruitersSteppedSite } from "./smartrecruiters-oneclick-run";
 import { getIcimsAccount } from "./icims-account-store";
 import { acceptJobviteConsentStep, logStandingAcceptances, logStandingDialogAcceptance, logStandingDialogLeft, standingPlannerInputs } from "./standing-consent";
 import {
@@ -269,6 +273,9 @@ import { getWorkdayAccount } from "./workday-account-store";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
 
 export type PageFactory = (url: string) => Promise<BrowserPage>;
+
+/** Track 210: a field read inside SmartRecruiters' one-click spl-* components (smartrecruiters-oneclick-controls.ts). */
+const isSmartRecruitersField = (field: BrowserField): boolean => field.id.startsWith(SMARTRECRUITERS_CONTROL_PREFIX) && field.kind !== "unknown";
 
 export { AutomaticRunStopped } from "./run-errors";
 export { PostingClosed, SiteUnavailable, WorkdayEntryStopped } from "./run-errors";
@@ -1096,6 +1103,14 @@ export async function startBrowserRun(
     assertHandshakeSignedIn(database, page.url());
     const inDialog = await enterHandshakeDialog(page, posting.source.applicationType);
     let form = await recognizeCurrentForm(page);
+    // Track 210: SmartRecruiters' one-click page draws its spl-* fields after it loads; they are waited for (at most 15 s,
+    // never past a visible challenge) before the page is read as formless, so no Apply entry or site walk runs on it.
+    const awaitSmartRecruitersFields = async (current: RecognizedForm): Promise<RecognizedForm> => {
+      if (inDialog || !isSmartRecruitersOneClickUrl(page.url()) || !hasSmartRecruitersOneClick(page) || current.fields.some(isSmartRecruitersField)) return current;
+      if (page.visibleChallenge && (await page.visibleChallenge().catch(() => null))) return current;
+      return (await page.smartRecruitersOneClick.waitForFields()) ? await recognizeCurrentForm(page) : current;
+    };
+    form = await awaitSmartRecruitersFields(form);
     let formUrl = startUrl;
     // (Track 186) A closed posting's page can still show its own Apply entry (Cisco's Phenom expired view keeps a visible
     // "Apply Now" to an apply page with an empty jobSeqNo), and the page behind it no longer says the posting closed:
@@ -1173,6 +1188,7 @@ export async function startBrowserRun(
     });
     if (oracle.kind === "stopped") throw automatic ? new AutomaticRunStopped(oracle.reason) : new Error(oracle.reason);
     if (oracle.kind === "passed") form = oracle.form;
+    form = await awaitSmartRecruitersFields(form);
     // A step no adapter takes (Oracle's email step on a page without its steps): named before anything is typed.
     const siteWall = siteWallReason(page.url(), form.fields);
     if (siteWall) throw automatic ? new AutomaticRunStopped(siteWall) : new Error(siteWall);
@@ -1202,6 +1218,32 @@ export async function startBrowserRun(
     const challenge = page.visibleChallenge ? await page.visibleChallenge() : null;
     const classification = classifyAts(form.url, form.title, await page.bodyText());
     const flow = atsFlowFor(classification);
+    // Track 210: SmartRecruiters' one-click application draws its fields in spl-* shadow roots; it is walked with its own
+    // steps to its Submit, never submitted here, and its suggested site type keeps it out of the auto-submit policy.
+    if (!inDialog && isSmartRecruitersOneClickUrl(page.url()) && form.fields.some(isSmartRecruitersField)) {
+      if (challenge) {
+        const text = `The application page at ${hostOf(page.url())} showed ${challenge.detail}; the agent never solves CAPTCHAs, so start this application yourself.`;
+        throw automatic ? new AutomaticRunStopped(text) : new Error(text);
+      }
+      if (!hasSmartRecruitersOneClick(page)) {
+        const reason = smartRecruitersOneClickReason(page.url(), startUrl) ?? "SmartRecruiters' one-click application needs the application page adapter.";
+        throw automatic ? new AutomaticRunStopped(reason) : new Error(reason);
+      }
+      page.smartRecruitersOneClick.enter();
+      const srClassification: typeof classification = { ...classification, kind: "smartrecruiters" };
+      const srFlow = atsFlowFor(srClassification);
+      const channel = runChannel(posting.source.applicationType, lock === "transcript");
+      const report = await startSteppedRun(database, steppedRunDeps(database, { candidateId, candidate, dataDir, renderPdf, standing }), page, {
+        jobId, candidateId, posting, current, variantId: variant.id, automatic, lock,
+        formUrl: isSmartRecruitersOneClickUrl(formUrl) ? formUrl : page.url(),
+        classification: srClassification, flow: srFlow, dataDir, standing, channel,
+        profile: lock === "transcript" || channel ? "transcript" : "default",
+        drafterFactory: () => options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir, database }) : options.voiceDrafter,
+        reviewerFactory: () => options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database, candidateId }) : options.pauseReviewer
+      }, smartRecruitersSteppedSite({ mode: "start" }));
+      noteMixedProfile(database, report.run, posting.companyName, candidateId, manualPin);
+      return report;
+    }
     // A form of several pages on a site with no adapter (unknown, approval-only, and several-page kinds (Workday off
     // its adapter); iCIMS is its own flow):
     // filling only its first page would leave the run stuck at submit, so it stops with the reason, unless it shows its step count.
@@ -2147,6 +2189,8 @@ export async function continueBrowserRun(
       database, jobId: run.jobId, company: getJobPosting(database, run.jobId)?.companyName ?? "", applicationUrl: run.applicationUrl,
       candidate: getCandidate(database, LOCAL_CANDIDATE_ID), runtime: options.icimsAccounts ?? null, standing, mode: "continue"
     }) : undefined;
+    // Track 210: a SmartRecruiters one-click run waits for its fields and walks SmartRecruiters' own pages again.
+    const smartRecruitersSite = isSmartRecruitersOneClickUrl(run.applicationUrl) ? smartRecruitersSteppedSite({ mode: "continue" }) : undefined;
     return continueSteppedRun(database, steppedRunDeps(database, { candidateId: LOCAL_CANDIDATE_ID, candidate: getCandidate(database, LOCAL_CANDIDATE_ID), dataDir, renderPdf: options.renderPdf ?? renderHtmlToPdf, standing }), run, {
       openPage: options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
         database, jobId: run.jobId, runId: run.id,
@@ -2154,7 +2198,7 @@ export async function continueBrowserRun(
       })), dataDir, standing,
       drafterFactory: () => options.voiceDrafter === undefined ? createDefaultVoiceDrafter({ dataDir, database }) : options.voiceDrafter,
       reviewerFactory: () => options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database }) : options.pauseReviewer,
-      site: icimsSite
+      site: icimsSite ?? smartRecruitersSite
     });
   }
   const openPage = options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id }));
@@ -2596,12 +2640,14 @@ export async function submitBrowserRun(
       database, jobId: run.jobId, company: getJobPosting(database, run.jobId)?.companyName ?? "", applicationUrl: run.applicationUrl,
       candidate: getCandidate(database, LOCAL_CANDIDATE_ID), runtime: options.icimsAccounts ?? null, standing, mode: "submit"
     }) : undefined;
+    // Track 210: a SmartRecruiters one-click run waits for its fields and walks SmartRecruiters' own pages again.
+    const smartRecruitersSite = isSmartRecruitersOneClickUrl(run.applicationUrl) ? smartRecruitersSteppedSite({ mode: "submit" }) : undefined;
     return submitSteppedRun(database, steppedRunDeps(database, { candidateId: LOCAL_CANDIDATE_ID, candidate: getCandidate(database, LOCAL_CANDIDATE_ID), dataDir, renderPdf: options.renderPdf ?? renderHtmlToPdf, standing, applicationRecord: options.applicationRecord }), run, {
       openPage: withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, {
         database, jobId: run.jobId, runId: run.id,
         neverStored: icimsSite ? (current) => icimsAccountPassword(options.icimsAccounts, icimsHostOf(current)) : undefined
       })), options.challengeHandoff),
-      dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval, site: icimsSite
+      dataDir, standing, submitWait: options.submitWait, policyApproval: options.policyApproval, site: icimsSite ?? smartRecruitersSite
     });
   }
   const openPage = withHandoff(options.openPage ?? ((url: string) => defaultOpenPage(url, dataDir, { database, jobId: run.jobId, runId: run.id })), options.challengeHandoff);

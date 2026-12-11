@@ -6,6 +6,7 @@ import { dismissAnnouncementDialog, readCoveringDialogsIn, visibleModalDialogIn,
 import { chooseApplyEntry, clickApplyEntry, dismissCookieBanner, embedSourcesOf, greenhouseEmbedTarget, icimsPostingPage, type ApplyEntryCandidate } from "./apply-entry";
 import { isDoverOrAshby } from "./ats/adapters";
 import { HEAR_ABOUT_SEARCHES, isHearAboutQuestion, pickListedHearAboutOption } from "./ats/hear-about";
+import { collectSmartRecruitersControlsIn, isSmartRecruitersOneClickUrl } from "./ats/smartrecruiters-oneclick-controls";
 import {
   ASHBY_ACCEPTED_CONFIRMATION,
   ASHBY_BLOCKED_MESSAGE,
@@ -1131,6 +1132,8 @@ export function createPlaywrightPage(page: Page): BrowserPage {
         // types into them (Track 37: typing through the type-ahead path timed out on the live form).
         control.widget = "combobox";
       }
+      // Track 210: SmartRecruiters' one-click fields sit in spl-* shadow roots collectControlsIn never enters.
+      if (isSmartRecruitersOneClickUrl(page.url())) controls.push(...(await root().evaluate(collectSmartRecruitersControlsIn).catch(() => [] as RawControl[])));
       return controls;
     },
     bodyText: async () => {
@@ -1443,7 +1446,10 @@ export function createPlaywrightPage(page: Page): BrowserPage {
     close: () => page.close(),
     readFields: async () => {
       await ensureScopeShim();
-      return recognizeFields(await root().evaluate(collectControlsIn));
+      const controls = await root().evaluate(collectControlsIn);
+      // Track 210: SmartRecruiters' one-click fields, read back like any other.
+      if (isSmartRecruitersOneClickUrl(page.url())) controls.push(...(await root().evaluate(collectSmartRecruitersControlsIn).catch(() => [] as RawControl[])));
+      return recognizeFields(controls);
     },
     invalidFields: async () => {
       try {

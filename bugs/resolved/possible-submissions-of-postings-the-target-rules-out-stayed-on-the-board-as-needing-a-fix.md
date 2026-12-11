@@ -1,5 +1,7 @@
 # Possible submissions of postings the target rules out stayed on the board as needing a fix
 
+Fixed in Track 212 (merge <run id>), confirmed live 2026-12-11.
+
 Found 2026-12-11 (Track 212): Holiday World's two Dover possible submissions, runs <run id> (job <run id>, "AI Engineer Internship (UNPAID)") and <run id> (job <run id>, "Software Engineer Internship (UNPAID)"), stayed in blocker bfce8f473a0 ("a submit may have gone through: check for a receipt before any retry", needs a fix) although `judgePay` rules both out (the candidate, 2026-11-24: "unpaid inter ships should be ruled out"), so they are never retried, and their attempts left the pass's 14-day receipt window on 2026-12-09.
 Their notes are "Automatic submission failed: …", so `awaitsReceipt` is false and they were not the "waiting for a receipt" blocker either.
 
@@ -15,7 +17,9 @@ Harness impact: a new scenario in an existing suite; no new command, so `testing
 
 fixture: modelled (synthetic workspace)
 
-Not resolved until the live board (`pnpm pipeline:scoreboard --profile real`) no longer lists Holiday World under blocker bfce8f473a0.
+live-confirmed: 2026-12-11 (after merge <run id>)
+
+Confirmed live 2026-12-11 (merge <run id>): the live scoreboard's possible-submission blocker bfce8f473a0 now lists only Digital Control and Pacific Defense; the two Holiday World UNPAID postings dropped off it.
 Out of scope: the daily digest still reads such a job as an APPLYING job (`collectDigestSnapshot`).
 
 ## Refuted causes

@@ -188,7 +188,7 @@ export function autoSubmitBlockers(run: RunForAutoSubmit): string[] {
   const kind = run.atsConfirmed ? run.atsKind : run.suggestedAtsKind;
   if (kind && ATS_KINDS_NEVER_AUTO_SUBMITTED.has(kind)) {
     const label = ATS_KIND_LABELS[kind as keyof typeof ATS_KIND_LABELS] ?? kind;
-    blockers.push(`${label} application sites are recognized, but their posting page sits in front of a separate application page the agent does not read, so you approve each one.`);
+    blockers.push(`${label} application sites are recognized, but ${label} applications are never submitted automatically (the candidate's decision, 2026-11-28), so you approve each one.`);
   }
   // Track 80: on a site without a captured flow, a form with no application content (a lone newsletter or sign-up email box) is never submitted.
   const guarded = !run.atsConfirmed || (run.atsKind !== undefined && !atsConfirmationCaptured(run.atsKind)) || isSteppedRun({ decisions: run.decisions });

@@ -130,6 +130,8 @@ describe("auto-submit policy", () => {
     expect(autoSubmitBlockers({ ...clean, suggestedAtsKind: null })).toEqual([]);
     expect(autoSubmitBlockers({ ...clean, suggestedAtsKind: "lever" })).toEqual([]);
     expect(autoSubmitBlockers({ ...clean, atsConfirmed: true, atsKind: "smartrecruiters" })[0]).toMatch(/^SmartRecruiters application sites are recognized/);
+    expect(autoSubmitBlockers({ ...clean, atsConfirmed: true, atsKind: "smartrecruiters" })[0]).toContain("never submitted automatically");
+    expect(autoSubmitBlockers({ ...clean, atsConfirmed: true, atsKind: "smartrecruiters" })[0]).not.toContain("does not read");
   });
 
   it("keeps every kind but SmartRecruiters clean (Track 80)", () => {

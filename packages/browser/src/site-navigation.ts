@@ -7,6 +7,7 @@ import {
   type ApplyEntryCandidate
 } from "./apply-entry";
 import { classifyFieldRole } from "./ats/field-roles";
+import { isSmartRecruitersOneClickUrl } from "./ats/smartrecruiters-oneclick-controls";
 import { findVisibleChallengeIn } from "./challenge";
 import { rejectCookieConsent } from "./cookie-consent";
 import { isSignupField, recognizeFields, waitForStableControls } from "./form-recognition";
@@ -421,8 +422,7 @@ export function signInChoicesNotice(bodyText: string): string[] | null {
  * posting the candidate applies from; null on any other page. Pure (Track 102).
  */
 export function smartRecruitersOneClickReason(pageUrl: string, postingUrl: string): string | null {
-  const parsed = parsedUrl(pageUrl);
-  if (!parsed || parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "jobs.smartrecruiters.com" || !parsed.pathname.startsWith("/oneclick-ui/")) return null;
+  if (!isSmartRecruitersOneClickUrl(pageUrl)) return null;
   return `SmartRecruiters' one-click application at jobs.smartrecruiters.com draws its fields as SmartRecruiters page components the agent does not read yet, and SmartRecruiters applications are never sent automatically; apply in your own browser at ${postingUrl}.`;
 }
 const NAME_SHIM = "globalThis.__name = globalThis.__name || ((target) => target);";

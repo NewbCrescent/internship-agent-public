@@ -125,8 +125,9 @@ export function atsConfirmationCaptured(kind: string | null | undefined): boolea
 
 /**
  * Track 80: the one kind the auto-submit policy still never submits. A SmartRecruiters posting page sits in front of
- * a separate application page the agent does not read (its one-click fields are not read, and its pages showed
- * DataDome to the agent's browser), so the candidate approves each run.
+ * a separate application page (since Track 210 the agent fills its one-click application, its pages showed DataDome
+ * to the agent's browser, and the candidate still approves every SmartRecruiters submit), so the candidate approves
+ * each run.
  */
 export const ATS_KINDS_NEVER_AUTO_SUBMITTED: ReadonlySet<string> = new Set(["smartrecruiters"]);
 

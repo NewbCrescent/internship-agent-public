@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>FixtureCo - Software Engineering Intern</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  section, footer, oc-web, oc-input, oc-resume-upload, oc-hiring-manager-message, oc-location-autocomplete, oc-phone-number { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+  <!--
+    Track 210: a fictional SmartRecruiters one-click application for the fictional company "FixtureCo", served for
+    https://jobs.smartrecruiters.com/oneclick-ui/company/FixtureCo/publication/<uuid> (any query). It is MODELLED, not
+    captured (fixture: modelled): the light DOM follows LLNL's stop capture of 2026-11-27 (evidence.json region HTML:
+    oc-* Angular components wrapping spl-* hosts, data-test values, the footer's oc-button[data-test=footer-next]), and
+    the shadow templates follow SmartRecruiters' public one-click bundles (js-www.smartrecruiters.com/oneclick-ui/static,
+    read 2026-12-10): spl-input draws a label and an input reusing its host's id, spl-dropzone a "Choose a file" label and
+    a file input, spl-phone-field a label and a group holding a country spl-select and a nested tel spl-input,
+    spl-autocomplete a nested spl-input whose input is an ARIA combobox, spl-radio-group ARIA radios with no native input.
+    Every element is a vanilla custom element with an OPEN shadow root; no real name or value appears here.
+
+    Page 1 (personal information) is followed in place (same address) by page 2 (screening questions) after Next.
+    Next is refused (the page stays) while a required page-1 field is empty; the empty host and its inner input get
+    aria-invalid="true". Submit swaps the page for oc-success-page "Application submitted!".
+    Query switches: screening=0 shows Submit on page 1 (no screening page); experience=required marks Experience
+    required; radio=1 adds a required ARIA radio question to page 2; city=<text> pre-fills City.
+    State: localStorage["fixture-sr-oneclick:" + location.pathname] = { values: { <host data-test or id>: value },
+    nextClicks, submitClicks, backClicks, indeedClicks, easyApplyUploads, resumeName }.
+  -->
+  <div id="app"></div>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search);
+      var KEY = "fixture-sr-oneclick:" + location.pathname;
+      var state = JSON.parse(localStorage.getItem(KEY) || "null") || {
+        values: {}, nextClicks: 0, submitClicks: 0, backClicks: 0, indeedClicks: 0, easyApplyUploads: 0, resumeName: ""
+      };
+      function save() { localStorage.setItem(KEY, JSON.stringify(state)); window.fixtureSrOneClick = state; }
+      save();
+      var counter = 0;
+      function escapeHtml(text) { return String(text).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+      // The outermost light-DOM host of a node inside shadow roots.
+      function lightHost(node) {
+        var current = node;
+        while (current && current.getRootNode() !== document) current = current.getRootNode().host;
+        return current;
+      }
+      function record(node, value) {
+        var host = lightHost(node);
+        if (!host) return;
+        var key = host.getAttribute("data-test") || host.id;
+        if (!key) return;
+        state.values[key] = value;
+        save();
+      }
+
+      class SplInput extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var id = this.id || ("spl-input-" + (++counter));
+          var label = this.getAttribute("label") || "";
+          var type = this.getAttribute("type") || "text";
+          var mark = this.hasAttribute("required") && label ? '<span class="c-spl-form-field-required-mark">*</span>' : "";
+          root.innerHTML = '<label for="' + escapeHtml(id) + '" id="' + escapeHtml(id) + '-label">' + escapeHtml(label) + mark + '</label>'
+            + '<input id="' + escapeHtml(id) + '" type="' + escapeHtml(type) + '">';
+          var input = root.querySelector("input");
+          var combobox = this.getAttribute("combobox");
+          if (combobox) {
+            input.setAttribute("role", "combobox");
+            input.setAttribute("aria-autocomplete", "list");
+            input.setAttribute("aria-controls", combobox);
+            input.setAttribute("autocomplete", "off");
+          }
+          var self = this;
+          input.addEventListener("input", function () { if (!self.hasAttribute("combobox")) record(self, input.value); });
+        }
+        get input() { return this.shadowRoot ? this.shadowRoot.querySelector("input") : null; }
+      }
+      class SplTextarea extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var id = this.id || ("spl-textarea-" + (++counter));
+          var label = this.getAttribute("label") || "";
+          root.innerHTML = '<label for="' + escapeHtml(id) + '">' + escapeHtml(label) + '</label><textarea id="' + escapeHtml(id) + '"'
+            + (this.hasAttribute("required") ? ' aria-required="true"' : "") + '></textarea>';
+          var area = root.querySelector("textarea");
+          var self = this;
+          area.addEventListener("input", function () { record(self, area.value); });
+        }
+      }
+      class SplCheckbox extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var id = this.id || ("spl-checkbox-" + (++counter));
+          root.innerHTML = '<input type="checkbox" id="' + escapeHtml(id) + '" aria-labelledby="' + escapeHtml(id) + '-label"'
+            + (this.hasAttribute("required") ? ' aria-required="true"' : "") + '><span id="' + escapeHtml(id) + '-label"><slot name="label-content"></slot></span>';
+          var box = root.querySelector("input");
+          var self = this;
+          box.addEventListener("change", function () { record(self, String(box.checked)); });
+        }
+      }
+      class SplDropzone extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var id = "spl-dropzone-file-input-" + (++counter);
+          root.innerHTML = '<label for="' + id + '">Choose a file or drop it here</label><input type="file" id="' + id + '" style="opacity:0;width:1px;height:1px">';
+          var input = root.querySelector("input");
+          var self = this;
+          input.addEventListener("change", function () {
+            var name = input.files && input.files[0] ? input.files[0].name : "";
+            if (self.getAttribute("data-test") === "apply-with-resume-container") {
+              state.easyApplyUploads += 1;
+              save();
+              return;
+            }
+            state.resumeName = name;
+            record(self, name);
+          });
+        }
+      }
+      class SplTooltip extends HTMLElement {}
+      class SplSelect extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          root.innerHTML = '<button type="button" aria-haspopup="listbox">+1</button><input type="text" aria-label="Search" style="display:none">';
+        }
+      }
+      class SplPhoneField extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var id = (this.id || ("spl-phone-" + (++counter))) + "-tel";
+          var label = this.getAttribute("label") || "";
+          var mark = this.hasAttribute("required") ? '<span class="c-spl-form-field-required-mark">*</span>' : "";
+          root.innerHTML = '<label for="' + escapeHtml(id) + '">' + escapeHtml(label) + mark + '</label>'
+            + '<div role="group"><spl-tooltip><spl-select></spl-select></spl-tooltip><spl-input type="tel" id="' + escapeHtml(id) + '"></spl-input></div>';
+          var nested = root.querySelector("spl-input");
+          var input = nested.input;
+          var self = this;
+          input.addEventListener("input", function () { record(self, input.value); });
+        }
+      }
+      var CITIES = ["Seattle, WA, USA", "Seaside, OR, USA", "Portland, OR, USA"];
+      class SplAutocomplete extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var listId = (this.id || ("spl-autocomplete-" + (++counter))) + "-listbox";
+          var label = this.getAttribute("label") || "";
+          root.innerHTML = '<spl-input id="location-input" combobox="' + escapeHtml(listId) + '" label="' + escapeHtml(label) + '"' + (this.hasAttribute("required") ? " required" : "") + '></spl-input>'
+            + '<div role="listbox" id="' + escapeHtml(listId) + '" hidden></div>';
+          var input = root.querySelector("spl-input").input;
+          var list = root.querySelector("[role=listbox]");
+          var self = this;
+          var initial = params.get("city");
+          if (initial) {
+            input.value = initial;
+            record(self, initial);
+          }
+          function show() {
+            var typed = input.value.trim().toLowerCase();
+            list.innerHTML = "";
+            if (!typed) { list.hidden = true; return; }
+            var shown = CITIES.filter(function (city) { return city.toLowerCase().indexOf(typed) >= 0; });
+            shown.forEach(function (city) {
+              var option = document.createElement("div");
+              option.setAttribute("role", "option");
+              option.textContent = city;
+              option.addEventListener("mousedown", function (event) { event.preventDefault(); });
+              option.addEventListener("click", function () {
+                input.value = city;
+                list.hidden = true;
+                list.innerHTML = "";
+                record(self, city);
+              });
+              list.appendChild(option);
+            });
+            list.hidden = shown.length === 0;
+            input.setAttribute("aria-expanded", shown.length ? "true" : "false");
+          }
+          input.addEventListener("input", function () {
+            // A typed value is not a pick: the site keeps only a chosen suggestion.
+            record(self, "");
+            show();
+          });
+        }
+      }
+      class SplRadioGroup extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          var root = this.attachShadow({ mode: "open" });
+          var label = this.getAttribute("label") || "";
+          root.innerHTML = '<div role="radiogroup" aria-label="' + escapeHtml(label) + '"><label>' + escapeHtml(label) + '<span>*</span></label>'
+            + '<div role="radio" aria-checked="false" tabindex="0">Yes</div><div role="radio" aria-checked="false" tabindex="-1">No</div></div>';
+        }
+      }
+      class SplButton extends HTMLElement {
+        connectedCallback() {
+          if (this.shadowRoot) return;
+          this.attachShadow({ mode: "open" }).innerHTML = '<button type="button"><slot></slot></button>';
+        }
+      }
+      customElements.define("spl-input", SplInput);
+      customElements.define("spl-textarea", SplTextarea);
+      customElements.define("spl-checkbox", SplCheckbox);
+      customElements.define("spl-dropzone", SplDropzone);
+      customElements.define("spl-tooltip", SplTooltip);
+      customElements.define("spl-select", SplSelect);
+      customElements.define("spl-phone-field", SplPhoneField);
+      customElements.define("spl-autocomplete", SplAutocomplete);
+      customElements.define("spl-radio-group", SplRadioGroup);
+      customElements.define("spl-button", SplButton);
+
+      var screening = params.get("screening") !== "0";
+      var experienceRequired = params.get("experience") === "required";
+      var app = document.getElementById("app");
+
+      function footerButton(test, text, type) {
+        return '<oc-button type="' + type + '" data-test="' + test + '"><spl-button><span>' + text + '</span></spl-button></oc-button>';
+      }
+      function personalPage() {
+        return ''
+          + '<h1>Software Engineering Intern</h1><p>FixtureCo</p>'
+          + '<oc-apply-with-resume><h2>Easy Apply</h2><spl-form-field><spl-dropzone data-test="apply-with-resume-container"></spl-dropzone></spl-form-field></oc-apply-with-resume>'
+          + '<oc-external-providers><button type="button" id="indeed">Apply With Indeed</button></oc-external-providers>'
+          + '<section><h2>Personal information</h2>'
+          + '<oc-input><spl-input type="text" required id="first-name-input" label="First name"></spl-input></oc-input>'
+          + '<oc-input><spl-input type="text" required id="last-name-input" label="Last name"></spl-input></oc-input>'
+          + '<oc-input><spl-input type="email" required id="email-input" label="Email"></spl-input></oc-input>'
+          + '<oc-input><spl-input type="email" required id="confirm-email-input" label="Confirm your email"></spl-input></oc-input>'
+          + '<oc-location-autocomplete><spl-autocomplete data-test="location-autocomplete" id="spl-form-element_10" required label="City"></spl-autocomplete></oc-location-autocomplete>'
+          + '<div data-test="personal-info-phone"><oc-phone-number><spl-phone-field id="spl-form-element_5" label="Phone number"></spl-phone-field></oc-phone-number></div>'
+          + '</section>'
+          + '<oc-experience><div><span data-test="section-title">Experience</span>' + (experienceRequired ? '<span data-test="section-required-mark">*</span>' : "") + '</div>'
+          + '<oc-button data-test="add-experience"><spl-button><span>Add</span></spl-button></oc-button></oc-experience>'
+          + '<oc-education><div><span data-test="section-title">Education</span></div>'
+          + '<oc-button data-test="add-education"><spl-button><span>Add</span></spl-button></oc-button></oc-education>'
+          + '<oc-web><h2>Your Profiles</h2>'
+          + '<oc-input><spl-input type="text" id="linkedin-input" label="LinkedIn"></spl-input></oc-input>'
+          + '<oc-input><spl-input type="text" id="website-input" label="Website"></spl-input></oc-input></oc-web>'
+          + '<oc-resume-upload><div data-test="resume-upload-container"><spl-typography-title>Resume</spl-typography-title><span data-test="section-required-mark">*</span>'
+          + '<spl-form-field><spl-dropzone data-test="resume-upload"></spl-dropzone></spl-form-field></div></oc-resume-upload>'
+          + '<oc-hiring-manager-message><oc-textarea><spl-textarea id="hiring-manager-message-input" label="Message to the Hiring Team"></spl-textarea></oc-textarea></oc-hiring-manager-message>'
+          + '<oc-consent></oc-consent>'
+          + '<oc-nav-first-page><footer>' + (screening ? footerButton("footer-next", "Next", "primary") : footerButton("footer-submit", "Submit", "primary")) + '</footer></oc-nav-first-page>';
+      }
+      function screeningPage() {
+        return ''
+          + '<h1>Software Engineering Intern</h1><p>FixtureCo</p>'
+          + '<oc-screening-questions-form><h2>Screening questions</h2>'
+          + '<spl-textarea id="screening-anything-else" label="Is there anything else you would like us to know?"></spl-textarea>'
+          + (params.get("radio") === "1" ? '<spl-radio-group required id="screening-relocate" label="Are you willing to relocate?"></spl-radio-group>' : "")
+          + '</oc-screening-questions-form>'
+          + '<oc-nav-screening-questions><footer>' + footerButton("footer-back", "Back", "secondary") + " " + footerButton("footer-submit", "Submit", "primary") + '</footer></oc-nav-screening-questions>';
+      }
+      function successPage() {
+        return '<oc-success-page><h1>Application submitted!</h1><p>FixtureCo received your application.</p></oc-success-page>';
+      }
+      function emptyRequired() {
+        var empty = [];
+        ["first-name-input", "last-name-input", "email-input", "confirm-email-input"].forEach(function (id) {
+          var host = document.getElementById(id);
+          if (host && !(host.input && host.input.value.trim())) empty.push(host);
+        });
+        var city = document.querySelector('[data-test="location-autocomplete"]');
+        if (city && !state.values["location-autocomplete"]) empty.push(city);
+        if (!state.values["resume-upload"]) empty.push(document.querySelector('[data-test="resume-upload"]'));
+        return empty;
+      }
+      function markInvalid(hosts) {
+        Array.prototype.forEach.call(document.querySelectorAll("[aria-invalid]"), function (element) { element.removeAttribute("aria-invalid"); });
+        hosts.forEach(function (host) {
+          if (!host) return;
+          host.setAttribute("aria-invalid", "true");
+          var inner = host.shadowRoot && host.shadowRoot.querySelector("input");
+          if (inner) inner.setAttribute("aria-invalid", "true");
+        });
+      }
+      app.innerHTML = personalPage();
+
+      document.addEventListener("click", function (event) {
+        var path = event.composedPath();
+        for (var i = 0; i < path.length; i += 1) {
+          var element = path[i];
+          if (!(element instanceof Element)) continue;
+          if (element.id === "indeed") { state.indeedClicks += 1; save(); return; }
+          if (element.tagName.toLowerCase() !== "oc-button") continue;
+          var test = element.getAttribute("data-test");
+          if (test === "footer-next") {
+            state.nextClicks += 1;
+            save();
+            var empty = emptyRequired();
+            if (empty.length) { markInvalid(empty); return; }
+            app.innerHTML = screeningPage();
+          } else if (test === "footer-submit") {
+            state.submitClicks += 1;
+            save();
+            if (document.getElementById("first-name-input")) {
+              var missing = emptyRequired();
+              if (missing.length) { markInvalid(missing); return; }
+            }
+            app.innerHTML = successPage();
+          } else if (test === "footer-back") {
+            state.backClicks += 1;
+            save();
+          }
+          return;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
