@@ -166,7 +166,8 @@ const UNRESTRICTED_AUTHORIZATION_STEM = /\bauthori[sz]ed to work\b.*\bwithout re
 // (Track 199) "Are you authorized to work in the United States for any employer?" (GRVTY's Greenhouse "Employment Eligibility
 // Information", whose description holds the question), alone or after the short heading the collector puts in front.
 // (Track 204) "for any employer" may come before the place ("… to work for any employer in the United States?").
-const ANY_EMPLOYER_LEAD = String.raw`^(?:[^:?]{1,60}:\s+)?are you (?:legally )?authori[sz]ed to work `;
+// (Track 214) "currently" or "presently" before the wording (Redapt, 2026-12-09) reads as the exact wording; the proposition is the same.
+const ANY_EMPLOYER_LEAD = String.raw`^(?:[^:?]{1,60}:\s+)?are you (?:currently |presently )?(?:legally )?authori[sz]ed to work `;
 const US_PLACE = String.raw`(?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?)`;
 // (Track 204) The posting's country named without naming it (Underwriters Laboratories on Workday, 2026-12-07: "… for any employer in the country to which you are applying?").
 const POSTING_COUNTRY = String.raw`the country (?:(?:to|for|in) which you (?:are applying|have applied|applied|apply)|(?:that |which )?you (?:are applying|have applied|applied|apply) (?:to|for|in)|(?:where|in which) (?:this|the) (?:job|position|role|internship|opening|opportunity) is (?:located|based)|(?:this|the) (?:job|position|role|internship|opening|opportunity) is (?:located|based) in|of (?:this|the) (?:job|position|role|internship|opening|opportunity|posting))`;

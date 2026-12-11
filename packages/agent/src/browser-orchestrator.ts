@@ -207,6 +207,7 @@ import { settleOracleResumeOnLoad } from "./oracle-attached-resume";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
 import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
 import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
+import { citizenStatusListResolution } from "./work-authorization-wordings";
 import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy";
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { greenhouseSecurityCodeLookup } from "./greenhouse-security-code";
@@ -911,6 +912,12 @@ async function resolveFields(
     const resolution = field.fullLabel
       ? reconcileFullQuestion(labelResolution, await resolveCandidateQuestion(field.fullLabel, { ...context, fieldKind: field.kind }, { database }))
       : labelResolution;
+    // (Track 214) A citizenship status list (one U.S. citizen option among status options) takes the saved U.S. citizenship Yes.
+    const statusList = resolution.status === "UNMAPPED" || resolution.status === "AMBIGUOUS" ? citizenStatusListResolution(database, field) : null;
+    if (statusList) {
+      resolutions.set(field.id, statusList);
+      continue;
+    }
     if (resolution.status === "RESOLVED" && resolution.fact) {
       resolutions.set(field.id, {
         status: "RESOLVED",

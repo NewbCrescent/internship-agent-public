@@ -41,6 +41,7 @@ export * from "./sign-in-session";
 export * from "./coursework";
 export * from "./standing-consent";
 export * from "./export-control";
+export * from "./citizen-status-list";
 export * from "./standard-answers";
 export * from "./fact-options";
 export * from "./saved-fact-holds";

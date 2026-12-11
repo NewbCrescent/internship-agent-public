@@ -5,6 +5,7 @@ import { anyEmployerPostingCountryQuestion } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion, namesClearanceWords, questionAfterRequirement } from "./standard-question-mapper";
+import { track214WorkAuthorizationReading } from "./work-authorization-wordings";
 
 export interface SemanticQuestionMapper {
   map(question: string, context?: QuestionContext): Promise<QuestionMapping>;
@@ -325,6 +326,11 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         explanation: postingCountry ? "Unrestricted work authorization for any employer in the posting's country, the United States." : "Unrestricted U.S. work authorization for any employer."
       };
     }
+
+    // (Track 214) Work-authorization and citizenship wordings the saved answers settle (work-authorization-wordings.ts).
+    const track214 = track214WorkAuthorizationReading(trimmed, context);
+    if (track214?.kind === "asked") return this.map(track214.question, context);
+    if (track214) return track214.mapping;
 
     if (isHearAboutQuestion(trimmed)) {
       return {

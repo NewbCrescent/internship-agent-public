@@ -38,6 +38,7 @@ import {
 import { courseworkAnswerFact } from "./coursework";
 import { DeterministicQuestionMapper, placeInUnitedStates, type SemanticQuestionMapper } from "./question-mapper";
 import { experienceNamesPostingEmployer, formerEmployerNamed, resolveCurrentEmploymentQuestion, resolveStandardAnswer, workHistoryPreviousEmploymentFact } from "./standard-answers";
+import { unrestrictedRefinesAuthorization } from "./work-authorization-wordings";
 
 export function getCandidateWorkspace(database: DatabaseSync = getDatabase()) {
   return {
@@ -84,7 +85,8 @@ const EXPORT_STATUS_KEYS: ReadonlySet<string> = new Set(["us_person", "us_person
  * keyed by the label); anything else waits for the candidate as AMBIGUOUS, so a long preamble never ties a question to
  * another saved fact. Pure. (Track 177) The export-control status choice (`us_person_export_controls`) and the U.S.-person
  * Yes/No built from it (`us_person`) read the same saved status, so a label and whole text that differ only between these
- * two keys, at the same scope, use the whole text's resolution.
+ * two keys, at the same scope, use the whole text's resolution. (Track 214) A label mapping U.S. work authorization and a
+ * whole text mapping the unrestricted U.S. right to work use the whole text's resolution.
  */
 export function reconcileFullQuestion(label: QuestionResolution, full: QuestionResolution): QuestionResolution {
   if (full.status === "REQUIRES_CONFIRMATION") return full;
@@ -94,6 +96,8 @@ export function reconcileFullQuestion(label: QuestionResolution, full: QuestionR
   if (labelMapping && fullMapping) {
     const sameScope = scopeKey(labelMapping.scope) === scopeKey(fullMapping.scope);
     if (sameScope && (labelMapping.key === fullMapping.key || (EXPORT_STATUS_KEYS.has(labelMapping.key) && EXPORT_STATUS_KEYS.has(fullMapping.key)))) return full;
+    // (Track 214) A clipped label that read only an authorization preamble, and a whole text asking for unrestricted authorization: the whole text's stricter reading decides.
+    if (unrestrictedRefinesAuthorization(labelMapping, fullMapping)) return full;
     return { status: "AMBIGUOUS", question: full.question, reason: FULL_QUESTION_DIFFERS };
   }
   if (label.status === "UNMAPPED" && full.status === "UNMAPPED") return label;
