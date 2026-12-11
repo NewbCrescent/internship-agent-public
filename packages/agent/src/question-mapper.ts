@@ -5,6 +5,7 @@ import { anyEmployerPostingCountryQuestion } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion, namesClearanceWords, questionAfterRequirement } from "./standard-question-mapper";
+import { withProofAndConditionHolds } from "./proof-and-condition-holds";
 import { track214WorkAuthorizationReading } from "./work-authorization-wordings";
 
 export interface SemanticQuestionMapper {
@@ -181,6 +182,11 @@ const TEST_SECTION = /\b(?:math\w*|verbal|reading|writing|ebrw|evidence|english|
 
 export class DeterministicQuestionMapper implements SemanticQuestionMapper {
   async map(question: string, context: QuestionContext = {}): Promise<QuestionMapping> {
+    // (Track 222) Proof, Yes-condition, and conjoined-citizenship holds over what the rules below mapped (proof-and-condition-holds.ts).
+    return withProofAndConditionHolds(question, await this.mapRules(question, context));
+  }
+
+  private async mapRules(question: string, context: QuestionContext): Promise<QuestionMapping> {
     // (Track 203) "authorized to legally work" reads as "legally authorized to work" in every rule below (and in the recursive reading of a question after a heading).
     const trimmed = plainWorkAuthorizationWording(question.trim());
     const normalized = trimmed.toLocaleLowerCase("en-US").replace(/\s+/g, " ");

@@ -15,6 +15,7 @@ import {
   type QuestionMapping
 } from "@internship-agent/domain";
 
+import { asksForProof } from "./proof-and-condition-holds";
 import { namesClearanceWords } from "./standard-question-mapper";
 
 const US_PLACE = String.raw`(?:the )?(?:united states(?: of america)?|u\.?\s?s\.?(?:a\.?)?)`;
@@ -114,9 +115,11 @@ export function unrestrictedRefinesAuthorization(label: MappedQuestion, full: Ma
  * (Track 214) A citizenship status list (`usCitizenStatusList`: one U.S. citizen option among status options, for the
  * candidate's own status) resolved from the saved, user-given U.S. citizenship Yes for automatic reuse; the planner then picks
  * the U.S. citizen option. Null for a multi-select, a question whose deciding words may be cut off, or any other saved answer.
+ * (Track 222) Never for a question asking whether you can provide proof (`asksForProof`).
  */
 export function citizenStatusListResolution(database: DatabaseSync, field: BrowserField): FieldResolution | null {
   if ((field.kind !== "select" && field.kind !== "radio") || field.multiple || !field.options || field.options.length === 0 || isQuestionCutOff(field)) return null;
+  if (asksForProof(questionTextOf(field))) return null;
   if (!usCitizenStatusList(questionTextOf(field), field.options)) return null;
   const fact = getCurrentFact(database, LOCAL_CANDIDATE_ID, "us_citizen", { kind: "global" });
   if (!fact || fact.value !== true || fact.source !== "user" || fact.reusePolicy !== "auto") return null;

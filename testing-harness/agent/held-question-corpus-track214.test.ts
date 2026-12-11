@@ -55,10 +55,12 @@ describe("work-authorization wordings the saved answers settle (Track 214)", () 
       expect(track214WorkAuthorizationReading(variant, RADIO), variant).toBeNull();
       expect(notMapping(await mapper.map(variant, RADIO), "us_citizen"), variant).toBe(true);
     }
-    // A qualifier after "citizen" is never read by the Track 214 rule; the unchanged citizenship rule already maps this wording (pinned as it was).
+    // A qualifier after "citizen" is never read by the Track 214 rule, and (Track 222) the residence condition holds the whole wording.
     const texas = "Please respond \"yes\" if you are a U.S. citizen and live in Texas.";
     expect(track214WorkAuthorizationReading(texas, RADIO)).toBeNull();
-    expect(await mapper.map(texas, RADIO)).toMatchObject({ status: "MAPPED", key: "us_citizen", explanation: "U.S. citizenship question." });
+    const texasMapping = await mapper.map(texas, RADIO);
+    expect(texasMapping.status).toBe("AMBIGUOUS");
+    expect(texasMapping.status === "AMBIGUOUS" && texasMapping.reason.startsWith("(Track 222)")).toBe(true);
     expect(notMapping(await mapper.map(YES_IF_CITIZEN, { ...RADIO, fieldKind: "text" }), "us_citizen")).toBe(true);
   });
 
@@ -74,10 +76,12 @@ describe("work-authorization wordings the saved answers settle (Track 214)", () 
 
   it("keeps a notice that adds a citizenship requirement or a condition on Yes with the candidate", async () => {
     expect(notMapping(await mapper.map(`${ELIGIBLE_NOTICE} You must be a U.S. citizen.`, RADIO), "authorized_to_work")).toBe(true);
-    // A condition on Yes in the notice is never re-read by the Track 214 rule; the unchanged eligibility rule already maps this wording (pinned as it was).
+    // A condition on Yes in the notice is never re-read by the Track 214 rule, and (Track 222) it holds the whole wording.
     const conditioned = "Are you legally eligible for employment in the United States? Select yes only if you can provide proof of eligibility upon hire.";
     expect(track214WorkAuthorizationReading(conditioned, RADIO)).toBeNull();
-    expect(await mapper.map(conditioned, RADIO)).toMatchObject({ status: "MAPPED", key: "authorized_to_work", explanation: "Work-authorization question scoped to US." });
+    const conditionedMapping = await mapper.map(conditioned, RADIO);
+    expect(conditionedMapping.status).toBe("AMBIGUOUS");
+    expect(conditionedMapping.status === "AMBIGUOUS" && conditionedMapping.reason.startsWith("(Track 222)")).toBe(true);
   });
 
   it("leaves proof, documentation, and status text-box wordings as they were", async () => {
