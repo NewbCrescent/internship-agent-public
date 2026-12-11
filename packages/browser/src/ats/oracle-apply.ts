@@ -111,6 +111,20 @@ export function isOracleCandidateExperienceUrl(url: string): boolean {
 }
 
 /**
+ * (Track 209) The resume Oracle Candidate Experience already shows attached on a returning candidate's form: a file
+ * name line followed by Oracle's "Remove Resume" button (body innerText shows it as "REMOVE RESUME"). Returns null when
+ * no such button shows, `{ name: null }` when the line before it is not a file name. The shape was read from captured
+ * stop-evidence text (body innerText) of 2026-11-29, 12-03 and 12-07; the DOM itself was not captured (modelled). Pure.
+ */
+export function oracleAttachedResumeFromText(text: string): { name: string | null } | null {
+  const lines = text.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => line.length > 0);
+  const remove = lines.findIndex((line) => /^remove\s+resume$/i.test(line));
+  if (remove < 0) return null;
+  const before = remove > 0 ? lines[remove - 1] : undefined;
+  return { name: before !== undefined && /^[^\n]{1,200}\.(?:pdf|docx?|rtf|odt|txt)$/i.test(before) ? before : null };
+}
+
+/**
  * Oracle's Easy Apply application pages: `/job/<id>/easy-apply` and its block
  * pages `/easy-apply/section/N/block/M` (Track 120; routes `quick-apply-flow`
  * and `quick-apply-flow-fixer` from Oracle's public CE bundle 2607.26). Not

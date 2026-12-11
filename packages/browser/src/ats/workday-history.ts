@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright-core";
 
 import {
   chooseDegreeOption,
+  degreeOptionsFirst,
   educationRowsForSection,
   matchFieldOfStudyOption,
   matchPromptOption,
@@ -311,7 +312,8 @@ async function setChoice(
   id: string,
   basis: DecisionBasis,
   record: Recorder,
-  answer: string | undefined
+  answer: string | undefined,
+  order: (options: string[]) => string[] = (options) => options
 ): Promise<void> {
   if (wanted === null) return;
   const container = fieldIn(page, scope, match);
@@ -323,7 +325,7 @@ async function setChoice(
     // Read only the list this button opened, once it stops changing (workday-lists.ts).
     const texts = await openWorkdayListbox(page, listbox);
     const option = pick(texts);
-    const noFit = `No ${id.split(":").at(-1)} option on this Workday site fits "${wanted}". Options: ${texts.slice(0, 12).join("; ")}. Answer with one of them.`;
+    const noFit = `No ${id.split(":").at(-1)} option on this Workday site fits "${wanted}". Options: ${order(texts).slice(0, 12).join("; ")}. Answer with one of them.`;
     if (!option) {
       await closeWorkdayLists(page, true);
       record.ask(id, id, noFit);
@@ -454,7 +456,7 @@ async function fillEducationRow(page: Page, scope: Locator, row: EducationRow, r
   });
   await field(id("school"), "School", () => setChoice(page, scope, labels.school, row.school, (options) => matchPromptOption(row.school, options), id("school"), basis("school"), record, answers.get(id("school"))));
   await field(id("degree"), "Degree", () => setChoice(page, scope, labels.degree, row.degree ?? (row.level === "high_school" ? "High School Diploma" : null),
-    (options) => chooseDegreeOption(row, options), id("degree"), basis("degree"), record, answers.get(id("degree"))));
+    (options) => chooseDegreeOption(row, options), id("degree"), basis("degree"), record, answers.get(id("degree")), (options) => degreeOptionsFirst(row, options)));
   const fieldAnswer = answers.get(id("field"));
   const fieldWanted = row.fieldOfStudy ?? fieldAnswer ?? null;
   await field(id("field"), "Field of Study", async () => {

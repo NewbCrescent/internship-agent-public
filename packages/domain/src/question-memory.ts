@@ -25,7 +25,11 @@ export const questionContextSchema = z.object({
   /** The Workday tenant of the application site (micron for micron.wd1.myworkdayjobs.com): the employer that runs the form, for previous-employment questions. */
   employerSite: z.string().trim().min(1).max(100).optional(),
   /** (Track 169) The one season and year the posting states (title first, then text); only the term-standing rule reads it. */
-  postingTerm: z.object({ season: z.enum(["summer", "fall", "winter", "spring"]), year: z.number().int().min(2000).max(2100) }).optional()
+  postingTerm: z.object({ season: z.enum(["summer", "fall", "winter", "spring"]), year: z.number().int().min(2000).max(2100) }).optional(),
+  /** (Track 208) The one graduation window the posting states, by month; only the posting graduation-window rule reads it. */
+  postingGraduationWindow: z.object({ earliest: z.string().regex(/^\d{4}-\d{2}$/), latest: z.string().regex(/^\d{4}-\d{2}$/) }).optional(),
+  /** (Track 208) The one set of internship dates the posting states, with its largest stated length in weeks; only the full-duration rule reads it. */
+  postingProgramDates: z.object({ start: z.iso.date(), end: z.iso.date(), weeks: z.number().int().min(1).max(52).optional() }).optional()
 });
 
 export const mappedQuestionSchema = z.object({

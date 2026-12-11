@@ -3,17 +3,22 @@ import type { DatabaseSync } from "node:sqlite";
 import { getCandidate, getCurrentFact, getCurrentFacts, listResumeEntries } from "@internship-agent/db";
 import {
   anyEmployerAuthorizationQuestion,
+  availabilityCoversProgram,
   candidateFactSchema,
   currentEmploymentQuestion,
+  degreeLevelOf,
   employerRelationshipQuestion,
   enteringYearAtSummer,
   experienceNamesEmployer,
   exportControlCategory,
   factDefinitions,
   formatFactValue,
+  fullDurationQuestion,
+  graduationInWindow,
   mentionsCompany,
   outsideActivitiesQuestion,
   planApplicationHistory,
+  postingGraduationWindowQuestion,
   postingPayAnswer,
   restrictiveCovenantActive,
   SAN_FRANCISCO,
@@ -59,7 +64,9 @@ import type { FactFile } from "./profile-facts";
  * contain saved values or employer names. (Track 169) Also current employment, employer and job title from a saved
  * current employer and its one approved current experience entry, class standing at the start of the posting's stated
  * summer term from the application's graduation date, and the saved relationship and outside-activity answers ("None"
- * for a list wording when the answer is No).
+ * for a list wording when the answer is No). (Track 208) Also graduation within the posting's stated window (by
+ * month) and availability for the posting's stated internship dates, answered only Yes; a comparison that would give
+ * No holds.
  */
 
 const NOTE = "Standard legal and background answers given by the candidate (pnpm profile:facts).";
@@ -449,6 +456,37 @@ function resolveRule(
     const value = termStandingValue(asked, entering);
     if ((key === "term_class_standing") !== (typeof value === "string")) return needs(lookup, unsettled);
     return make(value, graduation.base, "Built from this application's graduation date and the posting's stated summer term.");
+  }
+
+  // (Track 208) Graduation within the posting's stated window, by month; only a Yes is ever answered.
+  if (key === "graduation_in_posting_window") {
+    const asked = postingGraduationWindowQuestion(lookup.question);
+    if (!asked) return needs(lookup, "The question does not ask about the posting's graduation window in a way the rule settles; answer it directly.");
+    const window = context.postingGraduationWindow;
+    if (!window) return needs(lookup, "The posting does not state one graduation window by month, so your graduation date is not compared with it; answer it directly.");
+    if (asked.levels.length > 0) {
+      const level = degreeLevelOf(getCandidate(database, candidateId)?.degree);
+      if (!level || !asked.levels.includes(level)) return needs(lookup, "The question names a degree level your saved degree does not show; answer it directly.");
+    }
+    const graduation = applicationGraduation(database, candidateId, context, get);
+    if (!graduation) return needs(lookup, "No graduation date is saved for this application's profile; answer it directly.");
+    if (graduation.date.slice(0, 7) < today.slice(0, 7)) return needs(lookup, "Your saved graduation date is not ahead of today, so an expected graduation is not worked out; answer it directly.");
+    if (!graduationInWindow(graduation.date, window)) return needs(lookup, "Your saved graduation date falls outside the window the posting states; the agent never answers No for you here, so answer it directly.");
+    return make(true, graduation.base, "Built from this application's graduation date and the graduation window the posting states.");
+  }
+
+  // (Track 208) Availability for the posting's stated internship dates (and its stated length); only a Yes is ever answered.
+  if (key === "available_for_posting_dates") {
+    if (!fullDurationQuestion(lookup.question)) return needs(lookup, "The question does not ask about the whole internship in a way the rule settles; answer it directly.");
+    const program = context.postingProgramDates;
+    if (!program) return needs(lookup, "The posting does not state one set of internship start and end dates, so your availability is not compared with them; answer it directly.");
+    const start = get("available_start_date");
+    const end = get("available_end_date");
+    if (!start || !end || start.source !== "user" || end.source !== "user" || typeof start.value !== "string" || typeof end.value !== "string") {
+      return needs(lookup, "Your availability start and end dates are not both saved; answer it directly.");
+    }
+    if (!availabilityCoversProgram({ start: start.value, end: end.value }, program)) return needs(lookup, "Your saved availability does not cover the internship dates the posting states; the agent never answers No for you here, so answer it directly.");
+    return make(true, start, "Built from your saved availability dates and the internship dates the posting states.");
   }
 
   // (Track 169) Relationships with the company applied to, and outside activities while employed by it.

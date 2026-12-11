@@ -10,10 +10,11 @@ Fix (Track 141): a read showing only the list's prompt row ("Select One", "Selec
 Regression: `testing-harness/browser-worker/saved-fact-reuse-track141.test.ts` (scripted reads).
 
 Pending live verification: a Philips or Proofpoint Workday walk (for example `pnpm pipeline:retry --run <run id>`) must pick the bachelor's option.
+Still pending (2026-12-08, Track 206): runs <run id> (2026-11-30) and <run id> (2026-12-02) were walked before Track 141's fix and not since; every Workday run created after 2026-12-03 that reached a degree list filled it (26 decisions, none showing only Select One).
 
 fixture: modelled (the load timing is modelled with scripted reads; the trace of <run id> captured the placeholder-only list)
 
 ## Refuted causes
 
 - These Workday sites offer no bachelor's option. Evidence: Philips runs <run id>, <run id> and others chose "Bachelor"; Proofpoint run <run id> chose "Bachelor of Arts (B.A)".
-- Tokio Marine's degree pause is the same load race. Evidence: its stored question (run <run id>) lists 12 loaded options including "DXPF2.Bachelor of Arts", so its list had loaded; chooseDegreeOption asks there because a second Bachelor-of-Arts option exists in the unshown part, the deliberate rule in application-history.test.ts.
+- Tokio Marine's degree pause is the same load race. Evidence: its stored question (run <run id>) lists 12 loaded options including "DXPF2.Bachelor of Arts", so its list had loaded; chooseDegreeOption asks there because a second Bachelor-of-Arts option exists in the unshown part, the deliberate rule in application-history.test.ts. Track 206 then took a reference-coded and a plain spelling of the same degree as one answer (bugs/open/workday-degree-lists-offering-a-coded-and-a-plain-spelling-of-the-same-degree-asked-the-candidate.md).

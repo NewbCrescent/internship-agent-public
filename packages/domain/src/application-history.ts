@@ -177,6 +177,41 @@ export function bachelorKind(value: string): "arts" | "science" | "other" | null
 /** A general "Bachelor's" that names no kind: "Bachelor's", "Bachelors Degree", "Bachelor's Level Degree" (micron.wd1). */
 const GENERAL_BACHELOR = /^\s*bachelor'?s?(?:'s)?(?:\s+level)?(?:\s+degree)?\s*(?:\(.*\))?\s*$/i;
 
+/** (Track 206) A leading reference code joined to the name by a dot ("DXPF2.Bachelor of Arts", tmnas.wd5 run <run id>): letters and digits holding at least one digit, so an abbreviation's dot ("B.A") is never one. */
+const CODE_PREFIX = /^[A-Za-z0-9]*\d[A-Za-z0-9]*\.(?=[A-Za-z])/;
+
+function withoutCode(option: string): string {
+  return option.replace(CODE_PREFIX, "");
+}
+
+const KIND_ABBREVIATION: Record<"arts" | "science", RegExp> = { arts: /^B\.?\s?A\.?$/i, science: /^(?:B\.?\s?S\.?|BSc)$/i };
+const KIND_NAME: Record<"arts" | "science", string> = { arts: "bachelor of arts", science: "bachelor of science" };
+
+/** (Track 206) A same-kind spelling's words: the abbreviation alone ("BA", "B.A.") reads as the kind's name; otherwise lower case with "Bachelor's"/"Bachelors" as "bachelor" and a trailing "Degree" set aside. */
+function kindWords(text: string, kind: "arts" | "science"): string {
+  const trimmed = text.trim();
+  if (KIND_ABBREVIATION[kind].test(trimmed)) return KIND_NAME[kind];
+  return trimmed.toLocaleLowerCase("en-US").replace(/\bbachelor'?s?\b/g, "bachelor").replace(/\s+degree$/, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * (Track 206) The words a same-kind bachelor's option is compared by once a reference code and a trailing parenthetical
+ * naming the same degree ("(BA)", "(B.A)", "(Bachelor of Arts)") are set aside: "DXPF2.Bachelor of Arts", "Bachelor of
+ * Arts (B.A)", "Bachelor's of Arts Degree", "BA" and "B.A." all read "bachelor of arts"; "Bachelor of Arts and Sciences"
+ * or "Bachelor of Arts in Economics" keep their own words.
+ */
+function sameKindKey(option: string, kind: "arts" | "science"): string {
+  let text = plainApostrophes(withoutCode(option)).trim();
+  const note = /\s*\(([^()]*)\)$/.exec(text);
+  if (note && kindWords(note[1]!, kind) === KIND_NAME[kind]) text = text.slice(0, note.index);
+  return kindWords(text, kind);
+}
+
+/** (Track 206) Among spellings of one answer, the first offered without a reference code, else the first offered. */
+function firstUncoded(options: string[]): string {
+  return options.find((option) => !CODE_PREFIX.test(option)) ?? options[0]!;
+}
+
 /**
  * The degree option for a row, or null when none fits (the run then asks).
  * A B.S. is never chosen for a B.A. or the reverse: the kind must match, or
@@ -193,6 +228,7 @@ const GENERAL_BACHELOR = /^\s*bachelor'?s?(?:'s)?(?:\s+level)?(?:\s+degree)?\s*(
  * then a plain high-school option, then a combined "Diploma or GED" / "or
  * Equivalent" option; a GED or equivalency option alone ("GED", "GED (High
  * School Equivalent)", "High School Equivalency") is never picked for it.
+ * (Track 206) Spellings of one bachelor's degree count as one answer (a leading reference code such as "DXPF2.", a trailing parenthetical naming the same degree, the abbreviation alone, "Bachelor's", a trailing "Degree"), and the first offered without a code is chosen; options differing in another word still ask.
  */
 export function chooseDegreeOption(row: EducationRow, options: string[]): string | null {
   if (row.level === "high_school") {
@@ -209,17 +245,39 @@ export function chooseDegreeOption(row: EducationRow, options: string[]): string
   const bachelors = [...new Set(options.filter((option) => bachelorKind(option) !== null && !/master|doctor|mba|ph\.?d/i.test(option)))];
   // Exactly one option may fit: the same kind first, else a general "Bachelor's"; two that fit equally ask.
   const sameKind = held === "other" ? [] : bachelors.filter((option) => bachelorKind(option) === held);
-  if (sameKind.length) return sameKind.length === 1 ? sameKind[0]! : null;
-  const general = bachelors.filter((option) => GENERAL_BACHELOR.test(plainApostrophes(option)) && !/\b(?:arts|science|engineering|fine)\b/i.test(option));
+  if (sameKind.length === 1) return sameKind[0]!;
+  if (sameKind.length > 1) {
+    // (Track 206) Spellings of the one degree ("DXPF2.Bachelor of Arts" beside "Bachelor of Arts") are one answer; others ask.
+    if ((held === "arts" || held === "science") && new Set(sameKind.map((option) => sameKindKey(option, held))).size === 1) return firstUncoded(sameKind);
+    return null;
+  }
+  const general = bachelors.filter((option) => {
+    const text = plainApostrophes(withoutCode(option));
+    return GENERAL_BACHELOR.test(text) && !/\b(?:arts|science|engineering|fine)\b/i.test(text);
+  });
   if (general.length === 1) return general[0]!;
   // (Track 87) Spellings of the one general answer ("Bachelors" and "Bachelor's Degree" on Greenhouse's Degree list) are one
   // answer, and the first offered is chosen; options that differ in any other word ("Level", a parenthetical) still ask.
-  if (general.length > 1) return new Set(general.map(generalBachelorKey)).size === 1 ? general[0]! : null;
+  if (general.length > 1) return new Set(general.map((option) => generalBachelorKey(withoutCode(option)))).size === 1 ? firstUncoded(general) : null;
   // (Track 87) A list naming no bachelor's at all takes its one undergraduate option when it is plain "Undergraduate";
   // two undergraduate options ("Undergraduate", "Undergraduate (4-year)") ask.
   if (bachelors.length > 0) return null;
   const undergraduate = options.filter((option) => /\bundergrad/i.test(option));
   return undergraduate.length === 1 && UNDERGRADUATE_OPTION.test(plainApostrophes(undergraduate[0]!)) ? undergraduate[0]! : null;
+}
+
+/**
+ * (Track 206) The options a degree row weighs, first, then the rest, each once and in offered order: for a college row
+ * every bachelor's or undergraduate option below a master's, for a high-school row every high-school, secondary-school,
+ * or equivalency option. A row that asks lists these first, so its question names the options it could not choose
+ * between even past the first dozen (Tokio Marine's question showed 12 of its options).
+ */
+export function degreeOptionsFirst(row: EducationRow, options: string[]): string[] {
+  const weighed = row.level === "high_school"
+    ? (option: string) => /high school|secondary|\bGED\b|equivalen/i.test(option)
+    : (option: string) => (bachelorKind(option) !== null || /\bundergrad/i.test(option)) && !/master|doctor|mba|ph\.?d/i.test(option);
+  const unique = [...new Set(options)];
+  return [...unique.filter(weighed), ...unique.filter((option) => !weighed(option))];
 }
 
 /** (Track 87) "Undergraduate", "Undergrad", "Undergraduate Degree" or "Undergraduate Student", and nothing more. */

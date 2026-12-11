@@ -92,9 +92,54 @@ type RunForAutoSubmit = {
   atsKind?: string;
   /** The kind the classifier suggested when the run was not confirmed automatically. */
   suggestedAtsKind?: string | null;
-  pauses: ReadonlyArray<{ safeguard: boolean; status?: string; draft?: { source?: string } | null }>;
-  decisions: ReadonlyArray<{ fieldId?: string; action: string; basis: { kind: string; field?: string; citations?: readonly unknown[] } | null; reason?: string }>;
+  pauses: ReadonlyArray<{ safeguard: boolean; status?: string; draft?: { source?: string } | null; upload?: boolean }>;
+  decisions: ReadonlyArray<{ fieldId?: string; action: string; basis: { kind: string; field?: string; citations?: readonly unknown[] } | null; reason?: string; field?: { kind: string } }>;
 };
+
+/** The planner's reason for leaving an optional file field empty (moved here by Track 209; the text is unchanged). */
+export const OPTIONAL_UPLOAD_SKIPPED_REASON = "Optional upload left empty; the agent attaches only your resume and transcript.";
+
+/** (Track 209) The non-page field id of the resume Oracle Candidate Experience already shows attached. */
+export const ORACLE_ATTACHED_RESUME_FIELD = "oracle-attached-resume";
+
+/** (Track 209) The keep reason of an attached Oracle resume whose file name is the candidate's current upload. */
+export const ORACLE_CURRENT_RESUME_KEPT_REASON = "Oracle already shows your current resume attached (the same file name as your current upload), so it is sent as shown.";
+
+/** (Track 209) The keep reason of an attached Oracle resume that is not the candidate's current upload. */
+export const ORACLE_OTHER_RESUME_KEPT_REASON = "Oracle shows a resume attached from an earlier application on this site that is not your current upload.";
+
+/** (Track 209) The auto-submit blocker of a form with an upload slot but no resume of the candidate's on it. */
+export const RESUME_MISSING_BLOCKER = "No resume on the form: it has an upload slot, but nothing uploaded your resume and the site shows no attached copy of your current resume, so it is never submitted automatically.";
+
+/** Mirrors ATTACHED_RESUME_FIELD in packages/agent/src/browser-orchestrator.ts (the domain package cannot import the agent). */
+const HANDSHAKE_ATTACHED_RESUME_FIELD = "handshake-attached-resume";
+
+/**
+ * (Track 209) Whether a run's decisions put the candidate's resume on the form: an uploaded resume (a variant or the
+ * base resume), Oracle's attached copy of the current upload, or Handshake's attached resume. Pure.
+ */
+export function resumeOnForm(decisions: ReadonlyArray<{ fieldId?: string; action: string; basis: { kind: string } | null; reason?: string }>): boolean {
+  return decisions.some((decision) =>
+    (decision.action === "upload" && (decision.basis?.kind === "variant" || decision.basis?.kind === "base_resume"))
+    || (decision.action === "keep" && decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD && decision.reason === ORACLE_CURRENT_RESUME_KEPT_REASON)
+    || (decision.action === "keep" && decision.fieldId === HANDSHAKE_ATTACHED_RESUME_FIELD));
+}
+
+/**
+ * (Track 209) Whether a run read an upload slot on its form: an upload decision, a decision on a file field, an
+ * optional upload left empty, Oracle's attached-resume block, or an upload pause. Pure.
+ */
+export function readUploadSlot(run: {
+  decisions: ReadonlyArray<{ fieldId?: string; action: string; reason?: string; field?: { kind: string } }>;
+  pauses: ReadonlyArray<{ upload?: boolean }>;
+}): boolean {
+  return run.decisions.some((decision) =>
+    decision.action === "upload"
+    || decision.field?.kind === "file"
+    || decision.reason === OPTIONAL_UPLOAD_SKIPPED_REASON
+    || decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD)
+    || run.pauses.some((pause) => pause.upload === true);
+}
 
 /** Track 80: the reason a run whose form shows no application content is never submitted automatically. */
 export const NO_APPLICATION_CONTENT_BLOCKER = "The form the agent filled has no application content (no resume and not your name with your email), so it may be a newsletter or sign-up box; it is never submitted automatically.";
@@ -130,6 +175,7 @@ export function hasApplicationContent(decisions: ReadonlyArray<{ action: string;
  * kind without an adapter, an unrecognized site, and a several-page form walked step by step are submitted like any
  * other clean run, under the extra checks `uncapturedSiteRun` names.
  * On a site without a captured flow, a run whose decisions hold no application content (`hasApplicationContent`) is held.
+ * (Track 209) A run that read an upload slot (`readUploadSlot`) but has no resume of the candidate's on the form (`resumeOnForm`) is held.
  */
 export function autoSubmitBlockers(run: RunForAutoSubmit): string[] {
   const blockers: string[] = [];
@@ -159,7 +205,12 @@ export function autoSubmitBlockers(run: RunForAutoSubmit): string[] {
   const unconfirmed = isUnconfirmedSiteValueReason;
   if (kept.some((decision) => unconfirmed(decision.reason))) blockers.push(UNCONFIRMED_SITE_VALUE_BLOCKER);
   // Only a kept attachment (Handshake's attached resume, or any keep the planner did not mark as a field's shown value) holds the run as an attachment.
-  if (kept.some((decision) => decision.reason !== SITE_VALUE_KEPT_REASON && decision.reason !== SITE_VALUE_CONFIRMED_REASON && !unconfirmed(decision.reason))) blockers.push("The site kept an attachment you need to confirm.");
+  // (Track 209) Oracle's attached copy of the current upload is the resume itself, not an attachment to confirm.
+  const currentOracleResume = (decision: { fieldId?: string; reason?: string }) =>
+    decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD && decision.reason === ORACLE_CURRENT_RESUME_KEPT_REASON;
+  if (kept.some((decision) => decision.reason !== SITE_VALUE_KEPT_REASON && decision.reason !== SITE_VALUE_CONFIRMED_REASON && !unconfirmed(decision.reason) && !currentOracleResume(decision))) blockers.push("The site kept an attachment you need to confirm.");
+  // (Track 209) A form with an upload slot never goes out automatically without the candidate's resume on it.
+  if (readUploadSlot(run) && !resumeOnForm(run.decisions)) blockers.push(RESUME_MISSING_BLOCKER);
   return blockers;
 }
 

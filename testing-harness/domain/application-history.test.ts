@@ -168,7 +168,7 @@ describe("application history", () => {
       "Advanced Diploma/Associate's Level Degree", "Bachelor's Level Degree", "Master's Level Degree", "Doctorate's Level Degree", "Post Doctorate"];
     expect(chooseDegreeOption(college, micron)).toBe("Bachelor's Level Degree");
     expect(chooseDegreeOption({ ...college, degree: "B.S. Computer Science" }, micron)).toBe("Bachelor's Level Degree");
-    expect(chooseDegreeOption(college, ["Bachelor of Arts", "Bachelor of Arts (BA)", "Bachelor's Degree"])).toBeNull();
+    expect(chooseDegreeOption(college, ["Bachelor of Arts", "Bachelor of Arts and Sciences", "Bachelor's Degree"])).toBeNull();
     expect(chooseDegreeOption(college, ["Bachelor of Science", "Bachelor's Degree", "Bachelor's Level Degree"])).toBeNull();
   });
 

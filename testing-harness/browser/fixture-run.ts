@@ -663,6 +663,34 @@ async function main(): Promise<void> {
       .filter((pause) => pause.status === "open").map((pause) => `${pause.fieldId}: ${pause.question}`).join(" | ")})`);
   }
 
+  // (Track 206) Synthetic, modelled on tmnas.wd5 run <run id>'s stored options: a reference-coded and a plain Bachelor of Arts
+  // are one degree and the plain one is chosen; with a Bachelor of Arts and Sciences instead the row asks and names both
+  // options although the second is past the first dozen.
+  const codedTab = await launched.newPage();
+  await codedTab.goto(`${workdayUrl}?lists=coded`);
+  const codedWorkday = createWorkdayPage(codedTab);
+  await codedWorkday.enterApplication();
+  const codedWalk = await walkWorkdayApplication(codedWorkday, planWorkday, { mode: "fill", history: historyOptions }).catch(threw("coded degree list"));
+  if (codedWalk) {
+    const codedState = await fixtureState(codedTab);
+    if (codedWalk.outcome !== "review" || codedState.education[0]?.degree !== "Bachelor of Arts") {
+      failures.push(`workday coded degree list: expected Review with "Bachelor of Arts", got ${codedWalk.outcome} ${JSON.stringify(codedState.education)} (${openPauses(codedWalk)})`);
+    }
+  }
+  const tieTab = await launched.newPage();
+  await tieTab.goto(`${workdayUrl}?lists=coded-tie`);
+  const tieWorkday = createWorkdayPage(tieTab);
+  await tieWorkday.enterApplication();
+  const tieWalk = await walkWorkdayApplication(tieWorkday, planWorkday, { mode: "fill", history: historyOptions }).catch(threw("coded degree tie"));
+  if (tieWalk) {
+    const tieState = await fixtureState(tieTab);
+    const degreePause = tieWalk.pauses.find((pause) => pause.status === "open" && /history:education:[^:]+:degree$/.test(pause.fieldId));
+    if (tieWalk.outcome !== "paused" || !degreePause || !degreePause.question.includes("DXPF2.Bachelor of Arts") ||
+      !degreePause.question.includes("Bachelor of Arts and Sciences") || tieState.education[0]?.degree) {
+      failures.push(`workday coded degree tie: expected a pause naming "DXPF2.Bachelor of Arts" and "Bachelor of Arts and Sciences" with no degree chosen, got ${tieWalk.outcome} ${JSON.stringify(tieState.education)} (${openPauses(tieWalk)})`);
+    }
+  }
+
   const blockedTab = await launched.newPage();
   await blockedTab.goto(workdayUrl);
   const blockedWorkday = createWorkdayPage(blockedTab);

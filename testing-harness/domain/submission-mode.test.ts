@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { aiReviewMatchLabel, aiReviewMatchReason, atsConfirmationCaptured, autoSubmitBlockers, hasApplicationContent, isAiReviewMatchReason, isPossibleSubmissionNote, autoSubmitSettings, manualOnly, NO_APPLICATION_CONTENT_BLOCKER, POSSIBLE_SUBMISSION_NOTE, SITE_VALUE_KEPT_REASON, uncapturedSiteRun, UNCONFIRMED_SITE_VALUE_REASON,
-  isUnconfirmedSiteValueReason, SITE_VALUE_CONFIRMED_REASON, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
+  isUnconfirmedSiteValueReason, SITE_VALUE_CONFIRMED_REASON, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_PAUSE_REASON,
+  OPTIONAL_UPLOAD_SKIPPED_REASON, ORACLE_ATTACHED_RESUME_FIELD, ORACLE_CURRENT_RESUME_KEPT_REASON, ORACLE_OTHER_RESUME_KEPT_REASON, RESUME_MISSING_BLOCKER } from "@internship-agent/domain";
 
 /** Track 80: the candidate's name and email from the profile, the application content an unconfirmed run needs. */
 const NAME_AND_EMAIL = [
@@ -164,7 +165,8 @@ describe("auto-submit policy", () => {
     const transcript = { action: "upload", basis: { kind: "candidate_document", documentId: "00000000-0000-4000-8000-000000000003" } };
     expect(autoSubmitBlockers({ ...run, decisions: [variant] })).toEqual([]);
     expect(autoSubmitBlockers({ ...run, decisions: [baseResume, ...emailOnly] })).toEqual([]);
-    expect(autoSubmitBlockers({ ...run, decisions: [transcript] })).toEqual([]);
+    // (Track 209) A transcript alone is application content, but the form then has no resume on it.
+    expect(autoSubmitBlockers({ ...run, decisions: [transcript] })).toEqual([RESUME_MISSING_BLOCKER]);
     // A skipped or paused document field, or a suggested name, is not content.
     const skipped = { action: "skip", basis: { kind: "variant", variantId: "00000000-0000-4000-8000-000000000001" } };
     const paused = { action: "pause", basis: { kind: "base_resume", baseResumeId: "00000000-0000-4000-8000-000000000002" } };
@@ -225,5 +227,56 @@ describe("auto-submit policy", () => {
     expect(isPossibleSubmissionNote("Automatic submission failed: The site did not load.")).toBe(false);
     expect(isPossibleSubmissionNote(null)).toBe(false);
     expect(isPossibleSubmissionNote(undefined)).toBe(false);
+  });
+});
+
+describe("Track 209: no automatic submit without the resume on the form", () => {
+  const KEPT_ATTACHMENT = "The site kept an attachment you need to confirm.";
+  const base = { status: "awaiting-approval", atsConfirmed: true, pauses: [] as Array<{ safeguard: boolean; status?: string; upload?: boolean }> };
+  const resumeUpload = { fieldId: "resume", action: "upload", basis: { kind: "base_resume", baseResumeId: "00000000-0000-4000-8000-000000000002" } };
+
+  it("holds the Workday shape: two optional drops skipped and no resume uploaded (Samsung d4814845)", () => {
+    const decisions = [
+      ...NAME_AND_EMAIL,
+      { fieldId: "My Experience::formField-", action: "skip", basis: null, reason: OPTIONAL_UPLOAD_SKIPPED_REASON },
+      { fieldId: "My Experience::formField-", action: "skip", basis: null, reason: OPTIONAL_UPLOAD_SKIPPED_REASON }
+    ];
+    expect(autoSubmitBlockers({ ...base, atsKind: "workday", decisions })).toContain(RESUME_MISSING_BLOCKER);
+  });
+
+  it("holds the Oracle shape: only the cover-letter slot read and skipped (Corvane 68270a2e, Lazard ec792b88)", () => {
+    const decisions = [
+      ...NAME_AND_EMAIL,
+      { fieldId: "attachment-upload-4", action: "skip", basis: null, reason: OPTIONAL_UPLOAD_SKIPPED_REASON, field: { label: "upload cover letter", kind: "file", occurrence: 0 } }
+    ];
+    expect(autoSubmitBlockers({ ...base, atsKind: "oracle", decisions })).toContain(RESUME_MISSING_BLOCKER);
+    // Guard: with the resume uploaded, the skipped cover letter does not hold the run.
+    expect(autoSubmitBlockers({ ...base, atsKind: "oracle", decisions: [...decisions, resumeUpload] })).not.toContain(RESUME_MISSING_BLOCKER);
+  });
+
+  it("takes Oracle's attached copy of the current upload as the resume, and holds another file", () => {
+    const cover = { fieldId: "attachment-upload-4", action: "skip", basis: null, reason: OPTIONAL_UPLOAD_SKIPPED_REASON, field: { kind: "file" } };
+    const current = { fieldId: ORACLE_ATTACHED_RESUME_FIELD, action: "keep", basis: null, reason: ORACLE_CURRENT_RESUME_KEPT_REASON };
+    const other = { fieldId: ORACLE_ATTACHED_RESUME_FIELD, action: "keep", basis: null, reason: ORACLE_OTHER_RESUME_KEPT_REASON };
+    const clean = autoSubmitBlockers({ ...base, atsKind: "oracle", decisions: [...NAME_AND_EMAIL, cover, current] });
+    expect(clean).not.toContain(RESUME_MISSING_BLOCKER);
+    expect(clean).not.toContain(KEPT_ATTACHMENT);
+    const held = autoSubmitBlockers({ ...base, atsKind: "oracle", decisions: [...NAME_AND_EMAIL, cover, other] });
+    expect(held).toContain(KEPT_ATTACHMENT);
+    expect(held).toContain(RESUME_MISSING_BLOCKER);
+  });
+
+  it("does not hold a form with no upload slot, or Handshake's attached resume", () => {
+    expect(autoSubmitBlockers({ ...base, atsKind: "greenhouse", decisions: NAME_AND_EMAIL })).not.toContain(RESUME_MISSING_BLOCKER);
+    const handshake = { fieldId: "handshake-attached-resume", action: "keep", basis: null, reason: "Keeps the resume Handshake attached." };
+    const blockers = autoSubmitBlockers({ ...base, atsKind: "handshake", decisions: [...NAME_AND_EMAIL, handshake] });
+    expect(blockers).not.toContain(RESUME_MISSING_BLOCKER);
+    // The existing kept-attachment hold is unchanged.
+    expect(blockers).toContain(KEPT_ATTACHMENT);
+  });
+
+  it("holds an open upload pause with nothing uploaded", () => {
+    const blockers = autoSubmitBlockers({ ...base, atsKind: "greenhouse", decisions: NAME_AND_EMAIL, pauses: [{ safeguard: false, status: "open", upload: true }] });
+    expect(blockers).toContain(RESUME_MISSING_BLOCKER);
   });
 });

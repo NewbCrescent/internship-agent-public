@@ -70,7 +70,10 @@ export const STANDARD_ANSWER_KEYS: ReadonlySet<CandidateFactKey> = new Set<Candi
   "term_class_standing_matches",
   "relationships_with_employer",
   "outside_activities_during_employment",
-  "relative_government_employee"
+  "relative_government_employee",
+  // (Track 208) Built at resolve time from saved facts and the posting's stated dates.
+  "graduation_in_posting_window",
+  "available_for_posting_dates"
 ]);
 
 /** Built from other saved answers at resolve time and never stored as facts. */
@@ -87,7 +90,10 @@ export const DERIVED_STANDARD_KEYS: ReadonlySet<CandidateFactKey> = new Set<Cand
   // (Track 169)
   "current_job_title",
   "term_class_standing",
-  "term_class_standing_matches"
+  "term_class_standing_matches",
+  // (Track 208)
+  "graduation_in_posting_window",
+  "available_for_posting_dates"
 ]);
 
 export function isStandardAnswerKey(key: string): boolean {

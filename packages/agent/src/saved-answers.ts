@@ -3,7 +3,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { getCurrentFact } from "@internship-agent/db";
 import {
   selfIdentificationKeys,
+  statedGraduationWindow,
   statedPostingTerm,
+  statedProgramDates,
   type CandidateFact,
   type JobLocation,
   type JobPosting,
@@ -24,7 +26,9 @@ import { readPlace } from "@internship-agent/jobs";
  * none known, gives no country, so authorization and sponsorship questions
  * without a country keep pausing. (Track 169) Also the one season and year the
  * posting states (title first, then the snapshot text), for the term-standing
- * rule; none or several give no term.
+ * rule; none or several give no term. (Track 208) Also the one graduation window and the one set of internship dates
+ * the snapshot text states, for the posting graduation-window and full-duration rules; none, several, or an unclear
+ * reading give neither.
  */
 export function postingQuestionContext(
   posting: Pick<JobPosting, "companyName" | "locations"> & Partial<Pick<JobPosting, "compensation" | "title" | "snapshot">> | null | undefined
@@ -40,12 +44,17 @@ export function postingQuestionContext(
     return city && countryCode ? [{ city, countryCode }] : [];
   }).slice(0, 50);
   const term = posting.title !== undefined ? statedPostingTerm(posting.title, posting.snapshot?.normalizedText ?? "") : null;
+  const text = posting.snapshot?.normalizedText ?? "";
+  const graduationWindow = text ? statedGraduationWindow(text) : null;
+  const programDates = text ? statedProgramDates(text) : null;
   return {
     companyName: posting.companyName,
     ...(countries.length === 1 ? { postingCountryCode: countries[0]! } : {}),
     ...(places.length > 0 ? { postingPlaces: places } : {}),
     ...(pay ? { postingPay: { minimum: pay.minimum, maximum: pay.maximum, currency: pay.currency, period: pay.period } } : {}),
-    ...(term ? { postingTerm: term } : {})
+    ...(term ? { postingTerm: term } : {}),
+    ...(graduationWindow ? { postingGraduationWindow: graduationWindow } : {}),
+    ...(programDates ? { postingProgramDates: programDates } : {})
   };
 }
 

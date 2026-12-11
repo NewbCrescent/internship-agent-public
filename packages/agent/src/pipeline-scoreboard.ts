@@ -198,6 +198,8 @@ export function submitHoldCategory(label: string): BlockerCategory {
   if (/safeguard/i.test(label)) return "site-safeguard";
   // Track 173: the pass re-assesses a missing or out-of-date AI fit by itself; other Fit: reasons keep their category.
   if (/^Fit: no current AI judgment\b/i.test(label)) return "awaiting-fit";
+  // (Track 209) A form with an upload slot and no resume on it is an agent gap the auto-fix loop picks up.
+  if (/^No resume on the form\b/i.test(label)) return "needs-fix";
   return "needs-candidate";
 }
 

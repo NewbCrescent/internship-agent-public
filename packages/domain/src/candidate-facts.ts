@@ -808,6 +808,26 @@ export const factDefinitions = {
     reusePolicy: "auto",
     explicitUserSourceRequired: true
   },
+  // (Track 208) Yes only from the application's graduation date inside the posting's stated window, by month. Never stored.
+  graduation_in_posting_window: {
+    label: "Expected to graduate within the graduation window a posting states (built from the application's graduation date and the posting's stated window, by month)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global", "application_channel"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
+  // (Track 208) Yes only from saved availability dates covering the posting's stated internship dates and length. Never stored.
+  available_for_posting_dates: {
+    label: "Available for the whole internship a posting states (built from the saved availability dates and the posting's stated internship dates)",
+    valueType: "boolean",
+    valueSchema: z.boolean(),
+    allowedScopes: ["global"],
+    sensitivity: "standard",
+    reusePolicy: "auto",
+    explicitUserSourceRequired: true
+  },
   // (Track 169) The candidate, 2026-12-05: "no relationships with any company, [current venture] answer is no". Saved only with pnpm profile:facts.
   relationships_with_employer: {
     label: "Has an active or potential business, client, investor, vendor, or other relationship with the company applied to (a Yes names the company)",
@@ -925,6 +945,9 @@ export const candidateFactKeySchema = z.enum([
   "current_job_title",
   "term_class_standing",
   "term_class_standing_matches",
+  // (Track 208)
+  "graduation_in_posting_window",
+  "available_for_posting_dates",
   "relationships_with_employer",
   "outside_activities_during_employment",
   "relative_government_employee"

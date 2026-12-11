@@ -11,4 +11,5 @@ A list takes its one high-school diploma option only for a saved "High School Di
 An offered option the fact cannot hold is used for one run only, and so is a typed highest-education answer that is not one of the fact's levels (`answerRunPause` treats its `ZodError` as "not a fact value").
 The stop re-check also plans a page failure whose only cause was a fill that timed out (`fillTimeoutStop` in `packages/agent/src/pause-recheck.ts`), settles it only from the profile or a saved fact, at most once per job, and otherwise counts it as skipped.
 A Workday list read showing only its prompt row ("Select One") is not settled, so a list whose options load after the click is read again for up to 5 s (`settleWorkdayOptions` in `packages/browser/src/ats/workday-lists.ts`).
-Mom's Meals' highest-education list with "Some College" and Tokio Marine's Workday degree list with two Bachelor-of-Arts options stay with the candidate by design.
+Mom's Meals' highest-education list with "Some College" stays with the candidate by design.
+(Track 206) Tokio Marine's Workday degree list, a reference-coded "DXPF2.Bachelor of Arts" beside a second Bachelor of Arts past the options its question showed, is no longer held: spellings of one degree count as one answer (see 06-job-posting-model/350).

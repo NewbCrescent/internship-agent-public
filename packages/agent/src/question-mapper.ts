@@ -1,5 +1,5 @@
 import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@internship-agent/browser";
-import { aiConsentTopic, anyEmployerAuthorizationQuestion, plainWorkAuthorizationWording, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
+import { aiConsentTopic, anyEmployerAuthorizationQuestion, fullDurationQuestion, postingGraduationWindowQuestion, plainWorkAuthorizationWording, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
 import { anyEmployerPostingCountryQuestion } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
@@ -242,6 +242,31 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
           explanation: "(Track 169) Class standing at the start of the posting's stated summer term, built from this application's graduation date."
         };
       }
+    }
+
+    // (Track 208) Yes/No questions about the posting's own graduation window or internship dates, mapped whether or not the
+    // posting states them, so the resolver answers Yes or holds with a reason (never span answering, never question memory).
+    // The question inside the planner's pause wrapper is read, so an answer to the pause is used once too.
+    const plainQuestion = wrapped ? asked : trimmed;
+    if (postingGraduationWindowQuestion(plainQuestion)) {
+      return {
+        status: "MAPPED",
+        key: "graduation_in_posting_window",
+        scope: context.applicationChannel ? { kind: "application_channel", channel: context.applicationChannel } : { kind: "global" },
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 208) Graduation within the window the posting states, from this application's graduation date."
+      };
+    }
+    if (fullDurationQuestion(plainQuestion)) {
+      return {
+        status: "MAPPED",
+        key: "available_for_posting_dates",
+        scope: { kind: "global" },
+        confidence: 0.9,
+        method: "deterministic",
+        explanation: "(Track 208) Availability for the internship dates the posting states, from the saved availability dates."
+      };
     }
 
     // (Track 203) A Yes/No question about a completed amount of study waits for the candidate (never the course list, never derived).

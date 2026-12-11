@@ -5,7 +5,7 @@ import type {
   PauseRecord,
   RecognizedForm
 } from "@internship-agent/domain";
-import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
+import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, OPTIONAL_UPLOAD_SKIPPED_REASON, SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace, type WorkHistoryRow } from "@internship-agent/domain";
 import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
@@ -580,7 +580,7 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
     // An optional cover letter or other document stays empty; only a required one waits for the candidate.
     // A resume is NEVER skipped, whether marked required or optional (handled above).
     if (!field.required && role !== "transcript") {
-      return skip(field, "Optional upload left empty; the agent attaches only your resume and transcript.");
+      return skip(field, OPTIONAL_UPLOAD_SKIPPED_REASON);
     }
     return pauseDecision(field, {
       question: role === "transcript"

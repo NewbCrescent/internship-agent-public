@@ -19,6 +19,8 @@ fixture: modelled (from run <run id>'s trace screencast; no DOM captured; the ro
 
 Resolved once a live NCR Voyix run fills the Schools Attended row.
 
+Resolved (2026-12-08, Track 206): live NCR Voyix run <run id> (ncr.wd1, submitted 2026-12-06) filled the Schools Attended college row's school, degree, field of study, GPA, and dates from the saved history (its history:education decisions).
+
 ## Refuted causes
 - Field of Study offered no option matching the saved field of study ("Computer Science" against a longer name). Evidence: run <run id>'s pause recorded no options; the generic step reading never opens a Workday prompt other than how-heard, and the run has no history:education decision, so no search or match ran.
 - No field of study was saved. Evidence: key-presence read of the real profile 2026-12-06: question memory "field of study" created 01:11Z before the run, and the planner's own pause quotes the profile field of study.

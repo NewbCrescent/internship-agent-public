@@ -123,6 +123,11 @@
     // ?lists=micron (synthetic copy of the option texts micron.wd1 offered on 2026-11-25, run <run id>): the degree list names
     // "… Level Degree" options and the field-of-study search offers the plural "Computer sciences".
     const micronLists = params.get("lists") === "micron";
+    // ?lists=coded (Track 206, synthetic, modelled on tmnas.wd5 run <run id>, 2026-12-01: its stored question kept the list's
+    // first 11 option texts, "DXPF2.Bachelor of Arts" among them; the plain "Bachelor of Arts" past them is assumed, since the
+    // run asked, which it does only when a second Bachelor of Arts is offered). ?lists=coded-tie offers "Bachelor of Arts and
+    // Sciences" there instead, past the first dozen.
+    const codedLists = params.get("lists") === "coded" || params.get("lists") === "coded-tie";
     // ?linger=<ms> (synthetic, modeled on littelfuse.wd1 run <run id>, 2026-11-25: the run read only a hidden
     // "Resume/CV" upload on the step after My Experience; no DOM was captured): when Save and Continue leaves My
     // Experience without errors, the progress bar moves to the next step at once while My Experience's fields stay
@@ -203,7 +208,9 @@
       : ["Computer Science", "Computer Engineering", "Economics"];
     const degrees = micronLists
       ? ["High School/ A levels / STPM/GED", "SPM / O levels / N levels", "Technical Certificate", "Technical / Professional Diploma", "Advanced Diploma/Associate's Level Degree", "Bachelor's Level Degree", "Master's Level Degree", "Doctorate's Level Degree", "Post Doctorate"]
-      : [...(realWidgets ? ["GED (High School Equivalent)"] : []), "High School Diploma", "Associate's Degree", "Bachelor of Science (BS)", "Bachelor of Arts (BA)", "Bachelor's Degree", "Master's Degree"];
+      : codedLists
+        ? ["DXPF2.Bachelor of Arts", "High School Diploma", "Elementary school completed", "Associate of Science", "Associate of Business Admin", "Bachelor of Business Admin", "Bachelors Degree", "Advanced Level", "Associate of Applied Science", "Associate of Arts", "Bachelor of Fine Arts", "Bachelor of Science", "Master's Degree", params.get("lists") === "coded" ? "Bachelor of Arts" : "Bachelor of Arts and Sciences"]
+        : [...(realWidgets ? ["GED (High School Equivalent)"] : []), "High School Diploma", "Associate's Degree", "Bachelor of Science (BS)", "Bachelor of Arts (BA)", "Bachelor's Degree", "Master's Degree"];
     window.fixture = state;
 
     /** Closes every open list: the popup and, with ?widgets=real, the list portals. */

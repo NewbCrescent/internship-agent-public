@@ -29,6 +29,7 @@ import {
   isSensitiveRole,
   multiStepStopReason,
   oracleApplyScreenOf,
+  oracleAttachedResumeFromText,
   planAutofill,
   recognizeForm,
   requiredFieldsWithoutAnswer,
@@ -935,5 +936,24 @@ describe("Oracle's Easy Apply screens (Track 120)", () => {
     expect(isOracleEasyApplyFormPath("/x/job/1/apply/section/1")).toBe(false);
     expect(isOracleEasyApplyFormPath("/x/job/1/easy-apply/email")).toBe(false);
     expect(isOracleEasyApplyFormPath("/x/job/1/easy-apply")).toBe(true);
+  });
+});
+
+describe("Track 209: the resume Oracle shows attached", () => {
+  it("reads the file name before Oracle's Remove Resume button (captured stop-evidence text shape, fictional name)", () => {
+    const text = "Supporting Documents and URLs\nPlease add any additional documents or URLs.\nexample-resume.pdf\nREMOVE RESUME\nDrop Cover Letter Here\nor\nUpload Cover Letter";
+    expect(oracleAttachedResumeFromText(text)).toEqual({ name: "example-resume.pdf" });
+    expect(oracleAttachedResumeFromText("Supporting Documents\r\n  example   resume.pdf \r\n\r\nRemove Resume\r\n")).toEqual({ name: "example resume.pdf" });
+  });
+
+  it("reads no attached resume without a Remove Resume line", () => {
+    expect(oracleAttachedResumeFromText("Supporting Documents and URLs\nDrop Resume Here\nor\nUpload Resume")).toBeNull();
+    expect(oracleAttachedResumeFromText("example-letter.pdf\nREMOVE COVER LETTER")).toBeNull();
+    expect(oracleAttachedResumeFromText("Import your profile\nRESUME")).toBeNull();
+  });
+
+  it("reads an attached resume with no readable name when the line before is not a file name", () => {
+    expect(oracleAttachedResumeFromText("Supporting Documents and URLs\nREMOVE RESUME")).toEqual({ name: null });
+    expect(oracleAttachedResumeFromText("REMOVE RESUME")).toEqual({ name: null });
   });
 });

@@ -15,6 +15,8 @@ Pending live verification: the manager's promotion of saved answer <run id> to `
 
 fixture: captured 2026-12-03 (stored labels and options)
 
+Resolved (2026-12-08, Track 206): the stop re-check of 2026-12-03 18:07Z answered INL runs <run id> and <run id> and Amplify run <run id> from the saved highest_education_completed fact ("found in your saved answers (the question mapper's key)"), and Mom's Meals runs <run id> and <run id> still hold it by rule.
+
 ## Refuted causes
 
 - The candidate's saved Granite answer should already answer it. Evidence: question memory is reused only for the same normalized wording, and Granite's wording names Leidos and differs.

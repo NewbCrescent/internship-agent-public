@@ -19,7 +19,7 @@ import {
   saveQuestionAnswer
 } from "@internship-agent/db";
 import {
-  normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_REASON, type BrowserRun, type FillDecision, type PauseRecord
+  normalizeAnswerText, POSSIBLE_SUBMISSION_NOTE, RESUME_MISSING_BLOCKER, UNCONFIRMED_SITE_VALUE_BLOCKER, UNCONFIRMED_SITE_VALUE_REASON, type BrowserRun, type FillDecision, type PauseRecord
 } from "@internship-agent/domain";
 
 import type { BrowserPage } from "@internship-agent/browser";
@@ -447,6 +447,10 @@ describe("blocker board", () => {
     const text = (await command(["--no-save"])).text;
     expect(text).toContain(`[waiting for a receipt] ${AWAITING_RECEIPT_LABEL}`);
     expect(text).toContain("waiting for a receipt 1");
+  });
+
+  it("files a form held for having no resume on it as an agent gap to fix (Track 209)", () => {
+    expect(submitHoldCategory(RESUME_MISSING_BLOCKER)).toBe("needs-fix");
   });
 
   it("lists an application held only for a missing or out-of-date AI fit as waiting for the AI fit, not as the candidate's (Track 173)", async () => {

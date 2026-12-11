@@ -28,7 +28,15 @@ import {
   updateBrowserRun,
   seedDevelopmentData
 } from "@internship-agent/db";
-import { AUTO_SUBMIT_EVENT, type BrowserField } from "@internship-agent/domain";
+import {
+  AUTO_SUBMIT_EVENT,
+  autoSubmitBlockers,
+  ORACLE_ATTACHED_RESUME_FIELD,
+  ORACLE_CURRENT_RESUME_KEPT_REASON,
+  ORACLE_OTHER_RESUME_KEPT_REASON,
+  RESUME_MISSING_BLOCKER,
+  type BrowserField
+} from "@internship-agent/domain";
 import {
   attachRunTrace,
   COVERING_DIALOG_REASON,
@@ -1449,6 +1457,127 @@ describe("resume uploads and Handshake sessions", () => {
     expect(closed).toBe(true);
     expect(session.status).toBe("signed_out");
     expect(session.detail).toContain("timed out");
+    database.close();
+  });
+});
+
+describe("Track 209: the resume on Oracle's form", () => {
+  const ORACLE_SECTION_URL = "https://example.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/ExampleCareers/job/1001/apply/section/1";
+  const RESUME_NAME = "Example Candidate Resume.pdf";
+  const KEPT_ATTACHMENT = "The site kept an attachment you need to confirm.";
+  const START_DATE: RawControl = { tag: "input", type: "text", id: "q1", label: "What is your available start date?", required: true };
+  const COVER_LETTER: RawControl = { tag: "input", type: "file", id: "attachment-upload-4", label: "Upload Cover Letter", required: false };
+  const RESUME_INPUT: RawControl = { tag: "input", type: "file", id: "attachment-upload-2", label: "Upload Resume", required: true };
+  const SUBMIT: RawControl = { tag: "button", label: "Submit" };
+  const COVER_ONLY = [START_DATE, COVER_LETTER, SUBMIT];
+  const WITH_RESUME = [START_DATE, RESUME_INPUT, COVER_LETTER, SUBMIT];
+  /** Oracle's Supporting Documents block as captured in body text (2026-11-29, 12-03, 12-07), with a fictional file name. */
+  const attachedBody = (name: string) => `Supporting Documents and URLs\nPlease add any additional documents or URLs.\n${name}\nREMOVE RESUME\nDrop Cover Letter Here\nor\nUpload Cover Letter`;
+  const EMPTY_BODY = "Supporting Documents and URLs\nDrop Cover Letter Here\nor\nUpload Cover Letter";
+  const oraclePage = (controls: RawControl[], body: string, submitted?: { clicked: boolean }) =>
+    fakePage({ controls, body, url: ORACLE_SECTION_URL, title: "Example Careers", submitted });
+
+  function oracleJob(database: DatabaseSync, dataDir: string): string {
+    const jobId = approvedJobId(database);
+    setApplicationType(database, jobId, "EXTERNAL_ATS");
+    storeBaseResume({ channel: "default", label: "Resume (Expected May 2028)", originalName: RESUME_NAME, bytes: PDF_BYTES }, { database, dataDir });
+    return jobId;
+  }
+
+  async function approvedOracleRun(database: DatabaseSync, dataDir: string, controls: RawControl[], body: string): Promise<{ jobId: string; runId: string }> {
+    const jobId = oracleJob(database, dataDir);
+    const started = await startBrowserRun(jobId, ORACLE_SECTION_URL, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => oraclePage(controls, body) });
+    expect(started.run.status).toBe("awaiting-approval");
+    confirmRunAts(started.run.id, "oracle", { database });
+    approveRunSubmission(started.run.id, undefined, { database });
+    return { jobId, runId: started.run.id };
+  }
+
+  it("keeps the attached copy of the current upload as the resume, and it does not hold an automatic submit", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = oracleJob(database, dataDir);
+    const started = await startBrowserRun(jobId, ORACLE_SECTION_URL, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => oraclePage(COVER_ONLY, attachedBody(RESUME_NAME)) });
+    const kept = started.run.decisions.find((decision) => decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD);
+    expect(kept).toMatchObject({ action: "keep", value: RESUME_NAME, reason: ORACLE_CURRENT_RESUME_KEPT_REASON });
+    expect(started.run.pauses.some((pause) => pause.fieldId === ORACLE_ATTACHED_RESUME_FIELD)).toBe(false);
+    const blockers = autoSubmitBlockers(started.run);
+    expect(blockers).not.toContain(RESUME_MISSING_BLOCKER);
+    expect(blockers).not.toContain(KEPT_ATTACHMENT);
+    database.close();
+  });
+
+  it("pauses for the candidate when Oracle shows another file attached as the resume", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = oracleJob(database, dataDir);
+    const started = await startBrowserRun(jobId, ORACLE_SECTION_URL, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => oraclePage(COVER_ONLY, attachedBody("older-resume.pdf")) });
+    expect(started.run.decisions.find((decision) => decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD))
+      .toMatchObject({ action: "keep", value: "older-resume.pdf", reason: ORACLE_OTHER_RESUME_KEPT_REASON });
+    expect(started.run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: ORACLE_ATTACHED_RESUME_FIELD, status: "open", upload: true })]));
+    expect(started.run.status).toBe("paused-needs-input");
+    expect(autoSubmitBlockers(started.run)).toContain(KEPT_ATTACHMENT);
+    database.close();
+  });
+
+  it("holds an automatic submit of an Oracle form with only a cover-letter slot and no attached resume (the Corvane and Lazard shape)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = oracleJob(database, dataDir);
+    const started = await startBrowserRun(jobId, ORACLE_SECTION_URL, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => oraclePage(COVER_ONLY, EMPTY_BODY) });
+    expect(started.run.decisions.some((decision) => decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD)).toBe(false);
+    expect(autoSubmitBlockers(started.run)).toContain(RESUME_MISSING_BLOCKER);
+    database.close();
+  });
+
+  it("submits a run whose uploaded resume Oracle now shows attached in place of its input, uploading nothing again", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedOracleRun(database, dataDir, WITH_RESUME, EMPTY_BODY);
+    const planned = getBrowserRuns(jobId, database)[0]!;
+    expect(planned.decisions.find((decision) => decision.fieldId === "attachment-upload-2")).toMatchObject({ action: "upload", basis: { kind: "base_resume" } });
+    const flag = { clicked: false };
+    const page = oraclePage(COVER_ONLY, attachedBody(RESUME_NAME), flag);
+    const submitted = await submitBrowserRun(runId, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => page });
+    expect(submitted.status).toBe("submitted");
+    expect(flag.clicked).toBe(true);
+    expect(page.uploads.size).toBe(0);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.decisions.some((decision) => decision.action === "upload")).toBe(false);
+    expect(run.decisions.find((decision) => decision.fieldId === ORACLE_ATTACHED_RESUME_FIELD)).toMatchObject({ action: "keep", reason: ORACLE_CURRENT_RESUME_KEPT_REASON });
+    database.close();
+  });
+
+  it("holds a submit when Oracle now shows another file attached as the resume, clicking nothing", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedOracleRun(database, dataDir, COVER_ONLY, attachedBody(RESUME_NAME));
+    const flag = { clicked: false };
+    const page = oraclePage(COVER_ONLY, attachedBody("older-resume.pdf"), flag);
+    const failure = await submitBrowserRun(runId, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => page }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SubmissionHeld);
+    expect(flag.clicked).toBe(false);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.submissionApprovedAt).toBeNull();
+    expect(run.pauses).toEqual(expect.arrayContaining([expect.objectContaining({ fieldId: ORACLE_ATTACHED_RESUME_FIELD, status: "open", upload: true })]));
+    expect(jobStatus(database, jobId)).not.toBe("SUBMITTED");
+    database.close();
+  });
+
+  it("holds a submit when the resume is no longer on the Oracle application, clicking nothing", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const { jobId, runId } = await approvedOracleRun(database, dataDir, COVER_ONLY, attachedBody(RESUME_NAME));
+    const flag = { clicked: false };
+    const page = oraclePage(COVER_ONLY, EMPTY_BODY, flag);
+    const failure = await submitBrowserRun(runId, { database, dataDir, renderPdf: async () => ({ pages: 1 }), openPage: async () => page }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(SubmissionHeld);
+    expect(String((failure as Error).message)).toContain("no longer on the Oracle application");
+    expect(flag.clicked).toBe(false);
+    const run = getBrowserRuns(jobId, database)[0]!;
+    expect(run.status).toBe("paused-needs-input");
+    expect(run.submissionApprovedAt).toBeNull();
     database.close();
   });
 });

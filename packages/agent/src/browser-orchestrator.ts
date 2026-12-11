@@ -153,9 +153,11 @@ import {
   isWorkdaySkillsFieldId,
   manualOnly,
   normalizeQuestionText,
+  ORACLE_ATTACHED_RESUME_FIELD,
   questionTextOf,
   parseWorkdayUrl,
   planApplicationHistory,
+  resumeOnForm,
   scopeKey,
   SKILL_SET_FACT_KEYS,
   skillSetKeysFor,
@@ -198,6 +200,7 @@ import {
   uploadedResumeReason,
   verifiedCandidateDocumentPath
 } from "./base-resume-service";
+import { settleOracleResumeOnLoad } from "./oracle-attached-resume";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
 import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
 import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
@@ -735,8 +738,11 @@ function onHandshakeHost(url: string): boolean {
 
 export const ATTACHED_RESUME_FIELD = "handshake-attached-resume";
 
-/** (Track 168) Decision ids that name no field of the page (Handshake's attached resume, a challenge, a changed form, a security code, the submit button). */
-const NON_PAGE_FIELD_IDS: ReadonlySet<string> = new Set([ATTACHED_RESUME_FIELD, CHALLENGE_FIELD_ID, FORM_CHANGED_FIELD, SECURITY_CODE_FIELD_ID, SUBMIT_TARGET_FIELD]);
+/**
+ * (Track 168) Decision ids that name no field of the page (Handshake's attached resume, a challenge, a changed form, a security code, the submit button).
+ * (Track 209) Oracle's attached resume too.
+ */
+const NON_PAGE_FIELD_IDS: ReadonlySet<string> = new Set([ATTACHED_RESUME_FIELD, CHALLENGE_FIELD_ID, FORM_CHANGED_FIELD, ORACLE_ATTACHED_RESUME_FIELD, SECURITY_CODE_FIELD_ID, SUBMIT_TARGET_FIELD]);
 
 /**
  * The Quick apply dialog attaches the resume stored on the candidate's
@@ -1258,6 +1264,10 @@ export async function startBrowserRun(
       decisions.push(attached.decision);
       plan.pauses = [...plan.pauses, attached.pause];
     }
+    // (Track 209) The resume Oracle Candidate Experience already shows attached: kept only when it is the current upload.
+    const oracleResume = await settleOracleResumeOnLoad(database, page, form, decisions, plan.pauses, profile, { requireResume: false });
+    decisions.splice(0, decisions.length, ...oracleResume.decisions);
+    plan.pauses = oracleResume.pauses;
     const reviewer = options.pauseReviewer === undefined ? createDefaultPauseReviewer({ database, candidateId }) : options.pauseReviewer;
     if (reviewer && !challenge) {
       // One AI look at the questions still open; its guardrails decide, and a match drops its pause.
@@ -2178,9 +2188,11 @@ export async function continueBrowserRun(
     if (oracle.kind === "passed") form = oracle.form;
     // (Track 146) A site that renumbers its controls between loads (Rippling, Oracle) keeps the run's answers on the same questions.
     const current = form;
-    const keyed = rekeyToForm(current, run.decisions, run.pauses);
+    // (Track 209) Oracle's attached resume read again on this load (the run's resume upload becomes the attached copy).
+    const oracleResume = await settleOracleResumeOnLoad(database, page, current, run.decisions, run.pauses, channel ? "transcript" : "default", { requireResume: false });
+    const keyed = rekeyToForm(current, oracleResume.decisions, oracleResume.pauses);
     // (Track 171) Whether this load matched the run's records one to one (by identity, or by Oracle's control names).
-    const rekeyed = formRemap(current, run.decisions, run.pauses) !== null;
+    const rekeyed = formRemap(current, oracleResume.decisions, oracleResume.pauses) !== null;
     // (Track 168) A reopened page that shows none of the run's fields is not its form (a closed Greenhouse posting's job board):
     // read its closed-posting notice before anything is planned, since a stop that opens again below would keep the run held.
     // Decisions that name no page field (Handshake's attached resume, a challenge) do not count.
@@ -2631,7 +2643,15 @@ export async function submitBrowserRun(
     });
     if (oracle.kind === "stopped") throw new Error(`${oracle.reason} Nothing was submitted, and the run still waits for approval.`);
     if (oracle.kind === "passed") shown = oracle.form;
-    approved = rekeyToForm(shown, run.decisions, run.pauses);
+    // (Track 209) Oracle's attached resume on this load: a resume no longer on the form, or another file attached, holds the run.
+    const oracleResume = await settleOracleResumeOnLoad(database, page, shown, run.decisions, run.pauses, channel ? "transcript" : "default", { requireResume: resumeOnForm(run.decisions) });
+    if (oracleResume.held) {
+      updateBrowserRun(database, runId, {
+        status: "paused-needs-input", submissionApprovedAt: null, decisions: oracleResume.decisions, pauses: oracleResume.pauses
+      });
+      throw new SubmissionHeld(oracleResume.held.question);
+    }
+    approved = rekeyToForm(shown, oracleResume.decisions, oracleResume.pauses);
     const present = new Set(shown.fields.map((field) => field.id));
     const onForm = approved.decisions.some((decision) => SHOWN_ACTIONS.has(decision.action)
       && (present.has(decision.fieldId) || (decision.action === "keep" && decision.fieldId === ATTACHED_RESUME_FIELD)));
