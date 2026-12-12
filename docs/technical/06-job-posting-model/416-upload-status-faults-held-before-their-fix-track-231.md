@@ -1,0 +1,4 @@
+Since Track 231 a Workday error pause on an upload whose stored text today's `isWorkdayUploadStatus` (`packages/browser/src/ats/workday.ts`) reads as upload status, not an error, is the needs-fix fault `<ATS>: ` followed by `UPLOAD_STATUS_FAULT_LABEL` (`packages/agent/src/pipeline-scoreboard.ts`).
+Such a run was held by code since fixed (Arkansas Blue Cross run <run id> stopped on "<file>.pdf: Successfully Uploaded!" less than a minute before Track 226 merged), so its remedy is `pnpm pipeline:retry --run <ref> --verified-hold`, not a new fix.
+The label is fixed text, so the file name, which holds the candidate's name, is neither printed nor withheld under a hash, and every such run is one blocker.
+An upload failure, a Workday error on a field that is not an upload, and a label read cut off keep their Workday error report or withheld label.

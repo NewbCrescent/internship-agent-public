@@ -14,6 +14,7 @@ import {
   normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, UNCONFIRMED_SITE_VALUE_BLOCKER, workdayRequiredFieldLabel, type BrowserRun,
   type PauseRecord, type TargetTerm
 } from "@internship-agent/domain";
+import { isWorkdayUploadStatus } from "@internship-agent/browser";
 
 import {
   awaitsReceipt, CHALLENGE_NOT_SENT_LABEL, classifyOpenPauses, FORM_CHANGED_FIELD_ID, FORM_CHANGED_LABEL, NEVER_CLICKED_LABEL,
@@ -256,6 +257,14 @@ export function scoreboardMatcher(database: DatabaseSync): ValueMatcher {
 const WITHHELD_LABEL = "(label withheld: it contains a saved candidate value)";
 const WITHHELD_REASON = "(reason withheld)";
 
+/**
+ * (Track 231) A Workday error pause on an upload whose stored text today's reader (isWorkdayUploadStatus) reads as upload
+ * status, not an error: code since fixed held the run (Track 226's "<file>.pdf: Successfully Uploaded!", Arkansas Blue Cross
+ * <run id>, 2026-12-12), so its remedy is a verified retry, not a new fix. The label is fixed text: the file name, which holds
+ * the candidate's name, is never printed or hashed into the board, and every such run is one blocker.
+ */
+export const UPLOAD_STATUS_FAULT_LABEL = "upload status read as an error by code since fixed: pnpm pipeline:retry --verified-hold retries the run";
+
 /** A label read back from a snapshot or the claims file, withheld when it holds a candidate value. */
 const guardLabel = (label: string, matches: ValueMatcher) => matches(label) ? WITHHELD_LABEL : label;
 
@@ -294,6 +303,11 @@ function guardCause(cause: Cause, rawText: string, matches: ValueMatcher, atsKin
 
 function faultCause(pause: PauseRecord, atsKind: string, company: string, matches: ValueMatcher): Cause {
   const label = pause.label.trim();
+  // (Track 231) A stored upload alert today's reader reads as upload status: the run predates the fix and needs a verified retry.
+  if (pause.upload && /::workday-error::/i.test(pause.fieldId) && isWorkdayUploadStatus(label)) {
+    const text = `${atsKind}: ${UPLOAD_STATUS_FAULT_LABEL}`;
+    return { kind: "fault", category: "needs-fix", label: text, causeText: text };
+  }
   const history = historyFieldLabel(label, pause.fieldId);
   const unlabeled = /^Unlabeled (\S+) control \d+$/i.exec(label);
   let detail: string;
