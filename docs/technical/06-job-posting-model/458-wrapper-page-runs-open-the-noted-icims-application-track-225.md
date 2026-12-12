@@ -1,0 +1,9 @@
+`postingPageStartUrl(database, jobId, applicationUrl)` (`packages/agent/src/application-identity.ts`) gives the ATS application a run opens in place of its career-site wrapper page (Track 225).
+It returns an address only when the run's address is a generic employer page (`identifyPageSource` kind "page") that `applicationKeyOf` reads no application from, and the record's posting-page notes ("Application address from the posting page: <url>") name exactly one application key, an iCIMS one.
+The address it returns is the latest such note's, the address the page's own `apply_url` names; with no note, two different noted applications, or a non-iCIMS note it returns null, and a reserved test host or an ATS address never uses it.
+`startBrowserRun` asks it after the Workday branch and before the Greenhouse embed lookup; when it gives an address, the run opens that address instead of the wrapper page and skips the embed lookup.
+The run's timeline then holds "The posting page at <wrapper host> names its iCIMS application at <address> (read at discovery); the run opens it there."
+The form address, the saved run address, and iCIMS's account and continue steps all start from that address, as they do when the wrapper's Apply entry is followed.
+Other Jibe-wrapped postings reach the same noted address through their Apply button (Keysight's iCIMS evidence of 2026-12-09 is at the address its note names), so opening it directly changes the path, not the application.
+Why the Post Holdings wrapper page drew only its careers-home template in the agent's browser on 2026-12-11 is not established; the stop capture holds no job and no Apply control, and its run trace was pruned.
+Regression: `testing-harness/browser-worker/jibe-apply-address-track225.integration.test.ts` (`pnpm test:browser-worker:local`), registered in `testing-harness/manifest.d/track-225.mjs`.

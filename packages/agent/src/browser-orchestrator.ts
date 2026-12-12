@@ -231,6 +231,7 @@ import {
   workdayStops
 } from "./submit-evidence";
 import { ensureIcimsAccount, type IcimsAccountRuntime } from "./icims-account-service";
+import { postingPageStartUrl } from "./application-identity";
 import { icimsSteppedSite } from "./icims-application-run";
 import { smartRecruitersSteppedSite } from "./smartrecruiters-oneclick-run";
 import { getIcimsAccount } from "./icims-account-store";
@@ -1091,13 +1092,24 @@ export async function startBrowserRun(
   }
 
   const candidate = getCandidate(database, candidateId);
+  // Track 225: a career-site wrapper page whose discovery recorded its one iCIMS application (Track 167's posting-page
+  // note) opens that address, where its Apply button leads, since the wrapper may draw no job or Apply entry in the
+  // agent's browser (Post Holdings, 2026-12-11).
+  const noted = postingPageStartUrl(database, jobId, applicationUrl);
+  if (noted) {
+    const status = getJobPosting(database, jobId)?.status ?? posting.status;
+    logApplicationEvent(database, {
+      jobId, fromStatus: status, toStatus: status,
+      detail: `The posting page at ${hostOf(applicationUrl)} names its iCIMS application at ${noted} (read at discovery); the run opens it there.`.slice(0, 1_000)
+    });
+  }
   // An employer page carrying gh_jid whose job Greenhouse's own board API ties to this page: open the Greenhouse
   // application itself (its embed), since the page may draw it only after cookies are accepted (Amperity) (Track 77).
   const lookup = options.greenhouseEmbeds === undefined ? (options.openPage ? null : findGreenhouseEmbed) : options.greenhouseEmbeds;
-  const embed = lookup && employerGreenhouseJobId(applicationUrl)
+  const embed = !noted && lookup && employerGreenhouseJobId(applicationUrl)
     ? await lookup({ applicationUrl, companyName: posting.companyName }).catch(() => null)
     : null;
-  const startUrl = embed?.embedUrl ?? applicationUrl;
+  const startUrl = noted ?? embed?.embedUrl ?? applicationUrl;
   if (embed) {
     const status = getJobPosting(database, jobId)?.status ?? posting.status;
     logApplicationEvent(database, {

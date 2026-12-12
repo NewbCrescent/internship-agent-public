@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { getJobPosting, getSemanticFit } from "@internship-agent/db";
 import { judgeFit, judgeTargetPosting, parseTargetTerm, type TargetDecision, type TargetTerm } from "@internship-agent/domain";
-import { isHandshakeHost } from "@internship-agent/jobs";
+import { isHandshakeHost, titleCountryCodes } from "@internship-agent/jobs";
 
 /** INTERNSHIP_AGENT_TARGET_TERM (for example summer-2027); unset, nothing is narrowed. */
 export function targetTerm(env: Record<string, string | undefined> = process.env): TargetTerm | null {
@@ -18,6 +18,7 @@ export function postingTargetDecision(database: DatabaseSync, jobId: string, ter
     text: posting.snapshot.normalizedText,
     employmentType: posting.employmentType,
     countryCodes: posting.locations.map((location) => location.countryCode).filter((code): code is string => Boolean(code)),
+    titleCountryCodes: titleCountryCodes(posting.title),
     compensation: posting.compensation,
     onHandshake: posting.source.applicationType === "HANDSHAKE_INTERNAL" ||
       [posting.source.sourceUrl, posting.source.externalApplicationUrl].some((url) => url !== null && isHandshakeHost(url))

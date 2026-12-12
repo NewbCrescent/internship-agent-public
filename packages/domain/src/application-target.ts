@@ -28,6 +28,8 @@ export type TargetPosting = {
   text: string;
   employmentType: "INTERNSHIP" | "CO_OP" | "NEW_GRAD" | "OTHER";
   countryCodes: string[];
+  /** Track 225: the countries the title names (titleCountryCodes in packages/jobs); absent or empty when it names none. */
+  titleCountryCodes?: string[];
   /** The posting lives on Handshake or applies through it (the caller classifies its URLs). */
   onHandshake: boolean;
   /** The extracted pay, when one was found; absent or null means the posting is silent on pay. */
@@ -174,8 +176,14 @@ export function judgeRole(title: string): TargetDecision {
   return { outcome: "skip", reasons: ["Role: the title names no software, adjacent engineering, or technical research work."] };
 }
 
-/** A stated US location passes; another country skips; no stated country goes to the candidate. */
-export function judgeLocation(countryCodes: string[]): TargetDecision {
+/**
+ * A title naming only places outside the US skips first (Track 225); then a stated US location passes, another
+ * country skips, and no stated country goes to the candidate.
+ */
+export function judgeLocation(countryCodes: string[], titleCountryCodes: string[] = []): TargetDecision {
+  if (titleCountryCodes.length > 0 && !titleCountryCodes.includes("US")) {
+    return { outcome: "skip", reasons: [`Location: the title names ${[...new Set(titleCountryCodes)].join(", ")}, not the United States.`] };
+  }
   if (countryCodes.includes("US")) return { outcome: "apply", reasons: [] };
   if (countryCodes.length > 0) return { outcome: "skip", reasons: [`Location: ${[...new Set(countryCodes)].join(", ")}, not the United States.`] };
   return { outcome: "review", reasons: ["Location: no country is stated, so it is not sent automatically."] };
@@ -264,7 +272,7 @@ export function judgePay(posting: Pick<TargetPosting, "title" | "text" | "compen
 /** The cheap, text-only steps; they run before any model call. */
 export function judgeTargetPosting(posting: TargetPosting, term: TargetTerm): TargetDecision {
   return combineTargetDecisions(
-    judgeSource(posting.onHandshake), judgeTerm(posting, term), judgeRole(posting.title), judgeLocation(posting.countryCodes), judgePay(posting)
+    judgeSource(posting.onHandshake), judgeTerm(posting, term), judgeRole(posting.title), judgeLocation(posting.countryCodes, posting.titleCountryCodes ?? []), judgePay(posting)
   );
 }
 

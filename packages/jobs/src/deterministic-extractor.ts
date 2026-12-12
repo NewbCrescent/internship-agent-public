@@ -11,7 +11,7 @@ import {
   type JobWorkMode
 } from "@internship-agent/domain";
 
-import { readPlace, readWellKnownCity, US_STATE_CODES } from "./place-names";
+import { readPlace, readWellKnownCity, US_STATE_CODES, type PlaceReading } from "./place-names";
 import { bulletBody, isBullet, isHeading, toLines, type PostingLine } from "./text-normalizer";
 
 export type RequirementCandidate = {
@@ -322,6 +322,7 @@ const NOT_A_PLACE_LINE = /\b(intern(?:ship)?s?|engineer(?:ing)?|developer|analys
 
 function extractLocations(normalizedText: string, lines: PostingLine[]): Array<Omit<JobLocation, "jobId">> {
   const found = new Map<string, Omit<JobLocation, "jobId">>();
+  const labelledKeys = new Set<string>();
 
   for (const line of lines) {
     // "Job list location:" is the GitHub list's location column, used when the board gives none.
@@ -334,7 +335,16 @@ function extractLocations(normalizedText: string, lines: PostingLine[]): Array<O
     for (const match of haystack.matchAll(/\b([A-Z][a-zA-Z.']*(?:[ -][A-Z][a-zA-Z.']*){0,3}),\s*([A-Z]{2})\b/g)) {
       // "ON, CA" is a province and a country code, not a city named ON.
       if (!US_STATE_CODES.has(match[2]) || /^[A-Z]{2,3}$/.test(match[1])) continue;
+      // Track 225: "Tel Aviv District,IL, Israel" and "Cork, CO,IE, Ireland": an explicit country after the pair
+      // wins over a state code.
+      const after = haystack.slice((match.index ?? 0) + match[0].length).split(PLACE_GROUP_SEPARATOR)[0] ?? "";
+      const countries = after.split(PLACE_SEGMENT_SEPARATOR)
+        .map((segment) => readPlace(segment.trim()))
+        .filter((reading): reading is PlaceReading => reading?.kind === "country")
+        .map((reading) => reading.code);
+      if (countries.length > 0 && !countries.includes("US")) continue;
       const key = `${match[1].trim()}|${match[2]}|us`.toLocaleLowerCase("en-US");
+      if (labelled) labelledKeys.add(key);
       if (found.has(key)) continue;
       const start = offset + (match.index ?? 0);
       found.set(key, {
@@ -357,6 +367,7 @@ function extractLocations(normalizedText: string, lines: PostingLine[]): Array<O
       const place = readPlaceGroup(group.text);
       if (!place) continue;
       const key = `${place.city ?? ""}|${place.region ?? ""}|${place.countryCode}`.toLocaleLowerCase("en-US");
+      if (labelled) labelledKeys.add(key);
       if (found.has(key)) continue;
       found.set(key, {
         raw: group.text,
@@ -379,6 +390,17 @@ function extractLocations(normalizedText: string, lines: PostingLine[]): Array<O
           span: span(normalizedText, start, start + remote[0].length)
         });
       }
+    }
+  }
+
+  // Track 225: a footer mailing address such as "101 Townsend St. San Francisco, CA 94107" is not the posting's
+  // place when its labelled lines state only other countries.
+  const labelledCountries = new Set([...found]
+    .filter(([key]) => labelledKeys.has(key))
+    .flatMap(([, location]) => (location.countryCode ? [location.countryCode] : [])));
+  if (labelledCountries.size > 0 && !labelledCountries.has("US")) {
+    for (const [key, location] of [...found]) {
+      if (!labelledKeys.has(key) && location.countryCode === "US") found.delete(key);
     }
   }
 
@@ -473,6 +495,33 @@ export function locationCountryCodes(text: string): string[] {
     if (group.text.length > 200) continue;
     const place = readPlaceGroup(group.text);
     if (place?.countryCode) codes.add(place.countryCode);
+  }
+  return [...codes];
+}
+
+// Track 225: a title names its place after a dash or bar, or in parentheses ("… Intern - Ramat Gan", "… Intern (2027) - London, UK").
+const TITLE_PIECE_SEPARATOR = /\s+[-–—|]\s+|[()[\]]/;
+
+/**
+ * The countries a posting title names, each dash, bar, or parenthesized piece read as a location string is.
+ * A piece counts only when one of its segments is a country name, a US state, a full Canadian province name,
+ * or a well-known city, so a bare "QC" or "ON" in a title is never Canada.
+ */
+export function titleCountryCodes(title: string): string[] {
+  const codes = new Set<string>();
+  for (const piece of title.split(TITLE_PIECE_SEPARATOR)) {
+    const text = piece.trim();
+    if (!text || text.length > 80) continue;
+    for (const group of placeGroups(text)) {
+      const segments = group.text.replace(WORK_MODE_LEAD, "").split(PLACE_SEGMENT_SEPARATOR).map((segment) => segment.trim());
+      const named = segments.some((segment) => {
+        const reading = readPlace(segment);
+        return reading ? reading.kind !== "ca-province" || segment.length > 2 : readWellKnownCity(segment) !== null;
+      });
+      if (!named) continue;
+      const place = readPlaceGroup(group.text);
+      if (place?.countryCode) codes.add(place.countryCode);
+    }
   }
   return [...codes];
 }

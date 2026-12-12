@@ -70,6 +70,25 @@ export function notePostingPageApplyUrl(database: DatabaseSync, jobId: string, u
 }
 
 /**
+ * Track 225: the ATS application a run opens in place of its career-site wrapper page. Only when the run's address
+ * is a generic employer page (identifyPageSource kind "page") that names no application itself, and the record's
+ * posting-page notes name exactly one application key, an iCIMS one: the latest such note's address, the address
+ * the page's own Apply leads to. Null otherwise. Read-only.
+ */
+export function postingPageStartUrl(database: DatabaseSync, jobId: string, applicationUrl: string): string | null {
+  let url: URL;
+  try { url = new URL(applicationUrl); } catch { return null; }
+  if (identifyPageSource(url)?.kind !== "page" || applicationKeyOf(applicationUrl) !== null) return null;
+  const noted = listApplicationEvents(database, jobId)
+    .map((event) => postingPageApplyUrl(event.detail ?? null))
+    .filter((address): address is string => address !== null && applicationKeyOf(address) !== null);
+  const keys = new Set(noted.map((address) => applicationKeyOf(address)));
+  const [only] = [...keys];
+  if (keys.size !== 1 || !only?.startsWith("icims:")) return null;
+  return noted[noted.length - 1] ?? null;
+}
+
+/**
  * The link keys discovery treats as already in the workspace: each current
  * posting's postingLinkKey and application key, and the application key of
  * every posting-page note. The two key families never collide.
