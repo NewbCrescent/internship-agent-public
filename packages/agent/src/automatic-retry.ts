@@ -808,7 +808,8 @@ export function correctSubmittedRun(
     // The confirmation must be cleared, or the hold logic and the reopen keep reading the run as submitted; the event quotes it.
     const updated = updateBrowserRun(database, run.id, { status: "failed", confirmationText: null });
     setJobStatus(database, run.jobId, "SUBMITTED", "APPLYING",
-      (CORRECTED_SUBMITTED_PREFIX + `${evidence.text}); it was recorded as submitted only from "${old}": ${reason}`).slice(0, 1_000));
+      (CORRECTED_SUBMITTED_PREFIX + `${evidence.text}); it was recorded as submitted only from "${old}": ${reason}`).slice(0, 1_000),
+      { correction: true, onConflict: "throw" });
     return { run: updated, evidence };
   });
 }

@@ -1,6 +1,14 @@
 import { countryFilterSql, hourlyUsdPaySql, joinFragments, minPayFilterSql, type SqlFragment } from "./posting-filter-sql";
 import { CURRENT_SEMANTIC_FIT_JOIN } from "./semantic-fit-repository";
-import { NO_STATED_COUNTRY, type ReviewQueueSort } from "@internship-agent/domain";
+import {
+  IllegalJobStatusTransitionError,
+  isJobStatusTransitionAllowed,
+  keptJobStatusNote,
+  NO_STATED_COUNTRY,
+  StaleJobStatusError,
+  type JobStatusConflictMode,
+  type ReviewQueueSort
+} from "@internship-agent/domain";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
@@ -401,19 +409,127 @@ export function listSubmittedJobIds(database: DatabaseSync): string[] {
   return rows.map((row) => row.jobId);
 }
 
+/**
+ * The one guarded job-status write (Track 220).
+ * It takes the write lock first (a no-op UPDATE on the job), then reads the
+ * current status, checks the move against the transition table in
+ * packages/domain job-status-machine.ts, and either writes the status with
+ * compare-and-set and logs one event, or logs one note that keeps the status,
+ * or throws, all inside one savepoint.
+ * Decision order: a SUBMITTED write is ground truth (it ignores `expected`,
+ * moves from every status that allows it and otherwise logs a note, never
+ * throwing for a status reason); a different current status than `expected`
+ * is stale; a job already in `to` logs an idempotent self-loop; a move the
+ * table does not allow is illegal.
+ * `onConflict` decides stale and illegal moves: "throw" (the default here)
+ * throws StaleJobStatusError or IllegalJobStatusTransitionError, "note" logs
+ * a current → current note whose detail is the caller's detail followed by
+ * "(Status left at <status>: <reason>; Track 220.)".
+ */
+export function transitionJobStatus(
+  database: DatabaseSync,
+  input: {
+    jobId: string;
+    to: JobPostingStatus;
+    detail?: string | null;
+    expected?: JobPostingStatus | null;
+    correction?: boolean;
+    onConflict?: JobStatusConflictMode;
+    at?: string;
+  }
+): ApplicationEvent {
+  const correction = input.correction === true;
+  if (correction && !input.detail?.trim()) throw new Error("A job status correction needs a reason.");
+  const mode: JobStatusConflictMode = input.onConflict ?? "throw";
+  const readStatus = (): JobPostingStatus | null => {
+    const row = database.prepare("SELECT status FROM jobs WHERE id = ?").get(input.jobId) as
+      { status: JobPostingStatus } | undefined;
+    return row?.status ?? null;
+  };
+
+  database.exec("SAVEPOINT job_status_transition;");
+  try {
+    // Take the write lock before reading, so the read and the write see the same row.
+    database.prepare("UPDATE jobs SET status = status WHERE id = ?").run(input.jobId);
+    const current = readStatus();
+    if (current === null) throw new Error("The posting is unknown.");
+
+    const note = (reason: string): ApplicationEvent => logApplicationEvent(database, {
+      jobId: input.jobId,
+      fromStatus: current,
+      toStatus: current,
+      detail: keptJobStatusNote(input.detail, current, reason)
+    });
+    const conflict = (reason: string, error: () => Error): ApplicationEvent => {
+      if (mode === "throw") throw error();
+      return note(reason);
+    };
+    const move = (): ApplicationEvent => {
+      const result = database.prepare("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status = ?")
+        .run(input.to, input.at ?? new Date().toISOString(), input.jobId, current);
+      if (Number(result.changes) === 0) {
+        return conflict(`it changed while being written (found ${readStatus() ?? "no posting"})`,
+          () => new StaleJobStatusError(input.jobId, current, readStatus()));
+      }
+      return logApplicationEvent(database, {
+        jobId: input.jobId,
+        fromStatus: current,
+        toStatus: input.to,
+        detail: input.detail ?? undefined
+      });
+    };
+
+    let event: ApplicationEvent;
+    if (input.to === "SUBMITTED") {
+      event = isJobStatusTransitionAllowed(current, "SUBMITTED") ? move() : note("it is already past submission");
+    } else if (input.expected != null && current !== input.expected && current !== input.to) {
+      const expected = input.expected;
+      event = conflict(`it was expected to be ${expected}`,
+        () => new StaleJobStatusError(input.jobId, expected, current));
+    } else if (current === input.to) {
+      event = move();
+    } else if (!isJobStatusTransitionAllowed(current, input.to, { correction })) {
+      event = conflict(`a move to ${input.to} is not allowed from it`,
+        () => new IllegalJobStatusTransitionError(input.jobId, current, input.to, correction));
+    } else {
+      event = move();
+    }
+    database.exec("RELEASE job_status_transition;");
+    return event;
+  } catch (error) {
+    database.exec("ROLLBACK TO job_status_transition;");
+    database.exec("RELEASE job_status_transition;");
+    throw error;
+  }
+}
+
+/**
+ * Moves a job to `toStatus` through `transitionJobStatus`.
+ * Since Track 220 a non-null `fromStatus` is the expected current status
+ * (compare-and-set), not just the event's from value; the allowed moves are
+ * the table in packages/domain job-status-machine.ts.
+ * It is lenient by default, for the run and submit paths: a stale or illegal
+ * move logs a note that keeps the observed status instead of throwing.
+ * Strict callers (manual and dashboard actions, recorded outcomes, the audit
+ * and corrections) pass `{ onConflict: "throw" }`.
+ * A SUBMITTED write never throws for a status reason in either mode.
+ */
 export function setJobStatus(
   database: DatabaseSync,
   jobId: string,
   fromStatus: JobPostingStatus | null,
   toStatus: JobPostingStatus,
-  detail?: string
+  detail?: string,
+  options: { correction?: boolean; onConflict?: JobStatusConflictMode } = {}
 ): ApplicationEvent {
-  const current = database.prepare("SELECT status FROM jobs WHERE id = ?").get(jobId) as
-    { status: JobPostingStatus } | undefined;
-  if (!current) throw new Error("The posting is unknown.");
-  database.prepare("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?")
-    .run(toStatus, new Date().toISOString(), jobId);
-  return logApplicationEvent(database, { jobId, fromStatus: fromStatus ?? current.status, toStatus, detail });
+  return transitionJobStatus(database, {
+    jobId,
+    to: toStatus,
+    detail,
+    expected: fromStatus,
+    correction: options.correction,
+    onConflict: options.onConflict ?? "note"
+  });
 }
 
 export type { ApplicationPackage, ResumeBullet, ResumeVariant, VerificationReport };

@@ -3,6 +3,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { getDatabase, persistNormalizedPosting, resolveProfileDataDirectory, setJobStatus } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 
 test("a selected GitHub list can be saved as a source without polling it", async ({ page }) => {
   await page.goto("/jobs");
@@ -38,7 +39,7 @@ test("skip, restore, and employer update work in the dashboard", async ({ page }
     technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture review state.");
+  setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW", "Fixture review state.");
 
   // Track 112: the two-click skip is on the application page; skipped postings and Restore are on Applications.
   await page.goto(`/applications/${jobId}`);

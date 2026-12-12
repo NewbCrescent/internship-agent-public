@@ -253,3 +253,18 @@ export function startDateSessionOption(options: readonly string[], window: Avail
   const fits = startDateSessionFits(options, window);
   return fits && fits.length === 1 ? fits[0]! : null;
 }
+
+/**
+ * (Track 211) Whether a Yes/No "Are you available to start (the internship) on <date> …?" names only start dates outside the
+ * saved availability window: at least one stated date (day, month, year) is read and every one lies before the saved start
+ * or after the saved end. A Yes would claim a start the saved answers do not give and a No is never chosen (Track 98), so the
+ * question is the candidate's. False when no date is read, a date does not parse, or the window is not one summer. Pure.
+ */
+export function startOnDateOutsideWindow(question: string, window: AvailabilityWindow | undefined): boolean {
+  const w = summerWindow(window);
+  if (!w) return false;
+  const startOn = START_ON_DATE.exec(key(question));
+  if (!startOn) return false;
+  const dates = [...startOn[1]!.matchAll(STATED_DAY)].map((m) => iso(Number(m[3]), monthOf(m[1]!), Number(m[2])));
+  return dates.length >= 1 && dates.every((d) => d !== null && (d < w.start || d > w.end));
+}

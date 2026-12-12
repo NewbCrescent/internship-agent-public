@@ -67,3 +67,4 @@ export * from "./icims-verification-mail";
 export * from "./icims-account-service";
 export * from "./standing-consent";
 export * from "./match-reevaluation";
+export * from "./job-status-audit";

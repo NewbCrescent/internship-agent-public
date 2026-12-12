@@ -95,7 +95,8 @@ export function prepareApplication(
     jobId,
     null,
     "PREPARING",
-    verdict === "NEEDS_REVIEW" && options.pursuedOnFit ? pursuedOnFitDetail(options.pursuedOnFit) : "Application preparation started."
+    verdict === "NEEDS_REVIEW" && options.pursuedOnFit ? pursuedOnFitDetail(options.pursuedOnFit) : "Application preparation started.",
+    { onConflict: "throw" }
   );
 
   const facts = getCurrentFacts(database, candidateId);
@@ -123,7 +124,7 @@ export function prepareApplication(
         .map((check) => check.reason),
       ...draft.missingFacts.map((key) => `Missing candidate fact: ${key}.`)
     ];
-    setJobStatus(database, jobId, null, "NEEDS_INPUT", reasons.join(" "));
+    setJobStatus(database, jobId, null, "NEEDS_INPUT", reasons.join(" "), { onConflict: "throw" });
     logApplicationEvent(database, {
       jobId,
       fromStatus: "PREPARING",
@@ -131,7 +132,7 @@ export function prepareApplication(
       detail: `Verification blocked the package: ${reasons.join(" ")}`
     });
   } else {
-    setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Verified package ready to apply.");
+    setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Verified package ready to apply.", { onConflict: "throw" });
   }
   const current = getCurrentPackage(database, jobId);
   if (!current) throw new Error("The package was not persisted.");
@@ -213,7 +214,7 @@ export function approveApplication(
   if (posting.status !== "READY_FOR_REVIEW") {
     throw new Error(`Only packages ready to apply can be approved; this one is ${posting.status.toLocaleLowerCase("en-US").replace("_", " ")}.`);
   }
-  setJobStatus(database, jobId, null, "APPROVED", "Candidate approved the verified package.");
+  setJobStatus(database, jobId, null, "APPROVED", "Candidate approved the verified package.", { onConflict: "throw" });
 }
 
 export function listJobEvents(jobId: string, database: DatabaseSync = getDatabase()) {
@@ -232,7 +233,7 @@ export function withdrawApplication(
   const posting = getJobPosting(database, jobId);
   if (!posting) throw new Error("The posting is unknown.");
   if (posting.status === "WITHDRAWN") throw new Error("The application is already withdrawn.");
-  setJobStatus(database, jobId, null, "WITHDRAWN", "Candidate withdrew the application.");
+  setJobStatus(database, jobId, null, "WITHDRAWN", "Candidate withdrew the application.", { onConflict: "throw" });
 }
 
 /** Queue entries the candidate may check off as manually applied. */

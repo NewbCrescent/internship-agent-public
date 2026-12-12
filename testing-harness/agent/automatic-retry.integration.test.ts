@@ -401,7 +401,7 @@ describe("retryAutomaticRun", () => {
     const dataDir = disposableDirectory("internship-agent-retry-data-");
     const { jobId, run } = await heldAutomaticRun(database, dataDir);
     syntheticHeldRun(database, { company: "Northstar Systems, Inc.", by: "pipeline", status: "submitted" });
-    syntheticHeldRun(database, { company: "NORTHSTAR SYSTEMS", by: "pipeline", status: "awaiting-approval" });
+    syntheticHeldRun(database, { company: "NORTHSTAR SYSTEMS", by: "pipeline", status: "submitting" });
 
     retryAutomaticRun(database, run.id, { reason: "fixed" });
     const next = await pass(database, dataDir, neverOpen);

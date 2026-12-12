@@ -51,7 +51,7 @@ export function persistOutcomeUpdate(
   database.exec("BEGIN IMMEDIATE;");
   try {
     if (stage === "INTERVIEW" || stage === "REJECTED" || stage === "OFFER" || stage === "WITHDRAWN") {
-      setJobStatus(database, jobId, null, stage, note ? `Candidate recorded ${stage.toLocaleLowerCase("en-US")}: ${note}` : `Candidate recorded ${stage.toLocaleLowerCase("en-US")}.`);
+      setJobStatus(database, jobId, null, stage, note ? `Candidate recorded ${stage.toLocaleLowerCase("en-US")}: ${note}` : `Candidate recorded ${stage.toLocaleLowerCase("en-US")}.`, { onConflict: "throw" });
     }
     if (stage !== "WITHDRAWN") saveOutcomeEvent(database, jobId, stage, note);
     database.exec("COMMIT;");

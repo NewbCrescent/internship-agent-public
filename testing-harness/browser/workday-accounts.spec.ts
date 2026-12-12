@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { getDatabase, persistNormalizedPosting, setJobStatus } from "@internship-agent/db";
+import { getDatabase, persistNormalizedPosting } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 
 test("the Workday accounts page lists sites with waiting applications and their sign-in state", async ({ page }) => {
   const database = getDatabase();
@@ -13,7 +14,7 @@ test("the Workday accounts page lists sites with waiting applications and their 
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture review state.");
+  setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW", "Fixture review state.");
   try {
     await page.goto("/");
     await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Workday accounts" }).click();

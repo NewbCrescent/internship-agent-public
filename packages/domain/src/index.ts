@@ -1,6 +1,7 @@
 export * from "./candidate";
 export * from "./profile";
 export * from "./candidate-facts";
+export * from "./education-completion";
 export * from "./self-identification-hold";
 export * from "./term-availability";
 export * from "./on-site-relocation";
@@ -9,6 +10,7 @@ export * from "./evidence";
 export * from "./github";
 export * from "./job";
 export * from "./job-posting";
+export * from "./job-status-machine";
 export * from "./posting-publication";
 export * from "./matching";
 export * from "./application";

@@ -38,7 +38,10 @@ export type IcimsSiteInput = {
   jobId: string;
   company: string;
   applicationUrl: string;
-  candidate: { email?: string | null; legalFirstName?: string | null; legalLastName?: string | null; phone?: string | null } | null;
+  candidate: {
+    email?: string | null; legalFirstName?: string | null; legalLastName?: string | null; phone?: string | null;
+    addressRegion?: string | null; addressCountry?: string | null;
+  } | null;
   runtime: IcimsAccountRuntime | null;
   standing: StandingConsentSettings;
   mode: "start" | "continue" | "submit";
@@ -111,7 +114,8 @@ export function icimsSteppedSite(input: IcimsSiteInput): SteppedSite {
             database: input.database, jobId: input.jobId, applicationUrl: input.applicationUrl, company: input.company,
             candidate: {
               email: input.candidate?.email, legalFirstName: input.candidate?.legalFirstName,
-              legalLastName: input.candidate?.legalLastName, phone: input.candidate?.phone
+              legalLastName: input.candidate?.legalLastName, phone: input.candidate?.phone,
+              addressRegion: input.candidate?.addressRegion, addressCountry: input.candidate?.addressCountry
             },
             runtime, acceptDataConsent: input.standing.acceptDataConsent, signAttestations: input.standing.signAttestations,
             handOff: icimsChallengeHandOff(page), signInOnly: true

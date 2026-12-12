@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New Application | Software Intern | Fixture Defense Careers</title>
+<style>
+  .react-select { position: relative; }
+  .react-select__control { position: relative; display: flex; border: 1px solid #888; min-height: 34px; width: 320px; }
+  .react-select__value-container { position: relative; flex: 1; display: grid; }
+  .react-select__placeholder { position: absolute; inset: 0; z-index: 1; background: #fff; padding: 6px; }
+  .react-select__single-value { padding: 6px; }
+  .react-select__input { width: 4px; min-width: 2px; border: 0; }
+  .react-select__menu { position: absolute; top: 100%; left: 0; width: 320px; background: #fff; border: 1px solid #888; z-index: 9999; max-height: 240px; overflow-y: auto; }
+  .react-select__option { padding: 4px 8px; cursor: pointer; }
+  .hide-at-sm-block { display: none; }
+  .col-1-1, .col-md-1-1 { margin: 24px 0 12px; }
+</style>
+</head>
+<body>
+  <!--
+    (Track 211) Reduced from a read-only render of a live Pinpoint application form on 2026-12-11 (markup, ids, classes,
+    labels); the list behaviour and the placeholder covering the input are modelled (the live page's placeholder intercepted
+    Playwright's click on the input). Every name, host, and value is fictional ("Fixture Defense").
+    Pinpoint draws each list twice: a react-select (shown) and a nameless `<select class="hide-at-sm-block">` copy shown only
+    on small screens, in the same parent block. The State react-select input and its copy share one id. The opened menu draws
+    its options as `div.react-select__option#react-select-N-option-i` with no role="option".
+  -->
+  <h1>Software Intern</h1>
+  <form action="#" onsubmit="return false">
+    <div class="col-1-1" id="address-country">
+      <label class="external-form__label">Country</label>
+      <div class="react-select css-fx-container" data-key="country" data-instance="2">
+        <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__single-value">United States</div><div class="react-select__input-container"><input class="react-select__input" id="application_form[application][country]" role="combobox" type="text" autocomplete="off" aria-autocomplete="list" aria-expanded="false" value=""></div></div><div class="react-select__indicators"><span>▾</span></div></div>
+        <input name="application_form[application][country]" type="hidden" value="US">
+      </div>
+      <select class="hide-at-sm-block" id="application_form[application][country]"><option value="">Select...</option><option value="US">United States</option><option value="CA">Canada</option></select>
+    </div>
+
+    <div class="col-1-1">
+      <label class="external-form__label" for="address2">City</label>
+      <input id="address2" name="application_form[application][address2]" placeholder="City" type="text">
+    </div>
+
+    <div class="col-1-1">
+      <label class="external-form__label external-form__label--required">State</label>
+      <div class="react-select css-fx-container" data-key="town" data-instance="3">
+        <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-3-placeholder">State</div><div class="react-select__input-container"><input class="react-select__input" id="application_form[application][town]" role="combobox" type="text" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-describedby="react-select-3-placeholder" value=""></div></div><div class="react-select__indicators"><span>▾</span></div></div>
+        <input name="application_form[application][town]" type="hidden" value="">
+      </div>
+      <select class="hide-at-sm-block" id="application_form[application][town]"><option value="">Select...</option><option>Alabama</option><option>California</option><option>New Jersey</option><option>Virginia</option></select>
+    </div>
+
+    <div class="col-md-1-1">
+      <div>
+        <div class="pad-v-3">
+          <label class="external-form__label" for="application_form_application_answers_attributes_21_text_answer"><span>If you do not currently live within commuting distance of the Fixture Defense office for this position, are you willing to relocate?</span></label>
+          <div class="react-select hide-sm-block css-fx-container" data-key="relocate" data-instance="14">
+            <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-14-placeholder">Select...</div><div class="react-select__input-container"><input class="react-select__input" id="application_form_application_answers_attributes_21_text_answer" role="combobox" type="text" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-label="If you do not currently live within commuting distance of the Fixture Defense office for this position, are you willing to relocate?" aria-describedby="react-select-14-placeholder" value=""></div></div><div class="react-select__indicators"><span>▾</span></div></div>
+          </div>
+          <input type="hidden" name="selectBox" value="">
+          <select class="hide-at-sm-block" id="application_form_application_answers_attributes_21_mobile_select" aria-label="If you do not currently live within commuting distance of the Fixture Defense office for this position, are you willing to relocate?"><option value="">Select...</option><option>I currently live within commuting distance of the Fixture Defense office for this position.</option><option>I am willing to relocate.</option><option>I am not willing to relocate.</option></select>
+          <input type="hidden" name="application_form[application][answers_attributes][21][title]" value="If you do not currently live within commuting distance of the Fixture Defense office for this position, are you willing to relocate?">
+        </div>
+      </div>
+    </div>
+
+    <div class="col-md-1-1">
+      <label class="external-form__label" for="application_form_equality_monitoring_disability_status">Disability Status</label>
+      <div>
+        <div class="react-select hide-sm-block css-fx-container" id="application_form_equality_monitoring_Disability Status" data-key="disability" data-instance="10">
+          <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-10-placeholder">Select...</div><input class="css-1hac4vs-dummyInput" id="application_form_equality_monitoring_disability_status" inputmode="none" aria-readonly="true" role="combobox" aria-expanded="false" aria-describedby="react-select-10-placeholder" value=""></div><div class="react-select__indicators"><span>▾</span></div></div>
+        </div>
+        <input type="hidden" name="application_form[equality_monitoring_options][]" value="">
+        <select class="hide-at-sm-block" id="application_form_equality_monitoring_Disability Status"><option value="">Select...</option><option>Yes, I have a disability, or have had one in the past</option><option>No, I do not have a disability and have not had one in the past</option><option>I do not want to answer</option></select>
+      </div>
+    </div>
+  </form>
+  <script>
+    (() => {
+      window.fixture = { values: { country: "United States", town: null, relocate: null, disability: null } };
+      const OPTIONS = {
+        country: ["United States", "Canada"],
+        town: ["Alabama", "California", "New Jersey", "Virginia"],
+        relocate: [
+          "I currently live within commuting distance of the Fixture Defense office for this position.",
+          "I am willing to relocate.",
+          "I am not willing to relocate."
+        ],
+        disability: [
+          "Yes, I have a disability, or have had one in the past",
+          "No, I do not have a disability and have not had one in the past",
+          "I do not want to answer"
+        ]
+      };
+      const closeMenus = () => document.querySelectorAll(".react-select__menu").forEach((menu) => menu.remove());
+      document.addEventListener("mousedown", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target || target.closest(".react-select__option")) return;
+        const control = target.closest(".react-select__control");
+        if (!control) {
+          if (!target.closest(".react-select")) closeMenus();
+          return;
+        }
+        const container = control.closest(".react-select");
+        const open = container.querySelector(".react-select__menu");
+        closeMenus();
+        if (open) return;
+        event.preventDefault();
+        const instance = container.getAttribute("data-instance");
+        const menu = document.createElement("div");
+        menu.className = "react-select__menu";
+        const list = document.createElement("div");
+        list.className = "react-select__menu-list";
+        OPTIONS[container.getAttribute("data-key")].forEach((text, index) => {
+          const option = document.createElement("div");
+          option.className = "react-select__option";
+          option.id = `react-select-${instance}-option-${index}`;
+          option.textContent = text;
+          list.appendChild(option);
+        });
+        menu.appendChild(list);
+        container.appendChild(menu);
+      });
+      document.addEventListener("click", (event) => {
+        const option = event.target instanceof Element ? event.target.closest(".react-select__option") : null;
+        if (!option) return;
+        const container = option.closest(".react-select");
+        const values = container.querySelector(".react-select__value-container");
+        container.querySelector(".react-select__placeholder")?.remove();
+        const input = container.querySelector('[role="combobox"]');
+        input?.removeAttribute("aria-describedby");
+        values.querySelector(".react-select__single-value")?.remove();
+        const shown = document.createElement("div");
+        shown.className = "react-select__single-value";
+        shown.textContent = option.textContent;
+        values.insertBefore(shown, values.firstChild);
+        const hidden = container.parentElement.querySelector('input[type="hidden"]');
+        if (hidden) hidden.value = option.textContent;
+        window.fixture.values[container.getAttribute("data-key")] = option.textContent;
+        closeMenus();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenus();
+      });
+    })();
+  </script>
+</body>
+</html>

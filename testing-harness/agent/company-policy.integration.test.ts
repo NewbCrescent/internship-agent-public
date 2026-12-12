@@ -26,6 +26,7 @@ import {
   seedDevelopmentData,
   updateBrowserRun
 } from "@internship-agent/db";
+import { companyRunLimitReason, companySubmitCapReason } from "@internship-agent/domain";
 import type { ApplicationProfile, BrowserField, BrowserRun, FillDecision } from "@internship-agent/domain";
 import type { BrowserPage, RawControl } from "@internship-agent/browser";
 import {
@@ -35,6 +36,7 @@ import {
   companyStanding,
   confirmRunAts,
   evaluateAndPersistMatch,
+  NOT_STARTED_PREFIX,
   pipelineSettings,
   prepareApplication,
   savePostSubmitEvidence,
@@ -52,7 +54,7 @@ import { WORKDAY_NOT_REVIEW_NOTE } from "../../packages/agent/src/unsubmitted-ev
 
 /**
  * Per-company limits in the automatic pipeline: the company cap (the agent's
- * submitted and in-flight applications per target term) and one graduation
+ * sent or possibly sent applications per target term, and its unsent runs per company, Track 217) and one graduation
  * profile per company. Disposable SQLite and data directories; no browser, no network.
  */
 
@@ -324,13 +326,13 @@ describe("company cap", () => {
     database.close();
   });
 
-  it("counts the agent's submitted and in-flight applications, and frees the slot when a run is cancelled", async () => {
+  it("counts the agent's submitted and submitting applications, and frees the slot when a run is cancelled", async () => {
     const database = disposableDatabase();
     const dataDir = disposableDataDir();
     const jobId = seededJob(database);
     automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
     const { run } = automaticApplication(database, {
-      companyName: "Northstar Systems", sourceUrl: "https://example.test/history/2", runStatus: "awaiting-approval"
+      companyName: "Northstar Systems", sourceUrl: "https://example.test/history/2", runStatus: "submitting"
     });
 
     const capped = await pass(database, dataDir, on, neverOpen);
@@ -401,7 +403,7 @@ describe("company cap", () => {
     database.close();
   });
 
-  it("gives the company's last slot to the posting with the higher AI fit", async () => {
+  it("starts the posting with the higher AI fit first; runs waiting at the submit step take no slot (Track 217)", async () => {
     const database = disposableDatabase();
     const dataDir = disposableDataDir();
     const jobId = seededJob(database);
@@ -411,8 +413,8 @@ describe("company cap", () => {
     automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
     const report = await pass(database, dataDir, on, async () => fakePage());
     expect(report.prepared.map((entry) => entry.jobId).sort()).toEqual([jobId, better].sort());
-    expect(report.started).toEqual([{ jobId: better, runStatus: "awaiting-approval" }]);
-    expect(report.skipped).toEqual([{ jobId, reasons: [CAP_REASON] }]);
+    expect(report.started).toEqual([{ jobId: better, runStatus: "awaiting-approval" }, { jobId, runStatus: "awaiting-approval" }]);
+    expect(report.skipped).toEqual([]);
     database.close();
   });
 
@@ -434,7 +436,7 @@ describe("company cap", () => {
     const report = await pass(database, dataDir, policy, openPage);
     expect(report.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
     expect(report.submitted).toEqual([]);
-    expect(report.held[0]!.reasons).toContain(CAP_REASON);
+    expect(report.held[0]!.reasons).toContain(companySubmitCapReason("Northstar Systems", 2));
     expect(flag.clicked).toBe(false);
     database.close();
   });
@@ -519,6 +521,7 @@ describe("company cap", () => {
     expect(holds.find((hold) => hold.runId === blocked.id)?.reason).toBe("manual-challenge");
     expect(holds.find((hold) => hold.runId === neverClicked.id)?.reason).toBe("automation-fault");
     expect(companyStanding(database, jobId)?.applications).toBe(0);
+    expect(companyStanding(database, jobId)?.unsent).toBe(0);
 
     const possible = failedApproved(3);
     expect(refreshApplicationHolds(database, dataDir).find((hold) => hold.runId === possible.id)?.reason).toBe("possible-submission");
@@ -540,6 +543,131 @@ describe("company cap", () => {
     const report = await pass(database, dataDir, on, async () => fakePage());
     expect(report.started).toEqual([{ jobId: clone, runStatus: "awaiting-approval" }]);
     expect(report.skipped).toEqual([]);
+    database.close();
+  });
+});
+
+describe("Track 217: the cap counts what was sent; runs waiting on you do not block starts", () => {
+  const notes = (database: DatabaseSync, jobId: string) =>
+    eventsStarting(database, jobId, NOT_STARTED_PREFIX).map((event) => event.detail);
+
+  it("starts while the company's other automatic runs wait on your answers or at the submit step", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1", runStatus: "paused-needs-input" });
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/2", runStatus: "awaiting-approval" });
+    expect(companyStanding(database, jobId)).toMatchObject({ applications: 0, unsent: 2 });
+    const report = await pass(database, dataDir, on, async () => fakePage());
+    expect(report.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(report.skipped).toEqual([]);
+    database.close();
+  });
+
+  it("counts an approved run toward the cap", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
+    const { run } = automaticApplication(database, {
+      companyName: "Northstar Systems", sourceUrl: "https://example.test/history/2", runStatus: "awaiting-approval"
+    });
+    updateBrowserRun(database, run.id, { submissionApprovedAt: new Date().toISOString() });
+    expect(companyStanding(database, jobId)).toMatchObject({ applications: 2, unsent: 0 });
+    const report = await pass(database, dataDir, on, neverOpen);
+    expect(report.skipped).toEqual([{ jobId, reasons: [CAP_REASON] }]);
+    database.close();
+  });
+
+  it("limits a company to its open slots plus two unsent automatic runs, noted once", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    const paused = [1, 2, 3, 4].map((index) => automaticApplication(database, {
+      companyName: "Northstar Systems", sourceUrl: `https://example.test/history/${index}`, runStatus: "paused-needs-input"
+    }));
+    const reason = companyRunLimitReason("Northstar Systems", 4, 2, 0);
+
+    const first = await pass(database, dataDir, on, neverOpen);
+    expect(first.started).toEqual([]);
+    expect(first.skipped).toEqual([]);
+    expect(first.notStarted).toEqual([{ jobId, reason }]);
+    expect(notes(database, jobId)).toEqual([NOT_STARTED_PREFIX + reason]);
+    expect(eventsStarting(database, jobId, "Company cap: ")).toEqual([]);
+
+    const second = await pass(database, dataDir, on, neverOpen);
+    expect(second.notStarted).toEqual([]);
+    expect(notes(database, jobId)).toEqual([NOT_STARTED_PREFIX + reason]);
+    expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
+
+    updateBrowserRun(database, paused[0]!.run.id, { status: "cancelled" });
+    const freed = await pass(database, dataDir, on, async () => fakePage());
+    expect(freed.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    database.close();
+  });
+
+  it("counts one sent application against the unsent-run limit", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
+    const paused = [2, 3, 4].map((index) => automaticApplication(database, {
+      companyName: "Northstar Systems", sourceUrl: `https://example.test/history/${index}`, runStatus: "paused-needs-input"
+    }));
+
+    const limited = await pass(database, dataDir, on, neverOpen);
+    expect(limited.notStarted).toEqual([{ jobId, reason: companyRunLimitReason("Northstar Systems", 3, 2, 1) }]);
+
+    updateBrowserRun(database, paused[0]!.run.id, { status: "cancelled" });
+    const freed = await pass(database, dataDir, on, async () => fakePage());
+    expect(freed.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    database.close();
+  });
+
+  it("does not count runs waiting on you at the submit step", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    strongFit(database, jobId, 86);
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
+    const flag = { clicked: false };
+    let calls = 0;
+    const openPage: PageFactory = async () => {
+      calls += 1;
+      if (calls === 1) {
+        for (const index of [2, 3]) {
+          automaticApplication(database, {
+            companyName: "Northstar Systems", sourceUrl: `https://example.test/history/${index}`, runStatus: "paused-needs-input"
+          });
+        }
+      }
+      return fakePage({ submitted: flag });
+    };
+    const report = await pass(database, dataDir, policy, openPage);
+    expect(report.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(report.held.flatMap((entry) => entry.reasons).some((reason) => reason.startsWith("Company cap: "))).toBe(false);
+    database.close();
+  });
+
+  it("holds the third automatic submission at the submit step", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    strongFit(database, jobId, 86);
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/1" });
+    automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/2", runStatus: "paused-needs-input" });
+    const flag = { clicked: false };
+    let calls = 0;
+    const openPage: PageFactory = async () => {
+      calls += 1;
+      if (calls === 1) automaticApplication(database, { companyName: "Northstar Systems", sourceUrl: "https://example.test/history/3" });
+      return fakePage({ submitted: flag });
+    };
+    const report = await pass(database, dataDir, policy, openPage);
+    expect(report.started).toEqual([{ jobId, runStatus: "awaiting-approval" }]);
+    expect(report.submitted).toEqual([]);
+    expect(report.held[0]!.reasons).toContain(companySubmitCapReason("Northstar Systems", 2));
+    expect(flag.clicked).toBe(false);
     database.close();
   });
 });
@@ -611,6 +739,31 @@ describe("one graduation profile per company", () => {
     const again = await pass(database, dataDir, on, neverOpen);
     expect(again.stopped).toEqual([]);
     expect(again.started).toEqual([]);
+    database.close();
+  });
+
+  it("keeps one graduation profile now that runs waiting on you no longer hold the cap", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = seededJob(database);
+    database.prepare("UPDATE jobs SET application_type = 'EXTERNAL_ATS' WHERE id = ?").run(jobId);
+    graduationFacts(database);
+    storeCandidateDocument({ kind: "transcript", label: "Transcript", originalName: "t.pdf", bytes: PDF_BYTES }, { database, dataDir });
+    for (const index of [1, 2]) {
+      const earlier = historyJob(database, { companyName: "Northstar Systems", status: "APPLYING", sourceUrl: `https://example.test/history/${index}` });
+      startedRun(database, earlier, { by: "pipeline", status: "paused-needs-input", applicationProfile: "default" });
+    }
+
+    const page = fakePage({ controls: TRANSCRIPT_CONTROLS });
+    const report = await pass(database, dataDir, on, async () => page);
+    expect(report.started).toEqual([]);
+    expect(report.stopped).toHaveLength(1);
+    expect(report.stopped[0]!.reason).toContain("already received your 2028 profile");
+    expect(report.stopped[0]!.reason).toContain("2029 profile");
+    expect(page.filled.size).toBe(0);
+    expect(page.uploads.size).toBe(0);
+    expect(listBrowserRuns(database, jobId)).toEqual([]);
+    expect(statusOf(database, jobId)).toBe("READY_FOR_REVIEW");
     database.close();
   });
 

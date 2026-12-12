@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
-  getDatabase, logApplicationEvent, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, saveVerificationReport, setJobStatus
+  getDatabase, logApplicationEvent, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, saveVerificationReport
 } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import type { PauseRecord } from "@internship-agent/domain";
 
 /**
@@ -34,7 +35,7 @@ function seedHeldByCaptcha(company: string, unique: string, updatedAt: string, p
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, "APPLYING", "Fixture applying state.");
+  setFixtureJobStatus(database, jobId, "APPLYING", "Fixture applying state.");
   const packageId = randomUUID();
   saveApplicationPackage(database, { id: packageId, jobId, createdAt: updatedAt, summary: "Fixture", answers: [], bullets: [], claims: [] });
   saveBrowserRun(database, {
@@ -66,7 +67,7 @@ function seedIcimsAccountHold(company: string, unique: string): string {
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture ready state.");
+  setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW", "Fixture ready state.");
   const packageId = randomUUID();
   const verifiedAt = new Date().toISOString();
   saveApplicationPackage(database, { id: packageId, jobId, createdAt: verifiedAt, summary: "Fixture", answers: [], bullets: [], claims: [] });

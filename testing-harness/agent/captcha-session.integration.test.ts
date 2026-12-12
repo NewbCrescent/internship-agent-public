@@ -25,6 +25,7 @@ import {
   updateBrowserRun
 } from "@internship-agent/db";
 import { AUTO_SUBMIT_EVENT, standingConsentSettings, type BrowserRun, type PauseRecord } from "@internship-agent/domain";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import {
   isChallengeFrameSource,
   recognizeFields,
@@ -687,6 +688,54 @@ describe("a CAPTCHA session", () => {
     expect(timeline.at(-1)).toBe(`${CAPTCHA_SESSION_ENDED_PREFIX}Submitted; the site confirmed it.`);
     expect(readPipelineLock(dataDir)).toBeNull();
     expect(await relayCaptchaInput(started.id, [press(INSIDE)])).toBeNull();
+    database.close();
+  });
+
+  it("on the form after a concurrent status change: the session does not throw, cancels the held run, and logs the kept status (Track 220)", async () => {
+    const { database, dataDir } = workspace();
+    const { jobId, run: held } = await onFormHold(database, dataDir);
+    // A hold is listed only while the job is APPLYING, so another writer moves the job after the session's hold checks,
+    // just as the session cancels the held run: its APPLYING → READY_FOR_REVIEW write is then stale.
+    let moved = false;
+    const racing = new Proxy(database, {
+      get(target, property) {
+        if (property === "prepare") {
+          return (sql: string) => {
+            if (!moved && /UPDATE\s+browser_runs/i.test(sql)) {
+              moved = true;
+              setFixtureJobStatus(target, jobId, "APPROVED", "Fixture: concurrent change.");
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value: unknown = Reflect.get(target, property, target);
+        return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      }
+    });
+    const state = scene("before");
+    const started = startCaptchaSession(jobId, sessionOptions(racing, dataDir, scenePages(state)));
+
+    // A throw from the status write would end the session as failed before the challenge.
+    const reached = await until(() => {
+      const view = currentCaptchaSession();
+      return view?.phase === "challenge" || view?.phase === "finished" ? view : null;
+    }, "the challenge");
+    expect(reached.outcome).toBeNull();
+    expect(reached.phase).toBe("challenge");
+    expect(moved).toBe(true);
+    expect(listBrowserRuns(database, jobId).find((entry) => entry.id === held.id)?.status).toBe("cancelled");
+    const kept = listApplicationEvents(database, jobId)
+      .filter((event) => event.fromStatus === "APPROVED" && event.toStatus === "APPROVED" && event.detail?.startsWith("CAPTCHA session: the run held"));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.detail!.startsWith("CAPTCHA session: the run held by a CAPTCHA was cancelled")).toBe(true);
+    expect(kept[0]!.detail).toContain("Status left at APPROVED");
+    expect(await relayCaptchaInput(started.id, [press(INSIDE), release(INSIDE)])).toEqual({ accepted: 2, refused: [] });
+
+    const done = await waitForCaptchaSession(started.id);
+    expect(done.phase).toBe("finished");
+    expect(done.outcome).toEqual({ result: "submitted", text: "Submitted; the site confirmed it." });
+    expect(statusOf(database, jobId)).toBe("SUBMITTED");
+    expect(details(database, jobId).some((detail) => /StaleJobStatusError|IllegalJobStatusTransitionError|status changed: expected|cannot move from/.test(detail))).toBe(false);
     database.close();
   });
 

@@ -25,3 +25,4 @@ export * from "./question-alias-repository";
 export * from "./coursework-repository";
 export * from "./application-hold-repository";
 export * from "./scoreboard-repository";
+export * from "./job-status-audit-repository";

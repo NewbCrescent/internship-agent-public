@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
-import { getDatabase, listBrowserRuns, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun, setJobStatus } from "@internship-agent/db";
+import { getDatabase, listBrowserRuns, persistNormalizedPosting, saveApplicationPackage, saveBrowserRun } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import type { PauseRecord } from "@internship-agent/domain";
 
 /**
@@ -28,7 +29,7 @@ function seedHeldApplication(company: string, unique: string, updatedAt: string,
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Fixture review state.");
+  setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW", "Fixture review state.");
   const packageId = randomUUID();
   saveApplicationPackage(database, { id: packageId, jobId, createdAt: updatedAt, summary: "Fixture", answers: [], bullets: [], claims: [] });
   saveBrowserRun(database, {

@@ -182,7 +182,8 @@ export function normalizeStopReason(detail: string, companyName?: string): { key
 const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|detection|protection)|verify you are human|are you a robot|cloudflare|security check|safeguard/i;
 
 // Track 133: an iCIMS consent box that bundles a marketing opt-in (never accepted) is the candidate's choice to apply by hand, not a fix.
-const CANDIDATE_STOP = /\bmarketing opt-in the agent never accepts\b/i;
+// Track 213: an iCIMS residency box the saved address does not settle waits for the candidate's address, not a fix.
+const CANDIDATE_STOP = /\bmarketing opt-in the agent never accepts\b|\byour saved address does not answer it\b/i;
 // Track 153: a page that offers only sign-in choices (Microsoft Careers' apply page) waits for the candidate's own sign-in; the agent never signs in to third-party accounts.
 const SIGN_IN_STOP = /\bthe page shows only sign-in choices\b/i;
 

@@ -862,3 +862,109 @@ describe("iCIMS's account step on an automatic run", () => {
     database.close();
   });
 });
+
+describe("iCIMS's residency box on the email step (Track 213)", () => {
+  // Track 213 (markup captured 2026-12-11 at two iCIMS career sites; the state, the law's name, and the host fictional):
+  // iCIMS's residency box (#eu_resident) is answered from the saved address; checking it reveals a CCPA notice above a bare "I accept".
+  const HOST = "careers-fixture-residency.icims.com";
+  const LOGIN = `https://${HOST}/jobs/9002/intern/login?in_iframe=1`;
+  const RESIDENCY_LABEL = "If you are a Colorado resident, please check this box";
+  const RESIDENCY_DESC = "Indicate whether or not you are a Colorado resident.";
+  const CCPA_STATEMENT = "Colorado residents please click on this link to receive an important Notice regarding the Fixture State Consumer Privacy Act. I accept";
+  const loginControls: RawControl[] = [
+    { tag: "input", type: "email", id: "email", label: "Email", required: true },
+    { tag: "input", type: "checkbox", id: "eu_resident", label: RESIDENCY_LABEL, required: true },
+    { tag: "input", type: "submit", label: "Next" }
+  ];
+
+  /** A fake email step that asks the residency decision first, then (when checked) the revealed CCPA box, the way iCIMS's page does. */
+  function residencyPage() {
+    const page = fakePage({ url: LOGIN, title: "Fixture Robotics Careers", controls: loginControls, body: `Enter Your Information\nEmail\n${RESIDENCY_LABEL}\nSoftware Powered by iCIMS` });
+    const state = { screen: "email" as IcimsAccountScreen, creates: 0, typed: [] as string[] };
+    const icims: IcimsAccountSteps = {
+      screen: async () => state.screen,
+      submitEmail: async (email, accept, _wait, residency) => {
+        const decision = residency ? residency({ label: RESIDENCY_LABEL, description: RESIDENCY_DESC }) : null;
+        if (decision === null) return { accepted: [], result: "residency-unknown", label: RESIDENCY_LABEL };
+        const answered = [{ label: RESIDENCY_LABEL, checked: decision === "check" }];
+        if (decision === "check" && !accept(CCPA_STATEMENT, { label: "I accept", wholeBlock: true })) {
+          return { accepted: [], result: "consent-needed", statement: CCPA_STATEMENT };
+        }
+        state.typed.push(email);
+        state.screen = "create";
+        return { accepted: decision === "check" ? [CCPA_STATEMENT] : [], residency: answered, result: "next", screen: "create" };
+      },
+      createProfile: async (input: IcimsProfileInput, _accept, beforeSubmit) => {
+        beforeSubmit();
+        state.typed.push(input.firstName, input.lastName);
+        state.creates += 1;
+        state.screen = "application";
+        page.state.body = `Candidate Profile\nAddress\nResume\nNext`;
+        return { accepted: [], result: "next", screen: "application" };
+      },
+      signIn: async () => ({ accepted: [], result: "no-answer" }),
+      openInNewTab: async () => {},
+      goto: async () => {}
+    };
+    return Object.assign(page, { icims, icimsState: state });
+  }
+
+  /** Fictional legal names and a fictional saved address. */
+  function saveResidentProfile(database: DatabaseSync, addressRegion: string | undefined, addressCountry: string | undefined) {
+    saveCandidate(database, LOCAL_CANDIDATE_ID, {
+      fullName: "Jordan Rivera", email: EMAIL, legalFirstName: "Jordan", legalLastName: "Rivera",
+      ...(addressRegion !== undefined ? { addressRegion } : {}), ...(addressCountry !== undefined ? { addressCountry } : {})
+    });
+  }
+
+  const run = (database: DatabaseSync, jobId: string, page: BrowserPage, file: string, standingConsent: StandingConsentSettings) => startBrowserRun(jobId, LOGIN, {
+    database, dataDir: disposableDataDir(), voiceDrafter: null, renderPdf: async () => ({ pages: 1 }), openPage: async () => page,
+    automatic: true, icimsAccounts: { email: EMAIL, file, mailbox: null }, standingConsent
+  });
+  const accountsFile = () => join(disposableDataDir(), "config", "icims-accounts.json");
+
+  it("checks the box for a saved address in the state it names, logs it, and accepts the revealed CCPA notice under the data-consent setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveResidentProfile(database, "Colorado", "United States");
+    const file = accountsFile();
+    const page = residencyPage();
+    await expect(run(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    const events = eventDetails(database, jobId);
+    expect(events).toContain(`Answered iCIMS's residency box "${RESIDENCY_LABEL}" from your saved address: checked (iCIMS email step at ${HOST}).`);
+    expect(events).toContain(`Accepted data consent: '${CCPA_STATEMENT}' (iCIMS email step at ${HOST})`);
+    database.close();
+  });
+
+  it("leaves the box unchecked for a saved address in another state and accepts nothing", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveResidentProfile(database, "Texas", "United States");
+    const file = accountsFile();
+    const page = residencyPage();
+    await expect(run(database, jobId, page, file, DATA)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    const events = eventDetails(database, jobId);
+    expect(events).toContain(`Answered iCIMS's residency box "${RESIDENCY_LABEL}" from your saved address: left unchecked (iCIMS email step at ${HOST}).`);
+    expect(events.some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("holds the host as a profile gap when the saved address does not settle the box, typing nothing", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveResidentProfile(database, undefined, "United States");
+    const file = accountsFile();
+    const page = residencyPage();
+    const stopped = run(database, jobId, page, file, DATA);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/your saved address does not answer it/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("profile");
+    expect(page.icimsState.typed).toEqual([]);
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Answered iCIMS's residency box"))).toBe(false);
+    database.close();
+  });
+});

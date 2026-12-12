@@ -1,5 +1,6 @@
 import { highestEducationEnrolledInstruction } from "./candidate-facts";
 import { isDeclineOption } from "./decline-option";
+import { educationCompletionOption, educationCompletionQuestion } from "./education-completion";
 import { booleanOption } from "./standard-answers";
 import { startDateSessionOption, type AvailabilityWindow } from "./term-availability";
 
@@ -957,6 +958,19 @@ export function factOption(key: string, value: boolean | string, options: readon
     return option ? { option, reason: `Your saved number of previous internships falls in "${option}".` } : null;
   }
   if (key === "highest_education_completed" && typeof value === "string") {
+    // (Track 216) "Do you have a high school diploma or GED?" and "Have you completed your undergraduate or graduate degree?".
+    const completion = context.question ? educationCompletionQuestion(context.question) : null;
+    if (completion) {
+      const option = educationCompletionOption(completion, value, options, { graduationAhead: context.graduationAhead === true, degreeLevel: context.degreeLevel ?? null });
+      return option
+        ? {
+            option,
+            reason: completion === "high_school"
+              ? "Your saved highest level of education completed is a high-school diploma or higher."
+              : "Your saved highest level of education completed is a high-school diploma, your degree is a bachelor's still in progress, and your graduation date is ahead."
+          }
+        : null;
+    }
     const option = highestEducationOption(value, options, context.graduationAhead === true, { question: context.question, enrolled: context.enrolled === true });
     if (!option) return null;
     return {

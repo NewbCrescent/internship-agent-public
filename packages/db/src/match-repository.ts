@@ -1,9 +1,12 @@
 import type { DatabaseSync } from "node:sqlite";
 
+import { transitionJobStatus } from "./application-repository";
 import {
   eligibilityFindingSchema,
   fitReasonSchema,
   jobMatchReportSchema,
+  jobStatusAfterMatch,
+  matchStatusForVerdict,
   matchVerdictSchema,
   type EligibilityFinding,
   type FitReason,
@@ -25,21 +28,25 @@ type MatchRow = {
 
 /** The job status a saved verdict moves its posting to: QUALIFIED, NOT_QUALIFIED, or ANALYZING for NEEDS_REVIEW. */
 export function statusForVerdict(verdict: MatchVerdict): JobPostingStatus {
-  return verdict === "QUALIFIED" ? "QUALIFIED" : verdict === "NOT_QUALIFIED" ? "NOT_QUALIFIED" : "ANALYZING";
+  return matchStatusForVerdict(verdict);
 }
 
 /**
- * Match reports are replaced on every evaluation, in the same transaction
- * that moves the job into QUALIFIED, NOT_QUALIFIED, or ANALYZING. A
- * NEEDS_REVIEW verdict leaves the posting in ANALYZING: unknown facts pause
- * the workflow instead of deciding it.
+ * Match reports are replaced on every evaluation. In the same transaction the
+ * job's status follows `jobStatusAfterMatch` (Track 220): a job still in
+ * matching moves to QUALIFIED, NOT_QUALIFIED, or ANALYZING (NEEDS_REVIEW
+ * pauses the workflow instead of deciding it); a prepared job before any run
+ * leaves the ready queue only on a NOT_QUALIFIED verdict; a job in a browser
+ * run, submitted, or settled never moves. A status move goes through
+ * `transitionJobStatus` and is logged as an event (`options.detail`, or no
+ * detail); `options.detail` with no move logs a same-status event.
  */
 export function saveJobMatch(
   database: DatabaseSync,
-  report: JobMatchReport
+  report: JobMatchReport,
+  options: { detail?: string } = {}
 ): JobMatchReport {
   const parsed = jobMatchReportSchema.parse(report);
-  const status = statusForVerdict(parsed.verdict);
 
   database.exec("BEGIN IMMEDIATE;");
   try {
@@ -65,8 +72,21 @@ export function saveJobMatch(
       parsed.evaluatedAt
     );
     database.prepare("UPDATE job_matches SET scoring_version = ? WHERE job_id = ?").run(parsed.scoringVersion, parsed.jobId);
-    database.prepare("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?")
-      .run(status, parsed.evaluatedAt, parsed.jobId);
+    const row = database.prepare("SELECT status FROM jobs WHERE id = ?").get(parsed.jobId) as
+      { status: JobPostingStatus } | undefined;
+    if (!row) throw new Error("The posting is unknown.");
+    const next = jobStatusAfterMatch(row.status, parsed.verdict);
+    if (next !== row.status || options.detail) {
+      transitionJobStatus(database, {
+        jobId: parsed.jobId,
+        to: next,
+        expected: row.status,
+        detail: options.detail ?? null,
+        at: parsed.evaluatedAt
+      });
+    } else {
+      database.prepare("UPDATE jobs SET updated_at = ? WHERE id = ?").run(parsed.evaluatedAt, parsed.jobId);
+    }
     database.exec("COMMIT;");
   } catch (error) {
     database.exec("ROLLBACK;");

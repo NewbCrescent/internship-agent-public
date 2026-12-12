@@ -44,7 +44,7 @@ import type { VoiceDrafter } from "./voice-drafting";
 import type { VerificationMailboxFactory } from "./workday-verification-mail";
 import { AUTO_SUBMIT_EVENT, autoSubmitBlockers, autoSubmitSettings, combineTargetDecisions, isSteppedRun, manualOnly, parseWorkdayUrl,
   signInSiteKey, workdaySiteKey, type AutoSubmitSettings, type BrowserRun, type TargetDecision, type TargetTerm } from "@internship-agent/domain";
-import { COMPANY_CAP_PREFIX, companyCapReason, companyCapSetting, DEFAULT_COMPANY_CAP, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, standingConsentSettings } from "@internship-agent/domain";
+import { COMPANY_CAP_PREFIX, companyCapSetting, companyStartBlock, companySubmitCapReason, DEFAULT_COMPANY_CAP, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS, standingConsentSettings } from "@internship-agent/domain";
 import { icimsHostOf, resolveDataDir, SubmissionHeld, SubmissionUnverified } from "@internship-agent/browser";
 import { reviewPursuit } from "@internship-agent/matching";
 
@@ -61,7 +61,7 @@ export type PipelineSettings = {
   workdayAccounts?: WorkdayAccountSettings | null;
   /** Create and sign in to iCIMS accounts (INTERNSHIP_AGENT_ICIMS_ACCOUNTS=1 with the account email; needs auto-apply). */
   icimsAccounts?: IcimsAccountSettings | null;
-  /** Most automatic applications per company per target term (INTERNSHIP_AGENT_COMPANY_CAP, default 2): runs the pipeline started that are in flight or submitted. */
+  /** Most automatic applications per company per target term (INTERNSHIP_AGENT_COMPANY_CAP, default 2): runs the pipeline started that were submitted, are submitting, were approved, or may have been sent; unsent runs use no slot, and a company may have at most its open slots plus COMPANY_EXTRA_RUNS of them (Track 217). */
   companyCap?: number;
 };
 
@@ -350,7 +350,7 @@ export function onFitLeaveReason(
  * What the start step does with one READY_FOR_REVIEW job (Track 112): start it, or why not. The order of the checks is
  * the start loop's: candidate skip, label hold, verified package, target and AI fit, needs-review AI fit, live run,
  * automatic stop since the latest retry, AI labels, application link, another record of the same ATS application
- * submitted, possibly submitted, or running (Track 167), company cap, a sign-in-choices host wait (Track 155),
+ * submitted, possibly submitted, or running (Track 167), company cap and the company's limit on unsent automatic runs (Track 217), a sign-in-choices host wait (Track 155),
  * Workday sign-in or account wait, iCIMS account wait. Reads only; the loop and pnpm pipeline:ready act on the result.
  */
 export function readyStartGate(database: DatabaseSync, job: { id: string; status: string }, context: ReadyGateContext): ReadyGate {
@@ -398,7 +398,10 @@ export function readyStartGate(database: DatabaseSync, job: { id: string; status
   const duplicate = duplicateApplication(database, context.dataDir, posting!, context.claims);
   if (duplicate) return { kind: "duplicate", claim: duplicate, note: duplicateApplicationNote(duplicate) };
   const standing = companyStanding(database, job.id, { term: context.target });
-  if (standing && standing.applications >= context.cap) return { kind: "cap", reason: companyCapReason(standing.company, standing.applications) };
+  // Track 217: the cap counts sent or possibly sent applications; runs waiting on the candidate only count toward the unsent-run limit.
+  const block = standing ? companyStartBlock(standing, context.cap) : null;
+  if (block?.kind === "cap") return { kind: "cap", reason: block.reason };
+  if (block) return { kind: "hold", note: NOT_STARTED_PREFIX + block.reason };
   // Track 155: another posting at this host showed only sign-in choices and the candidate has not signed in there since,
   // so this one waits for the same sign-in instead of spending a run.
   const signIn = context.signInWaits.get(hostOf(url));
@@ -846,7 +849,7 @@ export async function advancePipeline(options: {
   async function submitAutomatically(run: Awaited<ReturnType<typeof startBrowserRun>>["run"], decision: TargetDecision, policy: AutoSubmitSettings) {
     const reasons = [...(decision.outcome === "apply" ? [] : decision.reasons), ...autoSubmitBlockers(run)];
     const standing = companyStanding(database, run.jobId, { term: target });
-    if (standing && standing.applications >= cap) reasons.push(companyCapReason(standing.company, standing.applications));
+    if (standing && standing.applications >= cap) reasons.push(companySubmitCapReason(standing.company, standing.applications));
     const mismatch = profileMismatchReason(database, candidateId, run, standing);
     if (mismatch) reasons.push(mismatch);
     // Track 167: another record of the same ATS application holds this one's submit.

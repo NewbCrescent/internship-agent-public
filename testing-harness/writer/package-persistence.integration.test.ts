@@ -32,6 +32,7 @@ import {
   renderCandidateResumePreview,
   withdrawApplication
 } from "@internship-agent/agent";
+import { IllegalJobStatusTransitionError } from "@internship-agent/domain";
 import { verifyApplicationPackage } from "@internship-agent/verifier";
 
 const temporaryDirectories: string[] = [];
@@ -164,6 +165,20 @@ describe("application preparation gate", () => {
       .toEqual({ count: 2 });
     expect(database.prepare("SELECT COUNT(*) AS count FROM application_packages WHERE job_id = ? AND superseded_at IS NULL").get(jobId))
       .toEqual({ count: 1 });
+    database.close();
+  });
+
+  it("refuses to prepare a SUBMITTED posting before anything is written (Track 220)", () => {
+    const database = disposableDatabase();
+    const jobId = qualifiedJobId(database);
+    // Fixture history: the posting was already submitted.
+    database.prepare("UPDATE jobs SET status = 'SUBMITTED' WHERE id = ?").run(jobId);
+    const eventsBefore = listApplicationEvents(database, jobId).length;
+    expect(() => prepareApplication(jobId, { database })).toThrowError(IllegalJobStatusTransitionError);
+    expect(getJobPosting(database, jobId)?.status).toBe("SUBMITTED");
+    const events = listApplicationEvents(database, jobId);
+    expect(events).toHaveLength(eventsBefore);
+    expect(events.some((event) => event.toStatus === "PREPARING")).toBe(false);
     database.close();
   });
 

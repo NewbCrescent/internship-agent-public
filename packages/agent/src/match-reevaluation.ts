@@ -12,7 +12,6 @@ import {
   listBrowserRuns,
   listJobSummaries,
   LOCAL_CANDIDATE_ID,
-  logApplicationEvent,
   openProfileDatabaseReadOnly,
   resolveProfileDataDirectory,
   saveJobMatch,
@@ -182,11 +181,7 @@ export function reevaluateMatches(
     }
     (findingsMoved ? report.findingsChanged : report.changed).push(entry);
     if (options.apply) {
-      saveJobMatch(database, evaluation.report);
-      logApplicationEvent(database, {
-        jobId,
-        fromStatus: posting.status,
-        toStatus: statusForVerdict(to),
+      saveJobMatch(database, evaluation.report, {
         detail: findingsMoved ? `${REEVALUATION_EVENT_PREFIX}${from} ${FINDINGS_UPDATED_DETAIL}` : `${REEVALUATION_EVENT_PREFIX}${from} → ${to}.`
       });
     }

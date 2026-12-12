@@ -10,8 +10,9 @@ import {
 } from "@internship-agent/agent";
 import {
   closeProfileDatabase, createDatabase, getJobMatch, listDiscoverySources, persistNormalizedPosting, resolveProfileDatabasePath, resolveProfileDataDirectory,
-  saveApplicationPackage, saveBrowserRun, setJobStatus, updateBrowserRun
+  saveApplicationPackage, saveBrowserRun, updateBrowserRun
 } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import type { BrowserPage } from "@internship-agent/browser";
 
 import { runPipelinePass, runWatchTick } from "../../packages/agent/scripts/pipeline-pass";
@@ -143,7 +144,7 @@ describe("pipeline watcher pass", () => {
       locations: [], compensation: null, requirements: [], technologies: [],
       constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
     });
-    setJobStatus(database, jobId, "DISCOVERED", "APPLYING");
+    setFixtureJobStatus(database, jobId, "APPLYING");
     const now = new Date().toISOString();
     const packageId = randomUUID();
     saveApplicationPackage(database, { id: packageId, jobId, createdAt: now, summary: "Fixture", answers: [], bullets: [], claims: [] });
@@ -592,7 +593,7 @@ describe("pipeline watcher pass", () => {
         locations: [], compensation: null, requirements: [], technologies: [],
         constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
       });
-      setJobStatus(database, jobId, "DISCOVERED", "APPLYING");
+      setFixtureJobStatus(database, jobId, "APPLYING");
       const now = new Date().toISOString();
       const packageId = randomUUID();
       saveApplicationPackage(database, { id: packageId, jobId, createdAt: now, summary: "Fixture", answers: [], bullets: [], claims: [] });

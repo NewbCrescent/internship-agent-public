@@ -75,7 +75,15 @@
  * reads its options with no shown value for "--" (or "Yes" with Degree Obtained
  * and Graduation Date drawn, as the resume parse leaves it, `?parsed=1`), is
  * answered No from a graduation date still ahead, never kept at Yes, the pick is
- * kept, and Degree Obtained and Graduation Date are no longer drawn. No followed
+ * kept, and Degree Obtained and Graduation Date are no longer drawn. (xii)
+ * (Track 211) Pinpoint's application form (markup reduced from a read-only
+ * render captured 2026-12-11; list behaviour and the placeholder covering the
+ * input modelled) draws each list twice, a react-select and a nameless hidden
+ * `<select>` copy: the copies are never fields, State reads "State" and its
+ * options although its react-select menu draws them without role="option",
+ * the relocation question reads its question, and State and the one relocation
+ * statement a saved relocation Yes picks are chosen and kept after a click on
+ * the covered input falls back to the react-select control. No followed
  * page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
@@ -118,6 +126,8 @@ const PAYLOCITY_APPLY = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/
 const PAYLOCITY_TYPE_AHEADS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003";
 /** (Track 187) Paylocity's react-widgets lists, Address Line 1 type-ahead, and its own State Select of USPS codes (`?states=short` drops OR). */
 const PAYLOCITY_LISTS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004";
+/** (Track 211) Pinpoint's application form: react-select lists drawn twice (a nameless hidden `<select>` copy), the placeholder covering the input. */
+const PINPOINT_APPLY = "https://fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d1/applications/new";
 const SMARTRECRUITERS_POSTING = "https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern";
 const ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001";
 const LATE_ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10002";
@@ -179,6 +189,7 @@ async function main(): Promise<void> {
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000001": fixture("paylocity-application.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003": fixture("paylocity-address-type-aheads.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004": fixture("paylocity-application-lists.html"),
+      "fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d1/applications/new": fixture("pinpoint-application.html"),
       "jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern": fixture("smartrecruiters-share-posting.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001": fixture("oracle-candidate-experience.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email": fixture("oracle-apply-email.html"),
@@ -650,12 +661,55 @@ async function main(): Promise<void> {
       }
     }
 
+    // (xii) (Track 211) Pinpoint's react-select lists drawn twice: the hidden copies are never fields, State reads its label and
+    // options, and State and the one relocation statement a saved relocation Yes picks are chosen through the covered input.
+    {
+      type PinpointState = { values: { country: string | null; town: string | null; relocate: string | null; disability: string | null } };
+      const RELOCATE_ID = "application_form_application_answers_attributes_21_text_answer";
+      const RELOCATE_LABEL = "If you do not currently live within commuting distance of the Fixture Defense office for this position, are you willing to relocate?";
+      const RELOCATE_OPTIONS = ["I currently live within commuting distance of the Fixture Defense office for this position.", "I am willing to relocate.", "I am not willing to relocate."];
+      const TOWN_ID = "application_form[application][town]";
+      const tab = await open(PINPOINT_APPLY);
+      const page = createApplicationPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = (id: string) => form.fields.find((candidate) => candidate.id === id);
+      const unlabeled = form.fields.filter((candidate) => /^Unlabeled /.test(candidate.label));
+      check(unlabeled.length === 0, `Pinpoint fields read unlabeled: ${JSON.stringify(unlabeled)}`);
+      const copies = form.fields.filter((candidate) => candidate.id.endsWith("_mobile_select") || candidate.id === "application_form_equality_monitoring_Disability Status");
+      check(copies.length === 0, `Pinpoint hidden list copies read as fields: ${JSON.stringify(copies)}`);
+      check(form.fields.filter((candidate) => candidate.id === TOWN_ID).length === 1, `Pinpoint State fields: ${JSON.stringify(form.fields.filter((candidate) => candidate.id === TOWN_ID))}`);
+      const town = field(TOWN_ID);
+      check(town?.label === "State" && town.kind === "select" && town.widget === undefined
+        && JSON.stringify(town.options) === JSON.stringify(["Alabama", "California", "New Jersey", "Virginia"]), `Pinpoint State read: ${JSON.stringify(town)}`);
+      const relocate = field(RELOCATE_ID);
+      check(relocate?.label === RELOCATE_LABEL && JSON.stringify(relocate.options) === JSON.stringify(RELOCATE_OPTIONS), `Pinpoint relocation read: ${JSON.stringify(relocate)}`);
+      const disability = field("application_form_equality_monitoring_disability_status");
+      check(disability?.label === "Disability Status", `Pinpoint Disability Status read: ${JSON.stringify(disability)}`);
+      const plan = planAutofill(form, {
+        profile: { ...PROFILE, addressCity: "Fixtureville", addressRegion: "CA", addressCountry: "United States" },
+        resolutions: new Map([[RELOCATE_ID, { status: "RESOLVED" as const, key: "willing_to_relocate", scope: "country:US", display: "Yes", value: true }]]),
+        packageAnswers: [],
+        variantId: VARIANT_ID,
+        postingLocations: ["Mount Laurel, NJ"]
+      });
+      const stateDecision = plan.decisions.find((decision) => decision.fieldId === TOWN_ID);
+      const relocationDecision = plan.decisions.find((decision) => decision.fieldId === RELOCATE_ID);
+      check(stateDecision?.action === "choose" && stateDecision.value === "California", `Pinpoint State decision: ${JSON.stringify(stateDecision)}`);
+      check(relocationDecision?.action === "choose" && relocationDecision.value === "I am willing to relocate.", `Pinpoint relocation decision: ${JSON.stringify(relocationDecision)}`);
+      const chosen = [stateDecision, relocationDecision].filter((decision): decision is NonNullable<typeof decision> => decision !== undefined);
+      const applied = await applyDecisions(page, form, chosen, () => null);
+      check(applied.unfilled.length === 0, `Pinpoint unfilled: ${JSON.stringify(applied.unfilled)}`);
+      const values = await tab.evaluate(() => (window as unknown as { fixture: PinpointState }).fixture.values);
+      check(values.town === "California" && values.relocate === "I am willing to relocate.", `Pinpoint kept values: ${JSON.stringify(values)}`);
+      await tab.close();
+    }
+
     const thirdParty = documentRequests.filter((href) => {
       const host = new URL(href).hostname;
       return ![
         "careers.fixturerobotics.example", "recruiting.paylocity.com", "jobs.smartrecruiters.com", "fixture.fa.ocs.oraclecloud.com",
         "careers.fixturehealth.example", "job-boards.greenhouse.io", "jobs.fixturechips.example", "fixturechips.wd5.myworkdayjobs.com",
-        "careers-fixture.icims.com", "jobs.ashbyhq.com", "careers.fixturedrones.example", "ats.rippling.com"
+        "careers-fixture.icims.com", "jobs.ashbyhq.com", "careers.fixturedrones.example", "ats.rippling.com", "fixturedefense.pinpointhq.com"
       ].includes(host);
     });
     check(thirdParty.length === 0, `a followed entry reached another site: ${thirdParty.join(", ")}`);
@@ -728,7 +782,7 @@ async function main(): Promise<void> {
     console.error(`SITE_NAVIGATION_REPORT {"status":"failed","failures":${JSON.stringify(failures)}}`);
     process.exit(1);
   }
-  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":17}`);
+  console.log(`SITE_NAVIGATION_REPORT {"status":"passed","scenarios":18}`);
 }
 
 main().catch((error) => {

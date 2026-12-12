@@ -21,6 +21,7 @@ import { classifyWorkdayAccountMessage, WORKDAY_ACCOUNT_PATTERNS, type WorkdayAc
  * Track 119: at the email step a required box in iCIMS's #gdpr_container also carries its container's visible text and its accessible description (aria-describedby), so the agent can read a bare "I accept" described only by iCIMS's consent-to-processing sentence.
  * Track 133: such a box may also sit beside iCIMS's notice (#gdpr_legal_text) and its data-retention preference list (#gdpr_consent_type), which the email step answers with its one this-job-only option before submitting; a box's own block over 600 characters is carried as `longBlock` so the agent can veto it; the nearest-text fallback skips empty paragraphs (iCIMS's stray `</p>`).
  * Track 164: a page showing no iCIMS content (no same-host content frame, no visible control in the top document) is read again for up to 15 s (`waitForIcimsContent`), since a career-site wrapper can draw iCIMS's frame late.
+ * Track 213: the email step's iCIMS residency box (`#eu_resident`) is decided by the caller from the saved address (checked or left unchecked, never treated as consent); a checked box reveals iCIMS's consent block, which is read again and decided as before; a box the saved address does not settle stops the step before anything is typed (`residency-unknown`).
  */
 export type IcimsAccountScreen = "email" | "sign-in" | "create" | "verify-email" | "code" | "captcha" | "application" | "other";
 
@@ -35,15 +36,17 @@ export const ICIMS_CONTENT_WAIT_MS = 15_000;
  * the site's own error text (collapsed, at most 300 characters); callers
  * redact it. `detail` is a fixed agent-written phrase. `declined` holds the
  * option chosen in iCIMS's data-retention preference list, which declines
- * being contacted for further positions (Track 133).
+ * being contacted for further positions (Track 133). `residency` lists the
+ * residency boxes the email step answered (Track 213).
  */
-export type IcimsStepResult = { accepted: string[]; declined?: string[] } & (
+export type IcimsStepResult = { accepted: string[]; declined?: string[]; residency?: Array<{ label: string; checked: boolean }> } & (
   | { result: "next"; screen: IcimsAccountScreen }
   | { result: "consent-needed"; statement: string }
   | { result: "error"; kind: WorkdayAccountResult | null; message: string }
   | { result: "no-answer" }
   | { result: "submit-disabled" }
   | { result: "other"; detail: string }
+  | { result: "residency-unknown"; label: string }
 );
 
 /** Track 117: a box's own label (required markers dropped) and whether its statement is the box's whole own block (iCIMS's #gdpr_container), not nearby text. */
@@ -65,6 +68,10 @@ export type IcimsDescribedBox = {
   /** Track 133: iCIMS's #gdpr_legal_text beside a data-retention preference list. */
   notice?: string;
 };
+/** Track 213: iCIMS's residency box (#eu_resident) on the email step: its own label (required markers dropped) and accessible description. */
+export type IcimsResidencyBox = { label: string; description: string };
+/** Track 213: "check", "leave", or null when the saved address does not settle the box. */
+export type IcimsResidencyDecision = (box: IcimsResidencyBox) => "check" | "leave" | null;
 /** Decides one box; this module's steps always pass `box`. */
 export type IcimsAcceptBox = (statement: string, box?: IcimsBoxContext) => boolean;
 
@@ -87,6 +94,8 @@ type InspectedBox = {
   required: boolean;
   checked: boolean;
   described: { blockText: string; description: string; notice?: string } | null;
+  /** Track 213: set only for iCIMS's residency box (#eu_resident). */
+  residency: IcimsResidencyBox | null;
 };
 type InspectedField = { ref: string; label: string; tag: string; type: string; required: boolean; value: string };
 type Inspection = {
@@ -253,6 +262,13 @@ function inspectIcimsIn(mark: string): Inspection {
     if (notice.length > 600) return null;
     return { blockText: ownText, description, notice };
   };
+  // Track 213: iCIMS's residency box (#eu_resident, gdpr.new.js's id): its label and the text of its aria-describedby targets.
+  const residencyOf = (box: HTMLInputElement, label: string): { label: string; description: string } | null => {
+    if (box.id !== "eu_resident" && box.name !== "eu_resident") return null;
+    const description = collapse((box.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean)
+      .map((id) => document.getElementById(id)?.textContent ?? "").filter(Boolean).join(" ")).slice(0, 400);
+    return { label: label.replace(marker, ""), description };
+  };
   const inspection: Inspection = { email: null, passwords: [], code: false, submits: [], boxes: [], fields: [], controls: 0, text: "", consentType: null };
   for (const element of inScope) {
     const type = element instanceof HTMLInputElement ? element.type.toLowerCase() : element.tagName.toLowerCase();
@@ -274,7 +290,8 @@ function inspectIcimsIn(mark: string): Inspection {
         longBlock: read.longBlock,
         required,
         checked: element.checked,
-        described: describedOf(element, required)
+        described: describedOf(element, required),
+        residency: residencyOf(element, label)
       });
       continue;
     }
@@ -460,6 +477,20 @@ async function check(frame: Frame, ref: string): Promise<void> {
   }
 }
 
+/** Track 213: unchecks iCIMS's residency box when the saved address is in none of its regions. */
+async function uncheck(frame: Frame, ref: string): Promise<void> {
+  const box = byRef(frame, ref);
+  try {
+    await box.uncheck({ timeout: 10_000 });
+  } catch {
+    try {
+      await box.uncheck({ force: true, timeout: 10_000 });
+    } catch {
+      throw new IcimsAccountStepError("a residency checkbox could not be unchecked");
+    }
+  }
+}
+
 async function click(frame: Frame, ref: string, failure: string): Promise<void> {
   try {
     await byRef(frame, ref).click({ timeout: 10_000 });
@@ -553,21 +584,47 @@ const EMAIL_LABEL = /^e-?mail(?: address)?$/i;
 const LOGIN_LABEL = /^(?:login|log ?in name|user ?name|user ?id|login id)$/i;
 const PHONE_LABEL = /^(?:phone|mobile|cell)(?: phone)?(?: number)?$/i;
 
-/** Enters the email on the email-first step, ticks the boxes `accept` allows, and submits it. */
+/**
+ * Enters the email on the email-first step, ticks the boxes `accept` allows, and submits it.
+ * Track 213: iCIMS's residency box is answered first with `residency` (the saved address); without a decision the step stops before anything is typed.
+ */
 export async function submitIcimsEmail(
   page: Page,
   email: string,
   accept: IcimsAcceptBox,
   host: string,
   wait?: IcimsWaitOptions,
-  reads: CandidateReads = createCandidateReads()
+  reads: CandidateReads = createCandidateReads(),
+  residency?: IcimsResidencyDecision
 ): Promise<IcimsStepResult> {
   if (!onHost(page, host)) return { accepted: [], result: "other", detail: "the page is not on the iCIMS site" };
   const frame = await icimsAccountFrame(page);
-  const inspection = await inspect(page, frame);
+  let inspection = await inspect(page, frame);
   if (!inspection.email) return { accepted: [], result: "other", detail: "the email step has no email field" };
   if (inspection.submits.length !== 1) return { accepted: [], result: "other", detail: "no single submit control" };
-  const { tick, refused } = boxPlan(inspection.boxes, accept, true);
+  // Track 213: the residency box is a statement of fact from the saved address, never a consent; it is decided before anything else.
+  const answered: Array<{ label: string; checked: boolean }> = [];
+  const toCheck: string[] = [];
+  const toUncheck: string[] = [];
+  for (const box of inspection.boxes) {
+    if (!box.residency) continue;
+    const decision = residency ? residency(box.residency) : null;
+    if (decision === null) return { accepted: [], result: "residency-unknown", label: box.residency.label || box.statement };
+    if (decision === "check" && !box.checked) toCheck.push(box.ref);
+    if (decision === "leave" && box.checked) toUncheck.push(box.ref);
+    answered.push({ label: box.residency.label, checked: decision === "check" });
+  }
+  if (toCheck.length > 0 || toUncheck.length > 0) {
+    for (const ref of toCheck) await check(frame, ref);
+    for (const ref of toUncheck) await uncheck(frame, ref);
+    // iCIMS shows or hides its consent block (#gdpr_container) on the box's change, so the step is read again.
+    inspection = await inspect(page, frame);
+    if (!inspection.email || inspection.submits.length !== 1) {
+      return { accepted: [], result: "other", detail: "the email step changed after its residency box was answered" };
+    }
+  }
+  // A refusal below may leave the residency box checked, but nothing is typed or submitted.
+  const { tick, refused } = boxPlan(inspection.boxes.filter((box) => !box.residency), accept, true);
   if (refused) return { accepted: [], result: "consent-needed", statement: refused.statement };
   // Track 133: iCIMS's data-retention preference list is answered with its one this-job-only option, never an opt-in.
   let choice: { ref: string; option: IcimsListOption } | null = null;
@@ -584,11 +641,12 @@ export async function submitIcimsEmail(
   }
   if (choice) await chooseOption(frame, choice.ref, choice.option.value);
   const declined = choice ? [choice.option.text] : undefined;
+  const extra = { ...(declined ? { declined } : {}), ...(answered.length > 0 ? { residency: answered } : {}) };
   if ((await clickSubmit(frame, inspection.submits[0]!, wait, "the email step's submit control could not be clicked")) === "disabled") {
-    return declined ? { accepted, declined, result: "submit-disabled" } : { accepted, result: "submit-disabled" };
+    return { accepted, ...extra, result: "submit-disabled" };
   }
   const result = await settle(page, "sign-in", "email", host, accepted, wait, reads);
-  return declined ? { ...result, declined } : result;
+  return { ...result, ...extra };
 }
 
 /** Track 133: chooses an option of a list by its value and checks the list holds it. */
@@ -677,7 +735,8 @@ export async function signInToIcims(
 
 export type IcimsAccountSteps = {
   screen(): Promise<IcimsAccountScreen>;
-  submitEmail(email: string, accept: IcimsAcceptBox, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
+  /** Track 213: `residency` answers iCIMS's residency box from the saved address; without it such a box stops the step (`residency-unknown`). */
+  submitEmail(email: string, accept: IcimsAcceptBox, wait?: IcimsWaitOptions, residency?: IcimsResidencyDecision): Promise<IcimsStepResult>;
   createProfile(input: IcimsProfileInput, accept: IcimsAcceptBox, beforeSubmit: () => void, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
   signIn(input: { email: string; password: string }, wait?: IcimsWaitOptions): Promise<IcimsStepResult>;
   /** Opens a link (an emailed verification link) in a new tab of the same browser context, then closes it. */
@@ -697,7 +756,7 @@ export type IcimsAccountSteps = {
 export function icimsAccountSteps(page: Page, reads: CandidateReads = createCandidateReads()): IcimsAccountSteps {
   return {
     screen: () => readIcimsAccountScreen(page, reads),
-    submitEmail: (email, accept, wait) => submitIcimsEmail(page, email, accept, hostOf(page), wait, reads),
+    submitEmail: (email, accept, wait, residency) => submitIcimsEmail(page, email, accept, hostOf(page), wait, reads, residency),
     createProfile: (input, accept, beforeSubmit, wait) => createIcimsProfile(page, input, accept, beforeSubmit, hostOf(page), wait, reads),
     signIn: (input, wait) => signInToIcims(page, input, hostOf(page), wait, reads),
     challenge: async () => readIcimsChallenge(page, await icimsAccountFrame(page), reads),

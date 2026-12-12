@@ -31,7 +31,7 @@ import {
 } from "@internship-agent/db";
 import {
   AUTO_SUBMIT_EVENT,
-  companyCapReason,
+  companySubmitCapReason,
   NO_APPLICATION_CONTENT_BLOCKER,
   POSSIBLE_SUBMISSION_NOTE,
   QUICK_SKIP_REASONS,
@@ -832,7 +832,7 @@ describe("answered automatic runs under the auto-submit policy", () => {
       const company = getJobPosting(database, jobId)!.companyName;
       const report = await pass(database, dataDir, formPage(flag));
       expect(report.submitted).toEqual([]);
-      expect(report.held).toEqual([{ jobId, reasons: [companyCapReason(company, 2)] }]);
+      expect(report.held).toEqual([{ jobId, reasons: [companySubmitCapReason(company, 2)] }]);
       expect(flag.clicked).toBe(false);
       database.close();
     });

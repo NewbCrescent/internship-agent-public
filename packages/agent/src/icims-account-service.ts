@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 
 import { getJobPosting, logApplicationEvent, resolveProfileDataDirectory } from "@internship-agent/db";
-import { icimsHostOf, resolveDataDir, type IcimsAccountSteps, type IcimsBoxContext, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
+import { icimsHostOf, icimsResidencyAnswer, resolveDataDir, type IcimsAccountSteps, type IcimsBoxContext, type IcimsResidencyDecision, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
 import { DATA_CONSENT_GROUPS, describedAgreementDecision, longNoticeVeto, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { gmailMailboxFactory } from "./gmail-mailbox";
@@ -31,6 +31,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * Track 119: at the email step a bare "I accept"/"I agree" box in #gdpr_container with no visible statement, described only by iCIMS's consent-to-processing sentence, is data-processing consent under the data-consent setting (`describedAgreementDecision`); the timeline line quotes that sentence.
  * Track 133: such a box beside iCIMS's notice and data-retention preference list is decided with the notice vetted (the line quotes the notice too, and the list's this-job-only choice is logged); a box's own block over 600 characters vetoes it when it holds a statement of fact or a marketing consent, and a marketing veto holds as the candidate's choice.
  * Track 164: a start's account step checks the host's stored hold again before reading the page (a posting on an employer careers site shows its iCIMS host only after its Apply), so a hold another run wrote after the pass's gate is kept, never driven past or replaced; and a page showing no iCIMS content is read again for up to 15 s before it holds.
+ * Track 213: iCIMS's email-step residency box is answered from the saved address (`icimsResidencyAnswer`) and logged; when the saved address does not settle it the host holds as a profile gap the candidate fills.
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -149,7 +150,11 @@ export type IcimsAccountInput = {
   /** The account step's address; the agent comes back to it after opening a verification link. */
   applicationUrl: string;
   company: string;
-  candidate: { email?: string | null; legalFirstName?: string | null; legalLastName?: string | null; phone?: string | null };
+  candidate: {
+    email?: string | null; legalFirstName?: string | null; legalLastName?: string | null; phone?: string | null;
+    /** Track 213: the saved address's state or region and country, which answer iCIMS's residency box. */
+    addressRegion?: string | null; addressCountry?: string | null;
+  };
   runtime: IcimsAccountRuntime;
   /** The candidate's standing data-consent setting: the email step's data-consent box is ticked only when it is on. */
   acceptDataConsent: boolean;
@@ -367,6 +372,16 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       event(`Chose '${option}' in iCIMS's data-retention preference (iCIMS email step at ${host}); the agent never agrees to be contacted for further positions.`);
     }
   };
+  // Track 213: iCIMS's residency box is a statement of fact answered only from the saved address, logged once per label.
+  const residency: IcimsResidencyDecision = (box) => icimsResidencyAnswer(box, { region: candidate.addressRegion, country: candidate.addressCountry });
+  const loggedResidency = new Set<string>();
+  const logResidency = (entries: Array<{ label: string; checked: boolean }> | undefined) => {
+    for (const { label, checked } of entries ?? []) {
+      if (loggedResidency.has(label)) continue;
+      loggedResidency.add(label);
+      event(`Answered iCIMS's residency box "${label.slice(0, 200)}" from your saved address: ${checked ? "checked" : "left unchecked"} (iCIMS email step at ${host}).`);
+    }
+  };
   const consentHold = (statement: string, step: string): never => {
     const quoted = statement.slice(0, 200);
     const decision = decide(statement);
@@ -449,9 +464,10 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         return "signed-in";
       }
       case "email": {
-        const outcome = await safely(() => page.icims.submitEmail(runtime.email, accept, runtime.accountWait));
+        const outcome = await safely(() => page.icims.submitEmail(runtime.email, accept, runtime.accountWait, residency));
         logAccepted(outcome.accepted, "email step");
         logDeclined(outcome.declined);
+        logResidency(outcome.residency);
         if (outcome.result === "next") {
           if (outcome.screen === "captcha") {
             emailCaptcha = true;
@@ -460,6 +476,9 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
           continue;
         }
         if (outcome.result === "consent-needed") return consentHold(outcome.statement, "email step");
+        if (outcome.result === "residency-unknown") {
+          return hold("profile", `iCIMS ${host}: the email step asks "${outcome.label.slice(0, 200)}", and your saved address does not answer it; add your address and country on the profile page, then clear the hold with pnpm icims:account --site ${host} --clear-hold.`);
+        }
         if (outcome.result === "error") {
           emailError(outcome);
           continue;

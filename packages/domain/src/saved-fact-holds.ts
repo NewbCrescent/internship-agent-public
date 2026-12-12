@@ -7,7 +7,7 @@ import {
   clearanceNoOptionsDifferOnHistory,
   usPersonQuestionUnsettled
 } from "./standard-answers";
-import { startDateSessionFits, type AvailabilityWindow } from "./term-availability";
+import { startDateSessionFits, startOnDateOutsideWindow, type AvailabilityWindow } from "./term-availability";
 
 /**
  * (Track 124) Why a resolved saved fact deliberately picks none of a choice question's options. The planner marks
@@ -17,6 +17,8 @@ import { startDateSessionFits, type AvailabilityWindow } from "./term-availabili
  * (Track 152) `statementOptionHold` adds three statement-of-fact holds the planner applies before option matching: an
  * export-control question asking willingness to provide screening information, export-control options that only
  * acknowledge a notice, and a no-conflict option that also speaks for family members or others.
+ * (Track 211) A Yes/No start-on-a-date question whose every stated start date lies outside the saved availability
+ * (`startOnDateOutsideWindow`) is held for the candidate, since a Yes is not settled and a No is never chosen.
  */
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -138,6 +140,8 @@ export function savedFactOptionHold(input: {
     const fits = startDateSessionFits(options, window);
     if (fits && fits.length === 0) return "No offered session lies inside your saved availability.";
     if (fits && fits.length >= 2) return "More than one offered session lies inside your saved availability; which you prefer is your choice.";
+    // (Track 211) Every stated start date lies outside the saved availability: a Yes is not settled and a No is never chosen.
+    if (startOnDateOutsideWindow(question, window)) return "It asks whether you can start on a date outside your saved availability; whether that date works for you is your answer.";
   }
   if (key === "willing_to_relocate" && value === true) {
     const yes = options.map(optionKey).filter((option) => /^yes\b/.test(option));

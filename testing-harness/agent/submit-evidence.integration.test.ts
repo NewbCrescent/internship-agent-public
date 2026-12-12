@@ -8,8 +8,9 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   applicationHoldTrace, createDatabase, listApplicationEvents, logApplicationEvent, persistNormalizedPosting, saveApplicationPackage,
-  saveBrowserRun, saveVerificationReport, setJobStatus, updateBrowserRun
+  saveBrowserRun, saveVerificationReport, updateBrowserRun
 } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import type { BrowserRun, PauseRecord, RecognizedForm } from "@internship-agent/domain";
 import {
   COVERING_DIALOG_REASON,
@@ -97,7 +98,7 @@ describe("pipeline audit of Workday account stops", () => {
     const at = new Date().toISOString();
     saveApplicationPackage(database, { id: packageId, jobId, createdAt: at, summary: "Verified fixture", answers: [], bullets: [], claims: [] });
     saveVerificationReport(database, { packageId, jobId, verifiedAt: at, checks: [], blocked });
-    setJobStatus(database, jobId, "DISCOVERED", "READY_FOR_REVIEW");
+    setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW");
     return { jobId, packageId, sourceUrl };
   }
 

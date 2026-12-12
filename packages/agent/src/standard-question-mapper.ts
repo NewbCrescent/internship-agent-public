@@ -45,6 +45,8 @@ const NON_COMPETE = /\bnon[- ]?compet(?:e|es|ition)\b/;
 const NON_SOLICIT = /\bnon[- ]?solicit(?:ation)?\b/;
 const RESTRICTIVE = /\brestrictive covenants?\b/;
 const OTHER_COVENANT = /\bnon[- ]?disclosure\b|\bconfidentiality\b|\bnda\b|\bintellectual property\b|\binvention assignment\b|\bno[- ]hire\b|\bnon[- ]?disparagement\b/;
+// Today's detail words (a date, an end, a duration): a covenant question asking one holds.
+const COVENANT_DETAIL = /\bwhen\b|\bdate\b|\bexpir\w*|\bends?\b|\bended\b|\bhow long\b|\bduration\b/;
 const COI = /\bconflicts? of interest\b/;
 const RELATIVE = /\brelatives?\b|\bfamily members?\b|\bimmediate family\b|\bhousehold members?\b|\brelated to\b|\bspouse\b/;
 const GOVERNMENT = /\bgovernment\b|\bpublic officials?\b|\bforeign officials?\b|\bstate[- ]owned\b|\bfederal agency\b|\bpublic office\b/;
@@ -59,6 +61,8 @@ const MILITARY_SERVICE = /\bserv(?:e|ed|ing)\b|\bservice\b|\bmember of\b|\benlis
 const GOVERNMENT_BODY = /\b(?:government|federal|state,? or local|municipal|civil service|public office|public official|elected official|political appointee)\b/;
 const GOVERNMENT_ROLE = /\b(?:employ\w*|employee|job|position|work(?:ed|ing|s)? for|served as|official|office|appointee|civilian)\b/;
 const DOD_EMPLOYMENT = /\bwork(?:ed|ing)? for (?:the )?(?:u\.?s\.? )?(?:department of defense|dod)\b|\b(?:department of defense|dod)\b[^?.]{0,40}\b(?:employ\w*|employee)\b|\b(?:employ\w*|employee)\b[^?.]{0,40}\b(?:department of defense|dod)\b/;
+// (Track 216) A school district or a state education agency is a local or state government body.
+const EDUCATION_AGENCY = /\b(?:local|state) education(?:al)? agenc(?:y|ies)\b|\bschool districts?\b|\bstate (?:department|board) of education\b/;
 // Parts the saved answers do not cover: contractors, advisory or elected roles sought, government-controlled companies, interests, family, training, discharge.
 // A government-owned or state-owned company is answered (Track 165) only when the owned phrase is a whole entity phrase (OWNED_ENTITY), which is
 // removed before this check; "-controlled", banks, and owned words outside a whole entity phrase still hold.
@@ -102,7 +106,7 @@ type Prepared = {
 
 const ambiguous = (reason: string): QuestionMapping => ({ status: "AMBIGUOUS", reason });
 
-function mapped(key: CandidateFactKey, explanation: string, options: { scope?: FactScope; narrower?: boolean } = {}): QuestionMapping {
+function mapped(key: CandidateFactKey, explanation: string, options: { scope?: FactScope; narrower?: boolean; broader?: boolean } = {}): QuestionMapping {
   return {
     status: "MAPPED",
     key,
@@ -110,7 +114,8 @@ function mapped(key: CandidateFactKey, explanation: string, options: { scope?: F
     confidence: 0.9,
     method: "deterministic",
     explanation,
-    ...(options.narrower ? { narrower: true } : {})
+    ...(options.narrower ? { narrower: true } : {}),
+    ...(options.broader ? { broader: true } : {})
   };
 }
 
@@ -119,7 +124,7 @@ function yesNo(
   question: Prepared,
   key: CandidateFactKey,
   explanation: string,
-  options: { scope?: FactScope; narrower?: boolean; allowWh?: boolean } = {}
+  options: { scope?: FactScope; narrower?: boolean; broader?: boolean; allowWh?: boolean } = {}
 ): QuestionMapping {
   if ((!options.allowWh && question.wh) || (question.textField && EXPLAIN.test(question.n) && !question.yesNo)) {
     return ambiguous("The question asks for more than a saved Yes or No; answer it directly.");
@@ -248,7 +253,7 @@ export function mapStandardQuestion(question: string, context: QuestionContext):
 
 /** (Track 162) The question names government employment: a government body with a job or employment word, or Department of Defense employment. */
 function namesGovernmentEmployment(n: string): boolean {
-  return (GOVERNMENT_BODY.test(n) && GOVERNMENT_ROLE.test(n)) || DOD_EMPLOYMENT.test(n);
+  return (GOVERNMENT_BODY.test(n) && GOVERNMENT_ROLE.test(n)) || DOD_EMPLOYMENT.test(n) || (EDUCATION_AGENCY.test(n) && GOVERNMENT_ROLE.test(n));
 }
 
 /**
@@ -424,7 +429,11 @@ function covenantQuestion(question: Prepared): QuestionMapping {
   const { n } = question;
   const nc = NON_COMPETE.test(n);
   const ns = NON_SOLICIT.test(n);
-  if (OTHER_COVENANT.test(n) || (RESTRICTIVE.test(n) && !(nc && ns)) || /\bwhen\b|\bdate\b|\bexpir\w*|\bends?\b|\bended\b|\bhow long\b|\bduration\b/.test(n)) {
+  const otherKinds = OTHER_COVENANT.test(n) || (RESTRICTIVE.test(n) && !(nc && ns));
+  if (otherKinds || COVENANT_DETAIL.test(n)) {
+    // (Track 216) An agreement list naming non-solicitation among other kinds is answered only by the saved, still-active non-solicitation Yes.
+    const listed = otherKinds ? agreementListNamingNonSolicitation(question) : null;
+    if (listed) return listed;
     return ambiguous("The question asks about an agreement or detail the saved answers do not cover; answer it directly.");
   }
   const restrict = /\b(?:restrict|prevent|prohibit|limit|preclude|bar|impact|affect|impair|interfere)\w*\b/.test(n) &&
@@ -444,6 +453,30 @@ function covenantQuestion(question: Prepared): QuestionMapping {
     return yesNo(question, "non_compete_or_non_solicitation", "Non-compete or non-solicitation agreement question.");
   }
   return yesNo(question, "non_compete", "Non-compete agreement question.");
+}
+
+// (Track 216) An agreement list naming non-solicitation among the kinds it asks about ("Have you signed a confidentiality,
+// non-competition, non-solicitation, invention or other restrictive agreement …?"): any one listed kind makes the answer Yes,
+// so only the saved, still-active non-solicitation Yes answers it (broader); a saved No, or one whose end date passed, does not.
+// A wording asking whether an agreement restricts or prevents this job, a detail (a date), a negation, a relative, this
+// employer, or only the current employer stays ambiguous (covenantQuestion's mixed-covenant rule is unchanged).
+const OTHERWISE_DISJUNCT = /,?\s*\bor (?:are|have|do|were) you otherwise\b[^?]*/;
+const NOT_LIMITED = /,?\s*\b(?:but )?not limited to\b,?/g;
+const SIGNED_AGREEMENT_LEAD = /^(?:have you (?:ever )?(?:signed|entered into|executed|accepted)\b|are you (?:currently |presently )?(?:bound by|subject to|(?:a )?party to)\b)/;
+const NON_SOLICIT_LISTED = /(?:,|\bor\b|\/)\s*(?:an?\s+|any\s+)?non[- ]?solicit\w*|non[- ]?solicit\w*(?:\s+(?:agreements?|provisions?|clauses?|covenants?))?\s*(?:,|\bor\b|\/)/;
+const NON_SOLICIT_JOINED = /non[- ]?solicit\w*(?:\s+(?:agreements?|provisions?|clauses?|covenants?))?\s+and\b|\band\s+(?:an?\s+)?non[- ]?solicit/;
+const RESTRICTS_WORK = /\b(?:restrict|prevent|prohibit|limit|preclude|bar|impact|affect|impair|interfere)\w*\b[^?]{0,80}\b(?:job|role|position|work|working|duties|employment|ability|perform\w*|responsibilit\w*)\b/;
+
+/** (Track 216) The broader non_solicitation mapping for an agreement list naming non-solicitation, or null when the wording is not that shape. */
+function agreementListNamingNonSolicitation(question: Prepared): QuestionMapping | null {
+  const text = question.n.replace(OTHERWISE_DISJUNCT, " ").replace(NOT_LIMITED, " ").replace(/\s+/g, " ").trim();
+  const asked = text.split("?")[0]!.trim();
+  if (!SIGNED_AGREEMENT_LEAD.test(asked) || !NON_SOLICIT.test(asked) || !NON_SOLICIT_LISTED.test(asked) || NON_SOLICIT_JOINED.test(asked)) return null;
+  if (RESTRICTS_WORK.test(text) || COVENANT_DETAIL.test(text) || NEGATION.test(text) || RELATIVE.test(text) || EMPLOYER_REFERENCE.test(text)) return null;
+  if (question.context.companyName && mentionsCompany(text, question.context.companyName)) return null;
+  const currentEmployerOnly = /\bcurrent employers?\b/.test(asked) && !/\b(?:previous|prior|former|past|other|any)\b/.test(asked);
+  if (currentEmployerOnly || question.wh) return null;
+  return yesNo(question, "non_solicitation", "(Track 216) An agreement listing non-solicitation among the kinds it asks about: only your saved, still-active non-solicitation agreement answers it, and only with Yes.", { broader: true });
 }
 
 function namesEmployer(question: Prepared): boolean {
@@ -519,7 +552,22 @@ function distance(question: Prepared): QuestionMapping {
   return yesNo(question, "lives_within_50_miles", `Lives within 50 miles of ${place} question.`, { scope: { kind: "location", name: place } });
 }
 
+// (Track 216) A "covered DoD official" (DFARS 252.203-7000) left Department of Defense service, civilian or military.
+const COVERED_DOD_OFFICIAL = /\bcovered (?:dod|department of defense) officials?\b/;
+
+/** (Track 216) "Are you, or have you been in the last 2 years, a covered DoD official?": only the saved No to both government employment and military service answers it (narrower). */
+function coveredDodOfficial(question: Prepared): QuestionMapping | null {
+  const { n } = question;
+  if (!COVERED_DOD_OFFICIAL.test(n)) return null;
+  if (RELATIVE.test(n) || GOVERNMENT_NOT_HISTORY.test(n) || GOVERNMENT_HELD.test(n) || NEGATION.test(n) || question.wh || !ASKS_YOU.test(n)) {
+    return ambiguous("(Track 216) The covered DoD official question asks about someone else, a held part, or more than a Yes or No; answer it directly.");
+  }
+  return yesNo(question, "government_or_military_service_ever", "(Track 216) A covered DoD official left Department of Defense service (civilian or military): only your saved No to both government employment and military service answers it.", { narrower: true });
+}
+
 function dod(question: Prepared): QuestionMapping {
+  const covered = coveredDodOfficial(question);
+  if (covered) return covered;
   if (!/\bconcerns?\b|\breservations?\b|\bobjections?\b|\bobject to\b|\bopposed\b/.test(question.n)) {
     return ambiguous("Only concerns about Department of Defense work are saved; answer this one directly.");
   }

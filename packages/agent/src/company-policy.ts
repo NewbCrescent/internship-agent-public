@@ -10,6 +10,7 @@ import {
   runStartedByPipeline,
   sharesCompany,
   type ApplicationProfile,
+  type BrowserRun,
   type BrowserRunStatus,
   type ProfileEvidence,
   type TargetTerm
@@ -17,25 +18,32 @@ import {
 
 /**
  * Reads application history for the automatic pipeline's per-company limits:
- * how many automatic applications a company already has this term, and which
- * graduation profile it already saw. The pure rules live in packages/domain company-policy.
+ * how many automatic applications a company already has this term, how many unsent
+ * automatic runs it has, and which graduation profile it already saw. The pure rules live in packages/domain company-policy.
  */
 
 export type CompanyStanding = {
   /** The posting's own company name, for messages. */
   company: string;
   /**
-   * Other same-company postings with a run the pipeline started that is in flight or submitted (the target term
-   * only, when one is set); the candidate's own runs and checklist submissions do not count, nor (Track 100) a failed
-   * submit whose evidence shows a CAPTCHA blocked it or that was never clicked.
+   * Other same-company postings whose run the pipeline started was sent or may have been (Track 217, the manager's decision of
+   * 2026-12-11): submitted, submitting, approved for submission, or a failed submit, which may have reached the site; a failed
+   * submit whose evidence shows a CAPTCHA blocked it or that was never clicked does not count (Track 100). The target term only,
+   * when one is set; the candidate's own runs and checklist submissions never count. The company cap compares this.
    */
   applications: number;
+  /**
+   * Other same-company postings, not counted in applications, whose run the pipeline started is not yet sent: started, paused on
+   * the candidate's answers, or waiting at the submit step without an approval (Track 217). They use no cap slot; companyStartBlock
+   * (packages/domain) limits how many a company may have.
+   */
+  unsent: number;
   /** The profile earlier runs and submissions at this company fixed, this posting's own earlier runs included. */
   profile: ApplicationProfile | null;
 };
 
-/** A run that may still reach the site: "failed" is set only by a failed submit, which may have been sent. */
-const IN_FLIGHT: ReadonlySet<BrowserRunStatus> = new Set(["started", "paused-needs-input", "awaiting-approval", "submitting", "failed"]);
+/** Started runs not yet sent (Track 217); with a submission approval recorded they count as sent. */
+const UNSENT: ReadonlySet<BrowserRunStatus> = new Set(["started", "paused-needs-input", "awaiting-approval"]);
 
 /**
  * (Track 100) Whether a failed run is held as a CAPTCHA or an automation fault. Since Track 100 a failed submit gets one
@@ -47,6 +55,16 @@ function notSentFailure(database: DatabaseSync, jobId: string, run: { id: string
   if (run.status !== "failed") return false;
   const hold = getApplicationHold(database, jobId, run.id);
   return !!hold?.active && (hold.reason === "manual-challenge" || hold.reason === "automation-fault");
+}
+
+/**
+ * Whether a run was sent or may have been: submitted, submitting, a failed submit ("failed" is set only by a failed submit) other
+ * than one notSentFailure clears, or an unsent run whose submission was already approved (counted conservatively).
+ */
+function sentOrPossiblySent(database: DatabaseSync, jobId: string, run: BrowserRun): boolean {
+  if (run.status === "submitted" || run.status === "submitting") return true;
+  if (run.status === "failed") return !notSentFailure(database, jobId, run);
+  return UNSENT.has(run.status) && Boolean(run.submissionApprovedAt);
 }
 
 /** The company's count of applications and fixed graduation profile, seen from one posting; null when the posting is unknown. */
@@ -63,6 +81,7 @@ export function companyStanding(
   });
   const evidence: ProfileEvidence[] = [];
   let applications = 0;
+  let unsent = 0;
   for (const entry of listCompanyHistory(database)) {
     const theirs = companyIdentities({
       companyName: entry.companyName,
@@ -77,16 +96,16 @@ export function companyStanding(
       evidence.push({ profile: "transcript", submitted: true, at: entry.updatedAt });
     }
     if (entry.jobId === jobId) continue;
-    // Only the agent's own applications count: runs the pipeline started that are in flight or submitted.
-    // The candidate's runs and checklist submissions fix the profile above but never use a slot.
-    const counts = entry.runs.some((run) =>
-      (IN_FLIGHT.has(run.status) || run.status === "submitted") && runStartedByPipeline(run.createdAt, entry.applyingEvents)
-        && !notSentFailure(database, entry.jobId, run));
-    if (!counts) continue;
+    // Only the agent's own runs count: runs the pipeline started. The candidate's runs and checklist submissions fix the
+    // profile above but never use a slot (Track 217: sent or possibly sent runs use a cap slot; unsent runs are only counted).
+    const automatic = entry.runs.filter((run) => runStartedByPipeline(run.createdAt, entry.applyingEvents));
+    const sent = automatic.some((run) => sentOrPossiblySent(database, entry.jobId, run));
+    if (!sent && !automatic.some((run) => UNSENT.has(run.status))) continue;
     if (options.term && judgeTerm({ title: entry.title, text: entry.text, employmentType: entry.employmentType }, options.term).outcome === "skip") continue;
-    applications += 1;
+    if (sent) applications += 1;
+    else unsent += 1;
   }
-  return { company: posting.companyName, applications, profile: pinnedProfile(evidence) };
+  return { company: posting.companyName, applications, unsent, profile: pinnedProfile(evidence) };
 }
 
 /** "2028 profile" from the profile's graduation answer, else "default profile" / "transcript profile". */

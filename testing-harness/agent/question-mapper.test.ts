@@ -924,7 +924,10 @@ describe("held-question wordings (Track 79; wordings from held runs, fictional c
       status: "MAPPED", key: "requires_sponsorship", scope: { kind: "country", code: "US" }
     });
     // Statements of fact about the candidate stay with the candidate: never widened here.
-    expect(await mapper.map("Are you, or have you been in the last 2 years, a “Covered DoD official”?")).toMatchObject({ status: "AMBIGUOUS" });
+    // (Track 216) entailed only by the saved No to both government employment and military service; a saved Yes never answers it.
+    expect(await mapper.map("Are you, or have you been in the last 2 years, a “Covered DoD official”?")).toMatchObject({
+      status: "MAPPED", key: "government_or_military_service_ever", narrower: true
+    });
     const employed = await mapper.map("Are you currently employed by Examplar Group or one of Examplar Group’s operating companies?", { companyName: "Fixture Robotics" });
     expect(employed.status).not.toBe("MAPPED");
   });

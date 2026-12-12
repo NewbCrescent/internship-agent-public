@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { getDatabase, persistNormalizedPosting, setJobStatus } from "@internship-agent/db";
+import { getDatabase, persistNormalizedPosting } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import { expect, test } from "@playwright/test";
 
 async function rememberAnswer(
@@ -109,7 +110,7 @@ test("large lists stay bounded when navigating tabs and pages", async ({ page })
         requirements: [], technologies: [], constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
       });
       ids.push(jobId);
-      setJobStatus(database, jobId, null, "READY_FOR_REVIEW", "Synthetic navigation fixture.");
+      setFixtureJobStatus(database, jobId, "READY_FOR_REVIEW", "Synthetic navigation fixture.");
     }
     await page.goto("/");
     await expect(page.locator(".job-row")).toHaveCount(20);

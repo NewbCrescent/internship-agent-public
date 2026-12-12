@@ -1063,6 +1063,9 @@ export function createPlaywrightPage(page: Page): BrowserPage {
   const locateField = async (field: BrowserField): Promise<Locator> => {
     const byId = within().locator(idSelector(field.id));
     if ((await byId.count().catch(() => 0)) === 1) return byId;
+    // (Track 211) Two elements with one id (Pinpoint gives its react-select input and its hidden list copy the same id): the one shown form control.
+    const shownById = byId.filter({ visible: true }).and(within().locator('input, select, textarea, [role="combobox"], [role="radiogroup"]'));
+    if ((await shownById.count().catch(() => 0)) === 1) return shownById;
     // (Track 104) Oracle draws a loading placeholder in place of a dependent address list while it fills it from a chosen row:
     // the field's id is back once the placeholder goes (never the placeholder itself, whose aria-label names the field).
     const placeholder = within().locator(`${ORACLE_GEOGRAPHY_LOADING}[aria-label^="${cssValue(field.label)} "]`);
@@ -2282,7 +2285,7 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
     const current = await input.inputValue({ timeout: 5_000 }).catch(() => "");
     if (bareListShowsOption(current, value)) return;
   }
-  if (field.kind === "select") await input.click({ timeout: 10_000 });
+  if (field.kind === "select") await clickReactSelectInput(input, 10_000);
   let sawSuggestion = false;
   // (Track 104) An Oracle geography list is searched by its own place name: "95999, Fixtureville" types "95999" and is
   // matched whole first (the row naming the saved city), else by the typed piece alone (the one row starting with it).
@@ -2441,14 +2444,33 @@ async function chooseSuggestion(page: Page, input: Locator, field: BrowserField,
   throw new FieldUnfillable("the site did not keep the suggestion");
 }
 
-/** Opens a react-select list, reads its options, and closes it. Opening a list saves nothing. Never throws. */
+/**
+ * (Track 211) Clicks a list's input. A react-select input (inside `[class*="select__control"]`) is clicked first; when that
+ * click fails (Pinpoint's placeholder covers its input: "… react-select__placeholder … intercepts pointer events"), the
+ * react-select control is clicked instead, which opens the list as a click on the input would. Any other control is
+ * clicked as before, with the full timeout.
+ */
+async function clickReactSelectInput(control: Locator, timeout: number): Promise<void> {
+  const box = control.locator('xpath=ancestor::*[contains(@class, "select__control")][1]');
+  if ((await box.count().catch(() => 0)) !== 1) {
+    await control.click({ timeout });
+    return;
+  }
+  try {
+    await control.click({ timeout: Math.min(timeout, 1_500) });
+  } catch {
+    await box.click({ timeout });
+  }
+}
+
+/** Opens a react-select list, reads its options, and closes it. Opening a list saves nothing. Never throws. (Track 211) Options drawn without role="option" (Pinpoint's) are read too. */
 async function readComboboxOptions(page: Page, scope: Page | Locator, id: string): Promise<string[]> {
   try {
-    await scope.locator(idSelector(id)).first().click({ timeout: 3_000 });
+    await clickReactSelectInput(scope.locator(idSelector(id)).first(), 3_000);
     const escaped = id.replace(/["\\]/g, "\\$&");
     // Only the opened list's options: other listboxes on the page (Greenhouse's phone-country
     // picker keeps one in the DOM) are not this question's options.
-    const options = page.locator(`[id^="react-select-${escaped}-option-"], [class*="select__menu"] [role="option"]`).filter({ visible: true });
+    const options = page.locator(`[id^="react-select-${escaped}-option-"], [class*="select__menu"] [role="option"], [class*="select__menu"] [class*="select__option"]`).filter({ visible: true });
     // Greenhouse's School, Degree, and Discipline lists load their first page from its catalog.
     const wait = /^(?:school|degree|discipline)--\d+$/.test(id) ? 5_000 : 1_500;
     await options.first().waitFor({ state: "visible", timeout: wait }).catch(() => undefined);
@@ -2681,7 +2703,7 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
   }
   await settleOpenMenus(page);
   if (bare) await clickBareList(page, control, 5_000);
-  else await control.click({ timeout: 5_000 });
+  else await clickReactSelectInput(control, 5_000);
   // A list that loads its options (Greenhouse's Degree catalog) shows them a moment after opening; Oracle's grid release draws gridcells.
   await page.locator('[role="option"], [role="gridcell"], [class*="select__option"]').filter({ visible: true }).first()
     .waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
@@ -3067,6 +3089,9 @@ export function attachedNamesFromText(text: string): string[] {
  * before it, whose CSS-drawn asterisk marks it required (questionBefore).
  * (Track 156) a list nothing within six ancestors names reads the question
  * written before it up to eight ancestors up (LIST_QUESTION_LEVELS).
+ * (Track 211) Pinpoint's nameless, undrawn `<select>` copy of a react-select
+ * list (isUndrawnListCopy) is never a field and never another question's
+ * control in a label search, so the react-select reads its own label.
  */
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
@@ -3155,9 +3180,17 @@ export function collectControlsIn(root: Element): RawControl[] {
     if (!label.contains(element)) return textOf(label);
     return textOf(label, (child) => child.contains(element)) || textOf(label);
   };
+  /**
+   * (Track 211) Pinpoint's mobile copy of a react-select list: a nameless `<select>` the page does not draw (display: none at
+   * desktop width) whose parent also holds the react-select that is the question's real control. Never a field, and never
+   * another question's control when a label is searched.
+   */
+  const isUndrawnListCopy = (element: Element): boolean => element instanceof HTMLSelectElement && !element.name
+    && element.getClientRects().length === 0 && Boolean(element.parentElement?.querySelector('[class*="select__control"]'));
   /** A control that is a question of its own (buttons, hidden inputs, and the token field are not). */
   const isQuestion = (element: Element): boolean => {
     if (element instanceof HTMLButtonElement) return false;
+    if (isUndrawnListCopy(element)) return false;
     if (element.getAttribute("aria-hidden") === "true") return false;
     if ((element as HTMLElement).hidden) return false;
     const input = element as HTMLInputElement;
@@ -3775,6 +3808,8 @@ export function collectControlsIn(root: Element): RawControl[] {
       continue;
     }
     const input = element as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+    // (Track 211) Pinpoint's nameless, undrawn mobile copy of a react-select list is never a field.
+    if (isUndrawnListCopy(input)) continue;
     const type = input instanceof HTMLInputElement ? input.type : undefined;
     // A button drawn as an input ("Back", "Cancel"), or a control playing a button, link, or tab, is not a field.
     if (type === "button" || type === "reset" || ACTION_ROLE.test(input.getAttribute("role") ?? "")) continue;

@@ -14,12 +14,15 @@ import {
   listProjectEvidenceProfiles,
   getDiscoverySkip,
   getFitInputVersion,
+  getJobMatch,
   getJobPosting,
   getRequirementLabelHold,
   holdRequirementLabels,
+  listApplicationEvents,
   listApplicationHolds,
   logApplicationEvent,
   persistNormalizedPosting,
+  saveJobMatch,
   saveSemanticFit,
   saveBrowserSession,
   saveCandidate,
@@ -298,6 +301,46 @@ describe("browser run lifecycle", () => {
     expect(submitted.confirmationText).toContain("Thank you");
     expect(Object.keys(submitted.submittedAnswers ?? {}).length).toBeGreaterThan(0);
     expect(database.prepare("SELECT status AS status FROM jobs WHERE id = ?").get(jobId)).toEqual({ status: "SUBMITTED" });
+    database.close();
+  });
+
+  it("a NOT_QUALIFIED re-match during the page walk leaves the run going, and its submission still records SUBMITTED (Track 220)", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDataDir();
+    const jobId = approvedJobId(database);
+    expect(getJobPosting(database, jobId)?.status).toBe("APPROVED");
+    const stored = getJobMatch(database, jobId)!;
+    // The re-match lands after the start checks and before the run's APPLYING write.
+    const openPage = async () => {
+      saveJobMatch(database, { ...stored, verdict: "NOT_QUALIFIED", evaluatedAt: new Date(Date.parse(stored.evaluatedAt) + 60_000).toISOString() });
+      return fakePage();
+    };
+
+    const started = await startBrowserRun(jobId, "https://app.joinhandshake.com/apply/900001", {
+      database,
+      dataDir,
+      openPage: openPage as () => Promise<BrowserPage>
+    });
+    expect(started.run.status).toBe("awaiting-approval");
+    expect(getJobPosting(database, jobId)?.status).toBe("NOT_QUALIFIED");
+    const afterStart = listApplicationEvents(database, jobId);
+    expect(afterStart.some((event) => event.fromStatus === "APPROVED" && event.toStatus === "NOT_QUALIFIED")).toBe(true);
+    const kept = afterStart.filter((event) => event.fromStatus === "NOT_QUALIFIED" && event.toStatus === "NOT_QUALIFIED");
+    expect(kept).toHaveLength(1);
+    expect(kept[0]!.detail!.startsWith("Browser run started from the approved package.")).toBe(true);
+    expect(kept[0]!.detail).toContain("Status left at NOT_QUALIFIED");
+
+    approveRunSubmission(started.run.id, undefined, { database });
+    const submittedFlag = { clicked: false };
+    const submitted = await submitBrowserRun(started.run.id, {
+      database,
+      dataDir,
+      openPage: (async () => fakePage({ submitted: submittedFlag })) as () => Promise<BrowserPage>
+    });
+    expect(submittedFlag.clicked).toBe(true);
+    expect(submitted.status).toBe("submitted");
+    expect(getJobPosting(database, jobId)?.status).toBe("SUBMITTED");
+    expect(listApplicationEvents(database, jobId).some((event) => event.fromStatus === "NOT_QUALIFIED" && event.toStatus === "SUBMITTED")).toBe(true);
     database.close();
   });
 
@@ -608,7 +651,7 @@ describe("browser run lifecycle", () => {
         screenshot: async (path: string) => { writeFileSync(path, "fictional png"); }
       };
     };
-    const events = (database: DatabaseSync, jobId: string) => (database.prepare("SELECT detail FROM application_events WHERE job_id = ? ORDER BY rowid").all(jobId) as Array<{ detail: string }>).map((row) => row.detail);
+    const events = (database: DatabaseSync, jobId: string) => (database.prepare("SELECT detail FROM application_events WHERE job_id = ? ORDER BY rowid").all(jobId) as Array<{ detail: string | null }>).map((row) => row.detail ?? "");
     const accepted = (database: DatabaseSync, jobId: string) => events(database, jobId).filter((detail) => detail.startsWith("Accepted data consent and attestation:"));
 
     it("agrees to it at the start, logs the exact text once, and pauses nothing", async () => {

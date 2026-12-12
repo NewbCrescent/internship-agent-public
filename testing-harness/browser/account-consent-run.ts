@@ -33,7 +33,7 @@
  * 2026-12-02 at three iCIMS career sites, names fictional): Publicis's described box beside a notice and iCIMS's data-retention
  * preference list is ticked under the data-consent setting with the list answered "this job opportunity only" (held, nothing typed
  * or chosen, without the setting), TRC's acknowledgement is read past the stray </p>'s empty paragraph, and Keysight's long
- * statement bundling a promotional-email consent holds as the candidate's choice. Track 164 (wrapper structure captured 2026-12-04 at an iCIMS career site, names fictional): a login wrapper that never draws iCIMS's content frame holds with "iCIMS's sign-in form never appeared" after the content wait, nothing typed; the same wrapper drawing the frame a second late (modelled) is waited for and the account created; and a host another run held for a CAPTCHA keeps that hold unchanged, nothing typed. Jobvite's residence follows the profile country and Accept is clicked,
+ * statement bundling a promotional-email consent holds as the candidate's choice. Track 164 (wrapper structure captured 2026-12-04 at an iCIMS career site, names fictional): a login wrapper that never draws iCIMS's content frame holds with "iCIMS's sign-in form never appeared" after the content wait, nothing typed; the same wrapper drawing the frame a second late (modelled) is waited for and the account created; and a host another run held for a CAPTCHA keeps that hold unchanged, nothing typed. Track 213 (markup captured 2026-12-11 at two iCIMS career sites, names fictional): iCIMS's residency box is checked for a saved address in the state it names and its revealed CCPA notice accepted under the data-consent setting, left unchecked for another state, the two-region box checked, a missing address held as a profile gap, and the revealed notice held as consent-setting without that setting, nothing typed. Jobvite's residence follows the profile country and Accept is clicked,
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
@@ -76,7 +76,9 @@ const PASSWORD_RULE = /^(?=.*[A-HJ-NP-Z])(?=.*[a-km-z])(?=.*[2-9])(?=.*[!@#$%^&*
 const JOBVITE_POSTING = "https://jobs.jobvite.com/fixturerobotics/job/oFixture2";
 const ATTESTATION_FORM = "https://careers.fixturerobotics.com/jobs/1003/apply";
 
-type FixtureIcims = { gdprChecked: boolean; alertsChecked: boolean; emailSubmits: number; creates: number; signIns: number; typedFirst: string; typedLast: string; consentType?: string };
+type FixtureIcims = { gdprChecked: boolean; alertsChecked: boolean; emailSubmits: number; creates: number; signIns: number; typedFirst: string; typedLast: string; consentType?: string; euResident?: boolean };
+/** Track 213: the candidate with a fictional saved address (iCIMS's residency box). */
+type FixtureCandidate = typeof CANDIDATE & { addressRegion?: string | null; addressCountry?: string | null };
 
 async function main(): Promise<void> {
   const temp = mkdtempSync(join(tmpdir(), PREFIX));
@@ -151,7 +153,7 @@ async function main(): Promise<void> {
       return frame.evaluate((query) => (document.querySelector(query) as HTMLInputElement | null)?.value ?? null, selector);
     };
 
-    async function icims(name: string, host: string, mode: string, acceptDataConsent = true, framed = false, signAttestations = false, extraQuery = ""): Promise<{ tab: Page; result: string | null; error: Error | null }> {
+    async function icims(name: string, host: string, mode: string, acceptDataConsent = true, framed = false, signAttestations = false, extraQuery = "", candidate?: FixtureCandidate): Promise<{ tab: Page; result: string | null; error: Error | null }> {
       scenarios += 1;
       const tab = await context.newPage();
       const applicationUrl = (framed ? framedLoginUrl(host, mode) : loginUrl(host, mode)) + extraQuery;
@@ -159,7 +161,7 @@ async function main(): Promise<void> {
       const page = createApplicationPage(tab);
       try {
         const result = await ensureIcimsAccount(page, {
-          database, jobId, applicationUrl, company: COMPANY, candidate: CANDIDATE, runtime, acceptDataConsent, signAttestations
+          database, jobId, applicationUrl, company: COMPANY, candidate: candidate ?? CANDIDATE, runtime, acceptDataConsent, signAttestations
         });
         return { tab, result, error: null };
       } catch (error) {
@@ -507,6 +509,60 @@ async function main(): Promise<void> {
     const heldState = await fixtureState(heldCaptcha.tab);
     check((heldState.emailSubmits ?? 0) === 0 && (heldState.creates ?? 0) === 0, `held for a CAPTCHA: ${heldState.emailSubmits} email submits, ${heldState.creates} creates`);
     await heldCaptcha.tab.close();
+
+    // Track 213 (markup captured 2026-12-11 at two iCIMS career sites; region, law name, and links fictional): iCIMS's residency box
+    // (#eu_resident) is answered from the saved address; checking it reveals a CCPA notice above a bare "I accept".
+    const hostEvents = (host: string) => events().filter((detail) => detail.includes(`(iCIMS email step at ${host})`));
+    const residencyLine = (label: string, checked: boolean, host: string) =>
+      `Answered iCIMS's residency box "${label}" from your saved address: ${checked ? "checked" : "left unchecked"} (iCIMS email step at ${host}).`;
+    const ONE_STATE = "If you are a Colorado resident, please check this box";
+    const TWO_REGIONS = "If you are a resident of Colorado or the United Kingdom, please click here for important privacy policy information.";
+
+    const residentHost = "careers-fixture32.icims.com";
+    const resident = await icims("residency resident", residentHost, "residency", true, false, false, "", { ...CANDIDATE, addressRegion: "CO", addressCountry: "United States" });
+    check(resident.result === "created", `residency resident: expected "created", got ${resident.result ?? resident.error?.message}`);
+    const residentState = await fixtureState(resident.tab);
+    check(residentState.euResident === true && residentState.gdprChecked, `residency resident: euResident ${residentState.euResident}, gdpr ${residentState.gdprChecked}`);
+    check(hostEvents(residentHost).includes(residencyLine(ONE_STATE, true, residentHost)), `residency resident: the events are ${JSON.stringify(hostEvents(residentHost))}`);
+    check(hostEvents(residentHost).includes(`Accepted data consent: 'Colorado residents please click on this link to receive an important Notice regarding the Fixture State Consumer Privacy Act. I accept' (iCIMS email step at ${residentHost})`),
+      `residency resident: no CCPA acceptance in ${JSON.stringify(hostEvents(residentHost))}`);
+    await resident.tab.close();
+
+    const elsewhereHost = "careers-fixture33.icims.com";
+    const elsewhere = await icims("residency elsewhere", elsewhereHost, "residency", true, false, false, "", { ...CANDIDATE, addressRegion: "Texas", addressCountry: "United States" });
+    check(elsewhere.result === "created", `residency elsewhere: expected "created", got ${elsewhere.result ?? elsewhere.error?.message}`);
+    const elsewhereState = await fixtureState(elsewhere.tab);
+    check(elsewhereState.euResident === false && !elsewhereState.gdprChecked, `residency elsewhere: euResident ${elsewhereState.euResident}, gdpr ${elsewhereState.gdprChecked}`);
+    check(hostEvents(elsewhereHost).includes(residencyLine(ONE_STATE, false, elsewhereHost)), `residency elsewhere: the events are ${JSON.stringify(hostEvents(elsewhereHost))}`);
+    check(!hostEvents(elsewhereHost).some((detail) => detail.startsWith("Accepted")), `residency elsewhere: something was accepted: ${JSON.stringify(hostEvents(elsewhereHost))}`);
+    await elsewhere.tab.close();
+
+    const twoRegionsHost = "careers-fixture34.icims.com";
+    const twoRegions = await icims("residency two regions", twoRegionsHost, "residency-two", true, false, false, "", { ...CANDIDATE, addressRegion: "Colorado", addressCountry: "United States" });
+    check(twoRegions.result === "created", `residency two regions: expected "created", got ${twoRegions.result ?? twoRegions.error?.message}`);
+    const twoRegionsState = await fixtureState(twoRegions.tab);
+    check(twoRegionsState.euResident === true && twoRegionsState.gdprChecked, `residency two regions: euResident ${twoRegionsState.euResident}, gdpr ${twoRegionsState.gdprChecked}`);
+    check(hostEvents(twoRegionsHost).includes(residencyLine(TWO_REGIONS, true, twoRegionsHost)), `residency two regions: the events are ${JSON.stringify(hostEvents(twoRegionsHost))}`);
+    check(hostEvents(twoRegionsHost).some((detail) => detail.startsWith("Accepted data consent: 'Colorado residents please click on this link") && detail.includes("UK Applicant Data Protection Notice I accept'")),
+      `residency two regions: no notice acceptance in ${JSON.stringify(hostEvents(twoRegionsHost))}`);
+    await twoRegions.tab.close();
+
+    const noAddressHost = "careers-fixture35.icims.com";
+    const noAddress = await icims("residency no address", noAddressHost, "residency", true, false, false, "", { ...CANDIDATE, addressRegion: null, addressCountry: null });
+    heldWith("residency no address", noAddress, "your saved address does not answer it");
+    check(getIcimsAccount(file, noAddressHost)?.hold?.kind === "profile", `residency no address: the hold is ${getIcimsAccount(file, noAddressHost)?.hold?.kind}`);
+    check((await inputValue(noAddress.tab, "#email")) === "", "residency no address: the email was typed");
+    check(((await fixtureState(noAddress.tab)).euResident ?? false) === false && ((await fixtureState(noAddress.tab)).emailSubmits ?? 0) === 0, "residency no address: the residency box was submitted");
+    check(!(await noAddress.tab.locator("#eu_resident").isChecked()), "residency no address: the residency box was checked");
+    await noAddress.tab.close();
+
+    const residencyOffHost = "careers-fixture36.icims.com";
+    const residencyOff = await icims("residency without data consent", residencyOffHost, "residency", false, false, false, "", { ...CANDIDATE, addressRegion: "CO", addressCountry: "United States" });
+    heldWith("residency without data consent", residencyOff, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, residencyOffHost)?.hold?.kind === "consent-setting", `residency without data consent: the hold is ${getIcimsAccount(file, residencyOffHost)?.hold?.kind}`);
+    check((await inputValue(residencyOff.tab, "#email")) === "", "residency without data consent: the email was typed");
+    check(((await fixtureState(residencyOff.tab)).emailSubmits ?? 0) === 0, "residency without data consent: the email was submitted");
+    await residencyOff.tab.close();
 
     // Jobvite: the posting's Apply, then the residence from the profile country and Accept.
     scenarios += 1;

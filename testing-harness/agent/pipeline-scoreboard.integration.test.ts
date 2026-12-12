@@ -700,6 +700,19 @@ describe("blocker board", () => {
     expect(text).toContain(`[needs the candidate] ${LABEL}`);
   });
 
+  it("files an iCIMS residency box the saved address does not settle as needs the candidate, not a fix (Track 213)", async () => {
+    const RESIDENCY = "Automatic browser run waiting: iCIMS careers-fixture3.icims.com: the email step asks \"If you are a Colorado resident, please check this box\", and your saved address does not answer it; add your address and country on the profile page, then clear the hold with pnpm icims:account --site careers-fixture3.icims.com --clear-hold.";
+    seed((database) => {
+      candidate(database);
+      stoppedReadyJob(database, "Fixture Aerospace", RESIDENCY);
+    });
+    const result = await board();
+    const blockers = result.blockers.filter((blocker) => blocker.companies.includes("Fixture Aerospace"));
+    expect(blockers.map(({ kind, category }) => ({ kind, category }))).toEqual([{ kind: "stop", category: "needs-candidate" }]);
+    expect(blockers[0]!.label).toContain("your saved address does not answer it");
+    expect(stopReasonCategory(normalizeStopReason(RESIDENCY, "Fixture Aerospace").label)).toBe("needs-candidate");
+  });
+
   it("files a page that offers only sign-in choices as the candidate's sign-in, held for the candidate as an account stop (Track 153)", async () => {
     const SIGN_IN = "Automatic browser run needs you: " + signInChoicesReason("https://careers.fixturesoft.example/careers/apply?pid=0000000000001",
       ["Sign in using Microsoft", "Sign in using LinkedIn", "Sign in using Google", "Sign in using Facebook"]);

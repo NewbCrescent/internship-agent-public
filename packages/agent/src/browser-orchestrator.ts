@@ -1483,7 +1483,8 @@ async function runIcimsAccountStep(
       database, jobId: input.jobId, applicationUrl: page.url(), company: input.company,
       candidate: {
         email: input.candidate?.email, legalFirstName: input.candidate?.legalFirstName,
-        legalLastName: input.candidate?.legalLastName, phone: input.candidate?.phone
+        legalLastName: input.candidate?.legalLastName, phone: input.candidate?.phone,
+        addressRegion: input.candidate?.addressRegion, addressCountry: input.candidate?.addressCountry
       },
       runtime: input.runtime, acceptDataConsent: input.acceptDataConsent, signAttestations: input.signAttestations,
       handOff: icimsChallengeHandOff(page)

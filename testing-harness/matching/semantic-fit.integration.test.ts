@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import type { DatabaseSync } from "node:sqlite";
-import { createDatabase, seedDevelopmentData, listJobSummaries, getJobPosting, getSemanticFit, getJobStatus, setJobStatus, listFitScores, getSemanticFitFailure,
+import { createDatabase, seedDevelopmentData, listJobSummaries, getJobPosting, getSemanticFit, getJobStatus, listFitScores, getSemanticFitFailure,
   clearApplicationIntent, LOCAL_CANDIDATE_ID, replaceCoursework, saveApplicationIntent, saveCandidateFact, type SaveCandidateFactInput } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import { APPLICATION_INTENT_EXAMPLE, candidateFactKeySchema, FIT_CONTEXT_FACT_KEYS, type CourseworkSet } from "@internship-agent/domain";
 import { advancePipeline, analyzeSemanticFit, automaticallyAnalyzeFit, evaluateAndPersistMatch, getMatchReport, redactFitText, SEMANTIC_FIT_MAX_ATTEMPTS } from "@internship-agent/agent";
 import type { ModelProvider, StructuredRequest } from "../../packages/agent/src/model/provider";
@@ -50,7 +51,7 @@ describe("semantic fit cache and safety", () => {
   it("automatically analyzes once, caches without changing approval, and invalidates on profile or requirement changes", async () => {
     const { database, jobId, close } = fixture();
     try {
-      setJobStatus(database, jobId, null, "APPROVED", "Fixture approval");
+      setFixtureJobStatus(database, jobId, "APPROVED", "Fixture approval");
       const model = provider((input) => { expect(input).not.toContain("jordan.rivera@example.com"); expect(input).not.toContain("candidate_facts"); });
       const first = await automaticallyAnalyzeFit(jobId, database, model);
       expect(first?.unknownCount).toBeGreaterThan(0); expect(first?.score).toBe(23);
@@ -107,7 +108,7 @@ describe("semantic fit cache and safety", () => {
   it("pipeline automatically fills the cache while preserving an approved application", async () => {
     const { database, jobId, close } = fixture();
     try {
-      setJobStatus(database, jobId, null, "APPROVED", "Fixture approval");
+      setFixtureJobStatus(database, jobId, "APPROVED", "Fixture approval");
       const model = provider();
       await advancePipeline({ database, fitProvider: model,
         settings: { autoApply: false, minFit: 60 } });

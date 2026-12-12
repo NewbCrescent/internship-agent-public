@@ -14,7 +14,7 @@ import {
 } from "@internship-agent/db";
 import { CHALLENGE_FIELD_ID, SubmissionHeld, SubmissionUnverified } from "@internship-agent/browser";
 import {
-  autoSubmitBlockers, combineTargetDecisions, companyCapReason, DEFAULT_COMPANY_CAP, manualOnly, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS,
+  autoSubmitBlockers, combineTargetDecisions, companySubmitCapReason, DEFAULT_COMPANY_CAP, manualOnly, POSSIBLE_SUBMISSION_NOTE, QUICK_SKIP_REASONS,
   type BrowserRun, type CaptchaHoldKind, type CaptchaInput, type CaptchaPhase
 } from "@internship-agent/domain";
 
@@ -213,7 +213,7 @@ export function policyHoldReasons(
   const reasons = [...(decision.outcome === "apply" ? [] : decision.reasons), ...autoSubmitBlockers(run)];
   const standing = companyStanding(database, run.jobId, { term: target });
   const cap = settings.companyCap ?? DEFAULT_COMPANY_CAP;
-  if (standing && standing.applications >= cap) reasons.push(companyCapReason(standing.company, standing.applications));
+  if (standing && standing.applications >= cap) reasons.push(companySubmitCapReason(standing.company, standing.applications));
   const mismatch = profileMismatchReason(database, options.candidateId ?? LOCAL_CANDIDATE_ID, run, standing);
   if (mismatch) reasons.push(mismatch);
   if (reasons.length === 0 && policy.dailyCap !== null) {

@@ -7,11 +7,12 @@ import type {
 } from "@internship-agent/domain";
 import { citizenAuthorizationOption, factOption, FACT_OPTION_KEYS, isStandardizedTestTypeQuestion, priorInternshipThreshold, samePlace, savedYesNoOption, OPTIONAL_UPLOAD_SKIPPED_REASON, SITE_VALUE_CONFIRMED_REASON, SITE_VALUE_KEPT_REASON, UNCONFIRMED_SITE_VALUE_PAUSE_REASON } from "@internship-agent/domain";
 import { asksForAllSchools, asksForHighSchool, schoolsAttendedLines, type EducationRow, type HighSchoolPlace, type WorkHistoryRow } from "@internship-agent/domain";
-import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf } from "@internship-agent/domain";
+import { clipDecisionText, internshipTermAnswer, onSiteRelocationOption, pauseOptions, PAUSE_OPTIONS_MAX, questionTextOf, relocationStatementOption } from "@internship-agent/domain";
 import { factDefinitions, formatMultiSelectAnswer, isMultiSelectField, MULTI_SELECT_VALUE_MAX, parseMultiSelectAnswer, SKILL_SET_FACT_KEYS, skillSetOptions, splitMultiSelectAnswer, type CandidateFactKey } from "@internship-agent/domain";
 import { isTypedMultiSelectField, typedMultiSelectTerms } from "@internship-agent/domain";
 import { bachelorKind, booleanOption, campusOption, checkboxAnswer, chooseDegreeOption, fieldOfStudyCategoryOption, isStandardAnswerKey, matchOfferedOption, namedSchoolRelation, promptSearchTerms, sameNameKey, sameNamedOption, standardAnswerOption, usPersonYesNoOption } from "@internship-agent/domain";
 import { exportLicenseOption, neverHeldClearanceOption } from "@internship-agent/domain";
+import { educationCompletionQuestion } from "@internship-agent/domain";
 import { mentionsProtectedTopic, normalizeAnswerText } from "@internship-agent/domain";
 import { sponsorshipListOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
@@ -785,6 +786,34 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
           return { fieldId: field.id, action: "choose", value: moving, basis: { kind: "fact", key: resolution.key, scope: resolution.scope }, reason: "You are open to on-site work and willing to relocate anywhere in the U.S. (your saved answers).", pause: null };
         }
       }
+      // (Track 211) A list with no Yes or No option: the one relocation statement for a saved relocation Yes, or for a saved on-site
+      // Yes with a saved U.S.-wide relocation Yes; held by rule when a living-nearby option is offered and the candidate may live near.
+      if (!match && resolution.value === true && (resolution.key === "willing_to_relocate" || (resolution.key === "work_arrangement" && resolution.usRelocation))) {
+        const stated = relocationStatementOption(field.options, { mayLiveNear: mayLiveNearPosting(inputs) });
+        if (stated && "option" in stated) {
+          return {
+            fieldId: field.id,
+            action: "choose",
+            value: stated.option,
+            basis: { kind: "fact", key: resolution.key, scope: resolution.scope },
+            reason: resolution.key === "willing_to_relocate"
+              ? "You are willing to relocate (your saved answer); the other options say you live nearby, work remotely, or will not relocate, which your saved answers do not say."
+              : "You are open to on-site work and willing to relocate anywhere in the U.S. (your saved answers); the other options say you live nearby, work remotely, or will not relocate.",
+            pause: null
+          };
+        }
+        if (stated) {
+          return pauseDecision(field, {
+            question: isStandardAnswerKey(resolution.key)
+              ? `The saved answer is not among the options for "${field.label}". How should it be answered?`
+              : `The remembered answer is "${resolution.display}", which is not among the options for "${field.label}". How should it be answered?`,
+            key: resolution.key,
+            scope: resolution.scope,
+            safeguard: false,
+            heldByRule: true
+          });
+        }
+      }
       // (Track 124) Why the saved fact deliberately picks none of the options, if a rule says so; the board then files the question as the candidate's.
       const held = match ? null : savedFactOptionHold({ key: resolution.key, value: resolution.value, question, options: field.options, window: inputs.availability });
       if (!match && isStandardAnswerKey(resolution.key)) {
@@ -1012,7 +1041,8 @@ function factOptionDecision(field: BrowserField, resolution: Extract<FieldResolu
   // (Track 141) A saved highest education level answers only through its rule: a list's one option naming it while the run's
   // graduation date is ahead, or a text box then; anything else waits for the candidate with heldByRule, never echoing the level.
   if (highestEducation) {
-    if (graduationAhead && !listed && (TEXT_KINDS.has(field.kind) || field.kind === "textarea") && field.widget !== "autocomplete") {
+    // (Track 216) An education-completion question ("Do you have a high school diploma or GED?") in a text box is never typed the level.
+    if (graduationAhead && !listed && (TEXT_KINDS.has(field.kind) || field.kind === "textarea") && field.widget !== "autocomplete" && !educationCompletionQuestion(questionTextOf(field))) {
       return fill(field, resolution.display, basis, "Your saved highest level of education completed.");
     }
     return pauseDecision(field, {
@@ -1064,6 +1094,26 @@ function profileRegionCode(region: string | undefined): string | undefined {
   if (/^[a-z]{2}$/i.test(text)) return text.toUpperCase();
   const code = usStateAlternate(text);
   return code && /^[a-z]{2}$/i.test(code) ? code.toUpperCase() : undefined;
+}
+
+/** (Track 211) The U.S. state a posting place names ("Mount Laurel, NJ" → NJ, "Boston, Massachusetts, United States" → MA, "Washington, United States" → WA); undefined when its last piece after the country is no U.S. state. */
+function postingPlaceRegion(place: string): string | undefined {
+  const pieces = place.split(",").map((piece) => piece.trim())
+    .filter((piece) => piece && !/^(?:united states(?: of america)?|usa?|u\.s\.a?\.?)$/i.test(piece));
+  const code = profileRegionCode(pieces.at(-1));
+  return code && US_STATE_NAMES_BY_CODE[code] ? code : undefined;
+}
+
+/** (Track 211) Whether the candidate may live near the posting: true unless the saved address's U.S. state is known and every posting place names another U.S. state (also true when the profile's current location is the posting's one place). */
+function mayLiveNearPosting(inputs: PlannerInputs): boolean {
+  if (samePlace(contactField("currentLocation", inputs.profile), inputs.postingLocations)) return true;
+  const home = profileRegionCode(inputs.profile.addressRegion);
+  const places = inputs.postingLocations ?? [];
+  if (!home || !US_STATE_NAMES_BY_CODE[home] || places.length === 0) return true;
+  return places.some((place) => {
+    const region = postingPlaceRegion(place);
+    return region === undefined || region === home;
+  });
 }
 
 /** A graduation date asked for as a year only ("Expected graduation year"): the year option, or the year typed. */

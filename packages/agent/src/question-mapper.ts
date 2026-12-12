@@ -2,6 +2,7 @@ import { isHearAboutQuestion, isOwnPronounsQuestion, mentionsPronouns } from "@i
 import { aiConsentTopic, anyEmployerAuthorizationQuestion, fullDurationQuestion, postingGraduationWindowQuestion, plainWorkAuthorizationWording, employerRelationshipQuestion, outsideActivitiesQuestion, termStandingQuestion, isHighestEducationCompletedQuestion, isPriorInternshipCountQuestion, isStandardizedTestTypeQuestion, mentionsCompany, priorInternshipThreshold, statedDateRange, statedLengthDays, mentionsCompanyLead, mentionsSiteTenant, normalizeCompanyName, relocationQuestionParts, type CandidateFactKey, type FactScope, type QuestionContext, type QuestionMapping } from "@internship-agent/domain";
 import { mentionsSiteTenantAbbreviation } from "@internship-agent/domain";
 import { anyEmployerPostingCountryQuestion } from "@internship-agent/domain";
+import { educationCompletionQuestion } from "@internship-agent/domain";
 import { readPlace, readWellKnownCity } from "@internship-agent/jobs";
 
 import { mapStandardQuestion, namesClearanceWords, questionAfterRequirement } from "./standard-question-mapper";
@@ -593,6 +594,22 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
         confidence: 0.92,
         method: "deterministic",
         explanation: "(Track 141) Highest level of education completed or received."
+      };
+    }
+
+    // (Track 216) "Do you have a high school diploma or GED?" and "Have you completed your undergraduate or graduate degree?": the saved
+    // highest_education_completed fact, read only through educationCompletionOption (packages/domain/src/education-completion.ts).
+    const completion = educationCompletionQuestion(trimmed);
+    if (completion) {
+      return {
+        status: "MAPPED",
+        key: "highest_education_completed",
+        scope: { kind: "global" },
+        confidence: 0.92,
+        method: "deterministic",
+        explanation: completion === "high_school"
+          ? "(Track 216) Whether you hold a high-school diploma or equivalent, from your saved highest level of education completed."
+          : "(Track 216) Whether you completed an undergraduate or graduate degree, from your saved highest level of education completed and your degree in progress."
       };
     }
 

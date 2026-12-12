@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  COMPANY_EXTRA_RUNS,
   companyCapReason,
   companyCapSetting,
   companyIdentities,
+  companyRunLimit,
+  companyRunLimitReason,
+  companyStartBlock,
+  companySubmitCapReason,
   normalizeCompanyName,
   pinnedProfile,
   profileOfRun,
@@ -109,5 +114,43 @@ describe("one graduation profile per company", () => {
     expect(profileOfRun({ applicationProfile: null, decisions: [fill, upload] }, "EXTERNAL_ATS")).toBe("transcript");
     expect(profileOfRun({ decisions: [] }, "HANDSHAKE_INTERNAL")).toBe("transcript");
     expect(profileOfRun({ decisions: [fill, { basis: null }] }, "UNKNOWN")).toBe("default");
+  });
+});
+
+describe("Track 217: unsent runs and the submit-time cap", () => {
+  it("allows a company its open cap slots plus two unsent automatic runs", () => {
+    expect(COMPANY_EXTRA_RUNS).toBe(2);
+    expect(companyRunLimit(2, 0)).toBe(4);
+    expect(companyRunLimit(2, 1)).toBe(3);
+    expect(companyRunLimit(2, 2)).toBe(2);
+    expect(companyRunLimit(2, 5)).toBe(2);
+    expect(companyRunLimit(1, 0)).toBe(3);
+  });
+
+  it("checks the cap on applications first, then the limit on unsent runs", () => {
+    expect(companyStartBlock({ company: "Vandelay", applications: 2, unsent: 0 }, 2)).toEqual({
+      kind: "cap",
+      reason: "Company cap: already 2 applications to Vandelay."
+    });
+    expect(companyStartBlock({ company: "Vandelay", applications: 0, unsent: 3 }, 2)).toBe(null);
+    expect(companyStartBlock({ company: "Vandelay", applications: 0, unsent: 4 }, 2)?.kind).toBe("runs");
+    expect(companyStartBlock({ company: "Vandelay", applications: 1, unsent: 3 }, 2)?.kind).toBe("runs");
+    expect(companyStartBlock({ company: "Vandelay", applications: 1, unsent: 2 }, 2)).toBe(null);
+    expect(companyCapReason("Vandelay", 2)).toBe("Company cap: already 2 applications to Vandelay.");
+  });
+
+  it("names the unsent-run limit and the submit-time cap hold", () => {
+    expect(companyRunLimitReason("Vandelay", 4, 2, 0)).toBe(
+      "Vandelay already has 4 automatic runs not yet sent (waiting on you or at the submit step), the most it may have while 2 of its 2 automatic application slots are open; this one starts when one of them is submitted or cancelled."
+    );
+    expect(companyRunLimitReason("Vandelay", 3, 2, 1)).toBe(
+      "Vandelay already has 3 automatic runs not yet sent (waiting on you or at the submit step), the most it may have while 1 of its 2 automatic application slots is open; this one starts when one of them is submitted or cancelled."
+    );
+    expect(companySubmitCapReason("Vandelay", 2)).toBe(
+      "Company cap: Vandelay already has 2 automatic applications this term, so this one is held at the submit step and not sent."
+    );
+    expect(companySubmitCapReason("Vandelay", 1)).toBe(
+      "Company cap: Vandelay already has 1 automatic application this term, so this one is held at the submit step and not sent."
+    );
   });
 });

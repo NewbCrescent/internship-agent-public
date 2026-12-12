@@ -4,8 +4,8 @@ import { normalizeCompanyName } from "./company-name";
 import { parseWorkdayUrl } from "./workday";
 
 /**
- * Per-company limits for the automatic pipeline: how many applications one
- * company may receive per target term, and the one graduation profile a
+ * Per-company limits for the automatic pipeline: how many automatic applications one
+ * company may receive per target term, how many unsent automatic runs it may have, and the one graduation profile a
  * company sees. These are the pure rules; the agent reads the history.
  */
 
@@ -42,6 +42,40 @@ export function companyCapSetting(env: Record<string, string | undefined> = proc
 /** The timeline and report reason for a posting over its company's cap. */
 export function companyCapReason(company: string, applications: number): string {
   return `${COMPANY_CAP_PREFIX}already ${applications} application${applications === 1 ? "" : "s"} to ${company}.`;
+}
+
+/**
+ * Track 217 (the manager's decision of 2026-12-11): how many started automatic runs that are not yet sent (waiting on the
+ * candidate's answers or at the submit step) a company may have beyond its open cap slots. Such runs use no cap slot.
+ */
+export const COMPANY_EXTRA_RUNS = 2;
+
+/** The most unsent automatic runs a company may have: its open cap slots (the cap minus its applications, at least 0) plus COMPANY_EXTRA_RUNS. */
+export function companyRunLimit(cap: number, applications: number): number {
+  return Math.max(0, cap - applications) + COMPANY_EXTRA_RUNS;
+}
+
+/** Why a posting does not start while its company already has companyRunLimit unsent automatic runs (Track 217). */
+export function companyRunLimitReason(company: string, unsent: number, cap: number, applications: number): string {
+  const open = Math.max(0, cap - applications);
+  return `${company} already has ${unsent} automatic run${unsent === 1 ? "" : "s"} not yet sent (waiting on you or at the submit step), the most it may have while ${open} of its ${cap} automatic application slot${cap === 1 ? "" : "s"} ${open === 1 ? "is" : "are"} open; this one starts when one of them is submitted or cancelled.`;
+}
+
+/** Whether a new automatic run may start at a company: the cap on applications first, then the limit on unsent runs; null when it may. */
+export function companyStartBlock(
+  standing: { company: string; applications: number; unsent: number },
+  cap: number
+): { kind: "cap" | "runs"; reason: string } | null {
+  if (standing.applications >= cap) return { kind: "cap", reason: companyCapReason(standing.company, standing.applications) };
+  if (standing.unsent >= companyRunLimit(cap, standing.applications)) {
+    return { kind: "runs", reason: companyRunLimitReason(standing.company, standing.unsent, cap, standing.applications) };
+  }
+  return null;
+}
+
+/** Track 217: the auto-submit hold for a run whose company already has the cap's number of automatic applications this term. */
+export function companySubmitCapReason(company: string, applications: number): string {
+  return `${COMPANY_CAP_PREFIX}${company} already has ${applications} automatic application${applications === 1 ? "" : "s"} this term, so this one is held at the submit step and not sent.`;
 }
 
 /** One earlier run or submission at a company and the profile it used. */

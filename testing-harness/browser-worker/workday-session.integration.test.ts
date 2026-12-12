@@ -13,7 +13,8 @@ import {
   listWorkdaySites,
   type WorkdaySessionWindow
 } from "@internship-agent/agent";
-import { createDatabase, getBrowserSession, persistNormalizedPosting, saveBrowserSession, setJobStatus } from "@internship-agent/db";
+import { createDatabase, getBrowserSession, persistNormalizedPosting, saveBrowserSession } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -32,7 +33,7 @@ function workdayJob(database: DatabaseSync, company: string, url: string, status
     locations: [], compensation: null, requirements: [], technologies: [],
     constraints: { graduation: null, authorization: null, sponsorship: null, availability: null }
   });
-  setJobStatus(database, jobId, null, status, "Fixture status.");
+  setFixtureJobStatus(database, jobId, status, "Fixture status.");
   return jobId;
 }
 

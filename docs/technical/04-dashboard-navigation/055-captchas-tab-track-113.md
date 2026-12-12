@@ -12,7 +12,7 @@ Workday account-step CAPTCHAs stay listed and not solvable: Workday's adapter re
 Oracle's email-step and Jobvite's data-consent CAPTCHAs are solvable, and the step continues after the candidate's solve (Oracle's Next is never clicked again); an unrecognized step's CAPTCHA is listed but not solvable, and each such row shows why.
 An on-form hold with other open questions waits for them in the Answer inbox first, and one that may have been submitted stays held.
 An after-submit hold needs the receipt mailbox (`INTERNSHIP_AGENT_GMAIL_*`), because a fresh receipt check runs before anything is reopened.
-Any hold is also blocked by what blocks an automatic run of it (a submitted run, a skip, held or rule-based requirement labels, an unverified package, the target, the AI fit of a needs-review posting, the company cap, manual checklist mode, auto-apply off).
+Any hold is also blocked by what blocks an automatic run of it (a submitted run, a skip, held or rule-based requirement labels, an unverified package, the target, the AI fit of a needs-review posting, the company cap or its limit on unsent automatic runs, manual checklist mode, auto-apply off).
 Solve starts a session (`startCaptchaSession` in `packages/agent/src/captcha-session.ts`); one session runs at a time in the dashboard process, and a second start is refused while one is open.
 The session first waits for the agent's browser: while a pipeline pass (the pipeline lock) or a sign-in window holds it, the phase is "waiting-for-lock" for up to 30 minutes, and then it takes the pipeline lock like a pass and releases it at the end.
 Cancelling while it waits changes nothing.

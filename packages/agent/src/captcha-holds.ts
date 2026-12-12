@@ -15,7 +15,7 @@ import {
 } from "@internship-agent/db";
 import { CHALLENGE_FIELD_ID, icimsHostOf } from "@internship-agent/browser";
 import {
-  combineTargetDecisions, companyCapReason, DEFAULT_COMPANY_CAP, manualOnly, parseWorkdayUrl, standingConsentSettings, type BrowserRun, type CaptchaHoldKind
+  combineTargetDecisions, companyStartBlock, DEFAULT_COMPANY_CAP, manualOnly, parseWorkdayUrl, standingConsentSettings, type BrowserRun, type CaptchaHoldKind
 } from "@internship-agent/domain";
 
 import { mayHaveSubmitted, observeApplicationHolds } from "./application-holds";
@@ -226,7 +226,8 @@ function blockerOf(database: DatabaseSync, dataDir: string, hold: Listed, settin
     if (getJobMatch(database, hold.jobId)?.verdict === "NEEDS_REVIEW" && decision.outcome !== "apply") return "Its AI fit and the target no longer say apply.";
   }
   const standing = companyStanding(database, hold.jobId, { term: target });
-  if (standing && standing.applications >= (settings.companyCap ?? DEFAULT_COMPANY_CAP)) return companyCapReason(standing.company, standing.applications);
+  const block = standing ? companyStartBlock(standing, settings.companyCap ?? DEFAULT_COMPANY_CAP) : null;
+  if (block) return block.reason;
   // Global switches last.
   if (manualOnly()) return "Manual checklist mode is on; nothing runs automatically.";
   if (!settings.autoApply) return "Auto-apply is off (INTERNSHIP_AGENT_AUTO_APPLY), so the agent does not start runs.";

@@ -183,7 +183,8 @@ const EMPLOYMENT_TERMS = /\bterms (?:and|&) conditions of (?:employment|the (?:o
  */
 const HEADED_AGREEMENT = /^(.+):\s*(?:yes[,.]?\s*)?(?:i\s+)?(?:agree|accept|consent|acknowledge)(?:\s*(?:,|and|&|\/)\s*(?:i\s+)?(?:agree|accept|consent|acknowledge|understand))*(?:\s+(?:this|the)\s+statement)?[.!]?$/i;
 const TERMS_NOUN = /\bterms (?:and|&) conditions\b|\bterms of (?:use|service)\b|\bterms and policies\b/i;
-const PRIVACY_NOUN = /\bprivacy (?:policy|notice|statement|terms)\b|\b(?:candidate|applicant) privacy\b|\bdata (?:privacy|protection)\b|\bgdpr\b/i;
+// (Track 213) a state consumer-privacy law's notice (CCPA, CPRA; iCIMS's notice at collection, captured 2026-12-11) is a privacy notice.
+const PRIVACY_NOUN = /\bprivacy (?:policy|notice|statement|terms)\b|\b(?:candidate|applicant) privacy\b|\bdata (?:privacy|protection)\b|\bgdpr\b|\bconsumer privacy (?:act|rights act)\b|\bprivacy rights act\b|\bccpa\b|\bcpra\b/i;
 const PERSONAL_DATA_NOUN = /\bpersonal (?:data|information)\b|\bdata processing\b|\bprocessing of (?:my |your )?(?:personal )?(?:data|information)\b/i;
 
 const CERTIFY = new RegExp(

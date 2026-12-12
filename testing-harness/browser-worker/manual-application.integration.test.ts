@@ -18,9 +18,9 @@ import {
   saveBrowserRun,
   saveCandidateFact,
   seedDevelopmentData,
-  setJobStatus,
   updateBrowserRun
 } from "@internship-agent/db";
+import { setFixtureJobStatus } from "../db/job-status-fixture";
 import type { BrowserRun } from "@internship-agent/domain";
 import {
   evaluateAndPersistMatch,
@@ -111,11 +111,11 @@ describe("manual checklist check-off", () => {
     const database = disposableDatabase();
     try {
       const needsInput = addPosting(database, "Manual Needs Input");
-      setJobStatus(database, needsInput, null, "NEEDS_INPUT", "Fixture blocked package.");
+      setFixtureJobStatus(database, needsInput, "NEEDS_INPUT", "Fixture blocked package.");
       expect(recordManualApplication(needsInput, { database }).status).toBe("SUBMITTED");
 
       const running = addPosting(database, "Manual Live Run");
-      setJobStatus(database, running, null, "READY_FOR_REVIEW", "Fixture prepared package.");
+      setFixtureJobStatus(database, running, "READY_FOR_REVIEW", "Fixture prepared package.");
       const run = liveRun(database, running);
       expect(() => recordManualApplication(running, { database })).toThrowError(/still in progress/);
       updateBrowserRun(database, run.id, { status: "cancelled" });
@@ -130,9 +130,9 @@ describe("manual checklist check-off", () => {
     const database = disposableDatabase();
     try {
       const first = addPosting(database, "Manual Batch One");
-      setJobStatus(database, first, null, "READY_FOR_REVIEW", "Fixture prepared package.");
+      setFixtureJobStatus(database, first, "READY_FOR_REVIEW", "Fixture prepared package.");
       const second = addPosting(database, "Manual Batch Two");
-      setJobStatus(database, second, null, "READY_FOR_REVIEW", "Fixture prepared package.");
+      setFixtureJobStatus(database, second, "READY_FOR_REVIEW", "Fixture prepared package.");
       liveRun(database, second);
       const unknown = crypto.randomUUID();
       const result = recordManualApplicationBatch([first, second, unknown], { database });
