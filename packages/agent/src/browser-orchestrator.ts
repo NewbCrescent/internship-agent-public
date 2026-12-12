@@ -216,7 +216,7 @@ import { passOracleEmailStep, type OracleEmailStepSettings } from "./oracle-emai
 import { assertHandshakeSignedIn } from "./handshake-session-service";
 import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type VoiceDrafter } from "./voice-drafting";
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
-import { employerGreenhouseJobId, findGreenhouseEmbed, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
+import { employerGreenhouseJobId, findGreenhouseBoardListing, findGreenhouseEmbed, type GreenhouseBoardListingLookup, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
 import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, transientNetworkErrorCode, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
 import { clearanceNeverHeldSettles, currentlyEnrolledSettles, postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usNoSponsorshipSettles, usRelocationSettles } from "./saved-answers";
 import {
@@ -817,6 +817,15 @@ export function closedJobRedirectReason(url: string): string {
   return `The posting's address redirected to ${hostOf(url)}'s job board with error=true, where Greenhouse sends a job it no longer lists, and the page never opened: the posting looks closed, so no application form was found and nothing was filled. Check the posting on the site.`;
 }
 
+/**
+ * (Track 227) An employer gh_jid page that showed no application form, whose Greenhouse board lists this site's other jobs
+ * but no longer this one (Epic Games, 2026-12-12: the page redirected to Epic's empty error page).
+ */
+export function greenhouseBoardClosedReason(applicationUrl: string, pageUrl: string, board: string): string {
+  const page = employerGreenhouseJobId(applicationUrl);
+  return `Greenhouse's ${board} job board, which lists ${page?.host ?? hostOf(applicationUrl)}'s other jobs, no longer lists job ${page?.id ?? "?"}, and the posting page at ${hostOf(pageUrl)} shows no application form: the posting looks closed, so nothing was filled. Check the posting on the site.`;
+}
+
 /** The closed-posting words on a no-form page: the application page reads its same-host frames too (iCIMS draws its job in one); another page, its body text. */
 async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
   if (hasPostingClosedNotice(page)) return page.postingClosedNotice().catch(() => null);
@@ -1074,6 +1083,8 @@ export async function startBrowserRun(
     oracleEmailStep?: OracleEmailStepSettings | null;
     /** Greenhouse's public board API, asked whether an employer page's gh_jid job is a Greenhouse job whose embed serves its application (greenhouse-embed-board.ts); undefined asks it only when the run opens its own browser (no openPage given), null never. */
     greenhouseEmbeds?: GreenhouseEmbedLookup | null;
+    /** (Track 227) Greenhouse's board list, read at an automatic run's no-form stop on an employer gh_jid page when the embed lookup found nothing (greenhouse-embed-board.ts); undefined asks it only when the run opens its own browser (no openPage given), null never. */
+    greenhouseBoardListings?: GreenhouseBoardListingLookup | null;
     /** Track 113: the dashboard's CAPTCHA session; a visible challenge is handed to the candidate instead of holding the run. */
     challengeHandoff?: ChallengeHandoff | null;
   } = {}
@@ -1245,6 +1256,16 @@ export async function startBrowserRun(
         if (signIn) throw new AutomaticRunStopped(signIn);
         const oneClick = smartRecruitersOneClickReason(page.url(), startUrl);
         if (oneClick) throw new AutomaticRunStopped(oneClick);
+        // Track 227: an employer gh_jid page with no form whose embed lookup found nothing (so the page opened is the
+        // employer's own): Greenhouse's board list for the site's board decides. Closed only when a board confirmed as this
+        // site's (its jobs' addresses are on this host with their gh_jid) no longer lists the job; otherwise the stop below.
+        const boardListingLookup = options.greenhouseBoardListings === undefined
+          ? (options.openPage ? null : findGreenhouseBoardListing)
+          : options.greenhouseBoardListings;
+        const boardListing = !noted && !embed && boardListingLookup && employerGreenhouseJobId(applicationUrl)
+          ? await boardListingLookup({ applicationUrl, companyName: posting.companyName }).catch(() => null)
+          : null;
+        if (boardListing && !boardListing.listed) throw new PostingClosed(greenhouseBoardClosedReason(applicationUrl, page.url(), boardListing.board));
         throw new AutomaticRunStopped("No application form was found at " + startUrl + ". It may sit behind an Apply button; start the run yourself from the form's address.");
       }
     }
