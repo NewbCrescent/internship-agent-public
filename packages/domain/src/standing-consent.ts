@@ -655,6 +655,47 @@ export function describedAgreementDecision(box: DescribedAgreementBox, settings:
   return settings.acceptDataConsent ? { verdict: "accept", setting: "accept_data_consent", groups } : { verdict: "needs-setting", groups };
 }
 
+/**
+ * Track 228 (2026-12-12; planner's decision under the manager's delegated authority, captured at
+ * michaelfoodshrjobs-postholdings.icims.com): a bare agreement box read as its whole own block (Track 117's shape) whose notice
+ * is only an employer's applicant or candidate notice title ("<Company> Applicant Notice", "Notice to Applicants"), optionally
+ * after "Please review/read the" and before iCIMS's "Please indicate your acceptance below:" prompt, acknowledges that notice
+ * (an applicant-notice acknowledgment under the attestation setting). When the box carries iCIMS's consent-to-processing
+ * description (Track 119's sentence), it also gives data-processing consent and needs both settings; any other description,
+ * a title naming anything else (BUNDLED), a period in the company name, a fact, marketing, AI or biometric wording, a clipped
+ * statement, or text after the label keeps "none". The service tries this rule only when Tracks 117 and 119 say "none".
+ */
+const APPLICANT_NOTICE_PROMPT = /\s*\bplease (?:indicate|confirm) your (?:acceptance|acknowledge?ment)(?: below)?\s*[.:]?$/i;
+const APPLICANT_NOTICE_TITLE = /^(?:please (?:review|read) (?:the |our )?)?([^.:;!?…]{0,80}?)\s*\b(?:(?:job )?(?:applicant|candidate)s?['’]? notice|notice to (?:job )?(?:applicants|candidates))[.:]?$/i;
+const APPLICANT_NOTICE_BUNDLED = /\b(?:and|or|plus|with|terms|conditions|polic(?:y|ies)|agreements?|consent\w*|authori[sz]\w*|certif\w*|attest\w*|arbitrat\w*|background|drug|employment|offer|texts?|sms|alerts?|newsletters?|marketing)\b|[\/&+]/i;
+
+export type ApplicantNoticeBox = NoticeAgreementBox & { description?: string };
+
+export function applicantNoticeDecision(box: ApplicantNoticeBox, settings: StandingConsentSettings): StandingDecision {
+  const none: StandingDecision = { verdict: "none" };
+  if (!box.wholeBlock) return none;
+  const statement = normalize(box.statement);
+  const label = normalize(box.label);
+  if (!label || statement.endsWith("…") || !BARE_AGREEMENT.test(label)) return none;
+  if (!statement.toLocaleLowerCase("en-US").endsWith(label.toLocaleLowerCase("en-US"))) return none;
+  const notice = statement.slice(0, statement.length - label.length).trim();
+  const title = APPLICANT_NOTICE_TITLE.exec(notice.replace(APPLICANT_NOTICE_PROMPT, "").trim());
+  if (!title || APPLICANT_NOTICE_BUNDLED.test(title[1] ?? "")) return none;
+  const classified = classifyStandingStatement(statement);
+  if (classified.fact || classified.marketing || classified.truncated || classified.aiOrBiometric) return none;
+  const groups: StandingGroup[] = ["acknowledgment"];
+  const description = box.description === undefined ? "" : normalize(box.description);
+  if (description) {
+    if (!ICIMS_PROCESSING_DESCRIPTION.test(description)) return none;
+    const described = classifyStandingStatement(description);
+    if (described.fact || described.marketing || described.truncated || described.aiOrBiometric) return none;
+    groups.push("data-processing");
+  }
+  const needsData = groups.includes("data-processing");
+  if (!settings.signAttestations || (needsData && !settings.acceptDataConsent)) return { verdict: "needs-setting", groups };
+  return { verdict: "accept", setting: needsData ? "both" : "sign_attestations", groups };
+}
+
 export type IcimsListOption = { value: string; text: string };
 
 const THIS_JOB_ONLY = /\b(?:this|the) (?:job|position|role|opening|vacancy|requisition)(?: opportunity)? only\b|\bonly (?:for |to )?(?:this|the) (?:job|position|role|opening|vacancy)(?: opportunity)?\b/i;

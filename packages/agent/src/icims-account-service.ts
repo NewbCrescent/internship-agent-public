@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { getJobPosting, logApplicationEvent, resolveProfileDataDirectory } from "@internship-agent/db";
 import { icimsHostOf, icimsResidencyAnswer, resolveDataDir, type IcimsAccountSteps, type IcimsBoxContext, type IcimsResidencyDecision, type IcimsStepResult, type IcimsWaitOptions } from "@internship-agent/browser";
-import { DATA_CONSENT_GROUPS, describedAgreementDecision, longNoticeVeto, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
+import { applicantNoticeDecision, DATA_CONSENT_GROUPS, describedAgreementDecision, longNoticeVeto, manualOnly, noticeAgreementDecision, standingStatementDecision, type StandingDecision, type WorkspaceProfile } from "@internship-agent/domain";
 
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { getIcimsAccount, icimsAccountsFile, IcimsAccountsFileError, putIcimsAccount, type IcimsAccountEntry, type IcimsAccountHold, type IcimsAccountHoldKind } from "./icims-account-store";
@@ -32,6 +32,7 @@ import { MailboxUnavailable, type VerificationMailboxFactory } from "./workday-v
  * Track 133: such a box beside iCIMS's notice and data-retention preference list is decided with the notice vetted (the line quotes the notice too, and the list's this-job-only choice is logged); a box's own block over 600 characters vetoes it when it holds a statement of fact or a marketing consent, and a marketing veto holds as the candidate's choice.
  * Track 164: a start's account step checks the host's stored hold again before reading the page (a posting on an employer careers site shows its iCIMS host only after its Apply), so a hold another run wrote after the pass's gate is kept, never driven past or replaced; and a page showing no iCIMS content is read again for up to 15 s before it holds.
  * Track 213: iCIMS's email-step residency box is answered from the saved address (`icimsResidencyAnswer`) and logged; when the saved address does not settle it the host holds as a profile gap the candidate fills.
+ * Track 228: a bare agreement box whose whole block is only an employer's applicant notice title (and iCIMS's acceptance prompt) acknowledges that notice under the attestation setting (`applicantNoticeDecision`); with iCIMS's consent-to-processing description it also gives data-processing consent and needs both settings, and the timeline line quotes that description.
  */
 export type IcimsAccountSettings = {
   email: string;
@@ -319,10 +320,13 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
   const decisions = new Map<string, StandingDecision>();
   // Track 133: the notice beside iCIMS's data-retention preference list is kept with the description.
   const describedText = new Map<string, { description: string; notice?: string }>();
+  // Track 228: iCIMS's description of a box decided by the applicant-notice rule, quoted on its timeline line.
+  const noticeDescribed = new Map<string, string>();
   const decide = (statement: string, box?: IcimsBoxContext): StandingDecision => {
     if (!box) return decisions.get(statement) ?? standingStatementDecision(statement, settings);
     let decision = noticeAgreementDecision({ statement, label: box.label, wholeBlock: box.wholeBlock }, settings);
     describedText.delete(statement);
+    noticeDescribed.delete(statement);
     if (decision.verdict === "none" && box.described) {
       const notice = box.described.notice;
       const described = describedAgreementDecision(
@@ -335,6 +339,16 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
         describedText.set(statement, notice !== undefined ? { description: collapsed(box.described.description), notice: collapsed(notice) } : { description: collapsed(box.described.description) });
       }
     }
+    // Track 228: a bare agreement under an employer's applicant notice (no privacy, data, or terms noun for Track 117) acknowledges
+    // that notice; iCIMS's consent-to-processing description, when the box carries it, adds data-processing consent.
+    if (decision.verdict === "none") {
+      const description = box.described?.description;
+      const applicant = applicantNoticeDecision({ statement, label: box.label, wholeBlock: box.wholeBlock, ...(description !== undefined ? { description } : {}) }, settings);
+      if (applicant.verdict !== "none") {
+        decision = applicant;
+        if (description !== undefined && "groups" in applicant && applicant.groups.includes("data-processing")) noticeDescribed.set(statement, description.replace(/\s+/g, " ").trim());
+      }
+    }
     // Track 133: a block over 600 characters is never the statement, but a marketing consent or a statement of fact anywhere
     // in it vetoes the box, even one an excerpt would accept.
     if (box.longBlock && decision.verdict !== "fact" && decision.verdict !== "marketing") {
@@ -342,6 +356,7 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       if (veto) {
         decision = { verdict: veto };
         describedText.delete(statement);
+        noticeDescribed.delete(statement);
       }
     }
     decisions.set(statement, decision);
@@ -357,6 +372,11 @@ export async function ensureIcimsAccount(page: { url(): string; icims: IcimsAcco
       const decision = decide(statement);
       const words = decision.verdict === "accept" ? ACCEPTED_WORDS[decision.setting] : "Accepted data consent";
       const described = describedText.get(statement);
+      const noticeDescription = noticeDescribed.get(statement);
+      if (noticeDescription !== undefined) {
+        event(`${words}: '${statement}' (iCIMS ${step} at ${host}; the box is described by iCIMS's screen-reader text '${noticeDescription}')`);
+        continue;
+      }
       if (described?.notice !== undefined) {
         event(`${words}: '${described.description}' (iCIMS ${step} at ${host}; box "${statement}", described by iCIMS's screen-reader text under the notice '${described.notice}')`);
       } else if (described) event(`${words}: '${described.description}' (iCIMS ${step} at ${host}; box "${statement}", described only by iCIMS's screen-reader text)`);

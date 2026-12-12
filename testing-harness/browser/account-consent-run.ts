@@ -37,6 +37,7 @@
  * with no click when no option matches. An attestation form is signed and
  * dated under the settings, and nothing is checked without them. The password
  * never reaches database rows, console output, or caught errors.
+ * Track 228 (markup captured 2026-12-12 at an iCIMS career site, names fictional): a bare "I accept" under an employer's applicant notice link and iCIMS's acceptance prompt, described by iCIMS's consent-to-processing sentence, is ticked under both settings and logged with the whole block and the description, and holds as attestation-setting or consent-setting when either setting is off, nothing typed.
  *
  * Usage: pnpm test:browser:account-consent
  */
@@ -458,6 +459,33 @@ async function main(): Promise<void> {
     check(getIcimsAccount(file, describedPolicyHost)?.hold?.kind === "consent-unknown", `described policy wording: the hold is ${getIcimsAccount(file, describedPolicyHost)?.hold?.kind}`);
     check((await frameInputValue(describedPolicy.tab, "#email")) === "", "described policy wording: the email was typed");
     await describedPolicy.tab.close();
+
+    // Track 228 (an iCIMS career site's email step, markup captured 2026-12-12; names fictional): a bare "I accept" under an
+    // employer's applicant notice and iCIMS's acceptance prompt, described by iCIMS's consent-to-processing sentence.
+    const APPLICANT = "Fixture Foods Applicant Notice Please indicate your acceptance below: I accept";
+    const applicantHost = "careers-fixture2280.icims.com";
+    const applicant = await icims("applicant notice", applicantHost, "applicant-notice", true, false, true);
+    check(applicant.result === "created", `applicant notice: expected "created", got ${applicant.result ?? applicant.error?.message}`);
+    const applicantExpected = `Accepted data consent and attestation: '${APPLICANT}' (iCIMS email step at ${applicantHost}; the box is described by iCIMS's screen-reader text '${SR}')`;
+    const applicantEvent = events().find((detail) => detail.includes(`(iCIMS email step at ${applicantHost}`)) ?? "";
+    check(applicantEvent === applicantExpected, `applicant notice: the event is ${applicantEvent}`);
+    check((await fixtureState(applicant.tab)).gdprChecked, "applicant notice: the box was not ticked");
+    await applicant.tab.close();
+
+    const applicantDataHost = "careers-fixture2281.icims.com";
+    const applicantData = await icims("applicant notice without attestations", applicantDataHost, "applicant-notice", true, false, false);
+    heldWith("applicant notice without attestations", applicantData, "only under your standing attestation setting");
+    check(getIcimsAccount(file, applicantDataHost)?.hold?.kind === "attestation-setting", `applicant notice without attestations: the hold is ${getIcimsAccount(file, applicantDataHost)?.hold?.kind}`);
+    check((await inputValue(applicantData.tab, "#email")) === "", "applicant notice without attestations: the email was typed");
+    check(!(await fixtureState(applicantData.tab)).gdprChecked, "applicant notice without attestations: the box was ticked");
+    await applicantData.tab.close();
+
+    const applicantAttestHost = "careers-fixture2282.icims.com";
+    const applicantAttest = await icims("applicant notice without data consent", applicantAttestHost, "applicant-notice", false, false, true);
+    heldWith("applicant notice without data consent", applicantAttest, "only under your standing data-consent setting");
+    check(getIcimsAccount(file, applicantAttestHost)?.hold?.kind === "consent-setting", `applicant notice without data consent: the hold is ${getIcimsAccount(file, applicantAttestHost)?.hold?.kind}`);
+    check((await inputValue(applicantAttest.tab, "#email")) === "", "applicant notice without data consent: the email was typed");
+    await applicantAttest.tab.close();
 
     // Track 119: the Garmin and IDEMIA path (captures 2026-11-21/22 and 2026-11-30, screenshots only): the framed email step is
     // read and its hCaptcha after Next holds as a CAPTCHA, not an unrecognized page.

@@ -544,6 +544,125 @@ describe("iCIMS's account step on an automatic run", () => {
     database.close();
   });
 
+  // Track 228 (captured 2026-12-12 at an iCIMS career site's #gdpr_container and the run's own inspection; names fictional):
+  // a bare "I accept" whose whole block is only an employer's applicant notice title and iCIMS's acceptance prompt.
+  const APPLICANT = "Fixture Foods Applicant Notice Please indicate your acceptance below: I accept";
+  const APPLICANT_BOX: IcimsBoxContext = { label: "I accept", wholeBlock: true, described: { blockText: APPLICANT, description: SR } };
+
+  it("ticks a bare \"I accept\" under an employer's applicant notice described by iCIMS's consent-to-processing text under both settings, logging the block and the description", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", APPLICANT, APPLICANT_BOX);
+    await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted data consent and attestation: '${APPLICANT}' (iCIMS email step at ${HOST}; the box is described by iCIMS's screen-reader text '${SR}')`);
+    database.close();
+  });
+
+  it("holds the applicant-notice box as attestation-setting without the attestation setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", APPLICANT, APPLICANT_BOX);
+    const stopped = automaticIcims(database, jobId, page, file, DATA);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing attestation setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("attestation-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("holds the described applicant-notice box as consent-setting without the data-consent setting", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", APPLICANT, APPLICANT_BOX);
+    const stopped = automaticIcims(database, jobId, page, file, ATTEST);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/only under your standing data-consent setting/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-setting");
+    expect(page.icimsState.creates).toBe(0);
+    expect(eventDetails(database, jobId).some((detail) => detail.startsWith("Accepted"))).toBe(false);
+    database.close();
+  });
+
+  it("ticks the applicant-notice box with no description under the attestation setting alone, logging the block", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const page = icimsPage(file, "new", APPLICANT, { label: "I accept", wholeBlock: true });
+    await expect(automaticIcims(database, jobId, page, file, ATTEST)).rejects.toBeInstanceOf(AutomaticRunStopped);
+    expect(getIcimsAccount(file, HOST)).toMatchObject({ account: "created", hold: null });
+    expect(page.icimsState.creates).toBe(1);
+    expect(eventDetails(database, jobId)).toContain(`Accepted attestation: '${APPLICANT}' (iCIMS email step at ${HOST})`);
+    database.close();
+  });
+
+  it("keeps a heading-only block held as unknown consent with both settings on", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const heading = "Please indicate your acceptance below: I accept";
+    const page = icimsPage(file, "new", heading, { label: "I accept", wholeBlock: true, described: { blockText: heading, description: SR } });
+    const stopped = automaticIcims(database, jobId, page, file, BOTH);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/which is not a data-processing consent the agent may accept/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
+  it("keeps an applicant notice bundling a marketing opt-in held with both settings on", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const bundled = "Fixture Foods Applicant Notice Sign me up for job alerts and marketing emails. I accept";
+    const page = icimsPage(file, "new", bundled, { label: "I accept", wholeBlock: true, described: { blockText: bundled, description: SR } });
+    const stopped = automaticIcims(database, jobId, page, file, BOTH);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/which bundles a marketing opt-in the agent never accepts/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
+  it("keeps an applicant notice holding a statement of fact held with both settings on", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const fact = "Fixture Foods Applicant Notice I am a U.S. citizen. I accept";
+    const page = icimsPage(file, "new", fact, { label: "I accept", wholeBlock: true, described: { blockText: fact, description: SR } });
+    const stopped = automaticIcims(database, jobId, page, file, BOTH);
+    await expect(stopped).rejects.toBeInstanceOf(IcimsAccountHeld);
+    await expect(stopped).rejects.toThrow(/which is not a data-processing consent the agent may accept/);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
+  it("keeps the applicant-notice box held as unknown consent when its description is any other wording", async () => {
+    const database = disposableDatabase();
+    const jobId = approvedJobId(database);
+    saveProfile(database);
+    const file = accountsFile();
+    const other = "You must indicate that you have read and accept the Privacy/GDPR Policy before you can continue.";
+    const page = icimsPage(file, "new", APPLICANT, { label: "I accept", wholeBlock: true, described: { blockText: APPLICANT, description: other } });
+    await expect(automaticIcims(database, jobId, page, file, BOTH)).rejects.toBeInstanceOf(IcimsAccountHeld);
+    expect(getIcimsAccount(file, HOST)?.hold?.kind).toBe("consent-unknown");
+    expect(page.icimsState.creates).toBe(0);
+    database.close();
+  });
+
   // Track 128 (modelled Dec-02 TRC shape; names fictional): the statement the div/span fallback reads from the
   // acknowledgement container, ticked under the data-consent setting alone with the whole text logged.
   const TRC_ACK = "Acknowledgement \u2014 I have reviewed and agree with the terms and coniditions of the Privacy Notice above. I accept";

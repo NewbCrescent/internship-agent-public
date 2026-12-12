@@ -33,6 +33,7 @@
     invisible-disabled disables #enterEmailSubmitButton when showing the invisible challenge and keeps it disabled if #fixture-hcaptcha is removed without solving.
     Track 213, fixture: captured 2026-12-11 (read-only GETs of two iCIMS hosts' /login?in_iframe=1 and iCIMS's gdpr.new.js; the region, law name, and links fictionalized, structure kept): residency draws iCIMS's residency box #eu_resident ("If you are a Colorado resident, please check this box", aria-required, described by an sr-only sentence) above a hidden #gdpr_container holding a CCPA notice at collection and a bare "I accept" #accept_gdpr; residency-two draws the two-region label ("If you are a resident of Colorado or the United Kingdom, …") and adds a UK notice sentence to the same paragraph. As gdpr.new.js does, checking #eu_resident shows #gdpr_container, unchecking hides it and unchecks #accept_gdpr, and Next is disabled while #eu_resident is checked and #accept_gdpr is not; the submit records `euResident`.
     Track 138, fixture: modelled #gdpr_container around the consent text captured 2026-12-02 (names fictional): policy-initials draws an empty #gdpr_legal_text and a required #accept_gdpr box (no aria-describedby) whose own label is "Yes, I agree to W. R. Fixture Corporation Candidate Data Privacy Policy".
+    Track 228, fixture: captured 2026-12-12 (a read-only GET of an iCIMS host's /login?in_iframe=1; names and link fictional, structure kept): applicant-notice draws #gdpr_container with a linked "Fixture Foods Applicant Notice" in iCIMS's candidate-notification paragraph (inside the stray <p><p>…</p></p>), the legal title "Please indicate your acceptance below:" with an empty term, and a bare "I accept" #accept_gdpr described by iCIMS's screen-reader sentence.
     The path
     picks the screen: .../login is the email step, .../candidate the application, .../verify marks
     the pending account verified. Before a create or login completes the page awaits
@@ -131,6 +132,12 @@
         // iCIMS's screen-reader description; described-policy carries careers-gdms.icims.com's other description (captured 2026-12-01).
         if (mode === "described") {
           return capturedGdpr("General Data Protection Regulation (GDPR)", "", "", "", "I accept", SR_TEXT);
+        }
+        // Track 228, fixture: captured 2026-12-12 (names and link fictional): an applicant notice link above iCIMS's acceptance prompt.
+        if (mode === "applicant-notice") {
+          return capturedGdpr("General Data Protection Regulation (GDPR)",
+            '<p style="margin: 0px;"><a href="https://www.example.test/applicant-privacy-notice/" target="_blank" rel="noopener">Fixture Foods Applicant Notice</a></p>',
+            "Please indicate your acceptance below:", "", "I accept", SR_TEXT);
         }
         // Track 133, fixture: captured 2026-12-02 (read-only GET of the host's /login?in_iframe=1; names, links and long
         // texts fictionalized, structure kept). consent-type is Publicis's email step: a notice, iCIMS's data-retention
