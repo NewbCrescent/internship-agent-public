@@ -15,6 +15,7 @@ import {
   BOARD_LOCATION_REQUEUE_REASON,
   evaluateAndPersistMatch,
   fetchCompanySource,
+  fetchGitHubJobList,
   fetchPublicBoard,
   getApplicationPackage,
   ingestPosting,
@@ -40,6 +41,8 @@ import {
   createDatabase,
   getJobPosting,
   holdRequirementLabels,
+  listDiscoveryLinkHealth,
+  saveDiscoveryLinkHealth,
   listBrowserRuns,
   logApplicationEvent,
   saveBrowserRun,
@@ -1009,6 +1012,67 @@ describe("bulk discovery run", () => {
       expect(snapshot(entry.jobId)).toBe(snapshotsBefore[index + 2]);
       expect(kept.locations.some((location) => location.countryCode)).toBe(false);
     }
+    database.close();
+  });
+});
+
+describe("Track 221: list links found unavailable recently, through a source check", () => {
+  const T = Date.parse("2026-12-11T07:00:00.000Z");
+  const HOUR = 3_600_000;
+  const LIST = "https://github.com/SimplifyJobs/Summer2027-Internships";
+  const DEAD = "https://job-boards.greenhouse.io/harbor/jobs/404";
+  const DEAD_API = "https://boards-api.greenhouse.io/v1/boards/harbor/jobs/404?content=true";
+  const LIVE = "https://job-boards.greenhouse.io/meridian/jobs/123";
+  const LIVE_API = "https://boards-api.greenhouse.io/v1/boards/meridian/jobs/123?content=true";
+  const row = (company: string, link: string) =>
+    "<tr><td>" + company + "</td><td>Software Engineering Intern</td><td>Seattle, WA</td><td><a href=\"" + link + "\">Apply</a></td><td>0d</td></tr>";
+  const index = [row("Meridian Tools", LIVE), row("Harbor Goods", DEAD)].join("\n");
+
+  /** A source check with a real list fetch over a fake network; returns the posting requests it made. */
+  async function checkAt(database: DatabaseSync, sourceId: string, at: number): Promise<string[]> {
+    const requests: string[] = [];
+    const fakeFetch = async (url: string) => {
+      if (url.includes("raw.githubusercontent.com")) return new Response(index);
+      requests.push(url);
+      if (url === LIVE_API) return new Response(JSON.stringify({ title: "Software Engineering Intern", absolute_url: LIVE, content: STRONG_POSTING }));
+      return new Response("{}", { status: 404 });
+    };
+    await fetchCompanySource(sourceId, {
+      database, clock: () => new Date(at),
+      fetchBatch: (source, context) => fetchGitHubJobList(source, fakeFetch, {
+        delayMs: 0, knownLinkKeys: context.knownLinkKeys, linkCache: context.linkCache, onRow: context.onRow, now: at,
+        filter: { maxAgeDays: null, season: null }
+      })
+    });
+    return requests;
+  }
+
+  it("records a dead link and does not fetch it again within 24 hours, then once more after", async () => {
+    const database = qualifiedDatabase();
+    const source = addCompanySource("Summer 2027", LIST, 60, database);
+    database.prepare("UPDATE discovery_sources SET created_at = ? WHERE id = ?").run(new Date(T - 72 * HOUR).toISOString(), source.id);
+
+    expect(await checkAt(database, source.id, T)).toEqual([LIVE_API, DEAD_API]);
+    // The live posting is stored, so it is known; the dead one is cached.
+    expect(await checkAt(database, source.id, T + HOUR)).toEqual([]);
+    expect(listDiscoveryLinkHealth(database)).toEqual([expect.objectContaining({
+      link: DEAD, kind: "unavailable", reason: "HTTP 404", failureCount: 1, retryAfter: new Date(T + 24 * HOUR).toISOString()
+    })]);
+    expect(await checkAt(database, source.id, T + 25 * HOUR)).toEqual([DEAD_API]);
+    expect(listDiscoveryLinkHealth(database)[0]).toMatchObject({ failureCount: 2, retryAfter: new Date(T + 49 * HOUR).toISOString() });
+    database.close();
+  });
+
+  it("reads every link of a list the candidate added in the last 24 hours on its first fetch, then uses the cache", async () => {
+    const database = qualifiedDatabase();
+    const source = addCompanySource("Summer 2027", LIST, 60, database);
+    database.prepare("UPDATE discovery_sources SET created_at = ? WHERE id = ?").run(new Date(T - HOUR).toISOString(), source.id);
+    saveDiscoveryLinkHealth(database, {
+      link: DEAD, kind: "unavailable", reason: "HTTP 404", resolvedUrl: null,
+      checkedAt: new Date(T - 2 * HOUR).toISOString(), retryAfter: new Date(T + 22 * HOUR).toISOString()
+    });
+    expect(await checkAt(database, source.id, T)).toEqual([LIVE_API, DEAD_API]);
+    expect(await checkAt(database, source.id, T + HOUR)).toEqual([]);
     database.close();
   });
 });

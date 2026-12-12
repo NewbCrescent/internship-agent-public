@@ -7,7 +7,7 @@ export const DISCOVERY_TRACE_RETENTION_DAYS = 14;
 
 /** What discovery decided about one listed row. */
 export type DiscoveryListDecision = "resolved" | "already-known" | "stale" | "closed" | "not-internship" | "off-season" |
-  "duplicate-row" | "invalid-link" | "failed-to-parse" | "unsupported" | "unavailable" | "not-reached";
+  "duplicate-row" | "invalid-link" | "failed-to-parse" | "unsupported" | "unavailable" | "not-reached" | "cached-unavailable";
 /** What ingestion did with one resolved posting. */
 export type DiscoveryIngestDecision = "stored-new" | "updated" | "duplicate" | "live-posting" | "feedback-skipped" | "ingest-error" | "not-reached";
 /**
@@ -42,7 +42,7 @@ export type DiscoveryTrace = {
 const TRACE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
 const DAY_MS = 86_400_000;
 /** Written only on the first pass of the UTC day for a list; always counted. */
-const QUIET: ReadonlySet<string> = new Set(["already-known", "stale", "closed", "not-internship"]);
+const QUIET: ReadonlySet<string> = new Set(["already-known", "stale", "closed", "not-internship", "cached-unavailable"]);
 /** Rows whose host is counted as dropped. */
 const HOST_COUNTED: ReadonlySet<string> = new Set(["unsupported", "unavailable", "failed-to-parse", "invalid-link", "not-reached"]);
 const LABELS: Record<string, string> = {
@@ -51,7 +51,8 @@ const LABELS: Record<string, string> = {
   "already-known": "already known", stale: "older than the age limit", closed: "closed on the list",
   "not-internship": "not an internship", "off-season": "another season", "duplicate-row": "listed twice",
   "invalid-link": "invalid link", "failed-to-parse": "failed to parse", unsupported: "unsupported", unavailable: "unavailable",
-  "not-reached": "not reached this check", "board-fetched": "board fetched", "board-fetch-failed": "board fetch failed"
+  "not-reached": "not reached this check", "board-fetched": "board fetched", "board-fetch-failed": "board fetch failed",
+  "cached-unavailable": "found unavailable recently; not fetched again"
 };
 
 export function discoveryTraceDirectory(dataDir: string): string {

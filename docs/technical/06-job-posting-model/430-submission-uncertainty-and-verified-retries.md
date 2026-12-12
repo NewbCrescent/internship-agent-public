@@ -3,6 +3,7 @@ The Gmail watcher evaluates receipt evidence before general outcome filtering.
 `pnpm mail:scan --receipt <run-ref>` checks one pending attempt without sending mail or Discord updates.
 Since Track 212 `pnpm mail:scan --receipt` checks an attempt of any age, from its attempt time, and prints the reason after a truncated or unavailable result.
 Every pipeline pass also checks each open possible submission from the last 14 days the same way (Track 85).
+Since Track 221 a pass with no new mail since its last complete check records nothing, so it never refreshes a stored check's 15-minute freshness, and the reopen paths still run their own fresh check (`457-track-221-unavailable-link-cache-and-receipt-scan-skip.md`).
 A pass check considers attempts from the last 14 days, and every check reads the headers of up to 5,000 messages since the attempt and at most 200 bodies within 120 seconds, using existing read-only Gmail access (Track 212).
 A receipt must have explicit receipt language, an applicable trusted sender, and one matching posting and attempt after its recorded attempt time.
 The trace stores only a bounded result and, for a trusted receipt, a private proof key.

@@ -707,6 +707,51 @@ describe("pipeline watcher pass", () => {
     await runPipelinePass({ profile: "real", sourceIds: [], log: (line) => unreadable.push(line), advance, receipts: refused });
     expect(unreadable).toContain("Receipts: 1 possible submission(s) wait for a receipt check; the mailbox could not be read (the mailbox refused the sign-in).");
   });
+
+  it("logs per-phase timing with the recently unavailable list links skipped, and writes it to pipeline-status.json (Track 221)", async () => {
+    const dataDir = resolveProfileDataDirectory("real");
+    const advance = async (): Promise<PipelineReport> => ({ analyzed: [], prepared: [], started: [], stopped: [], waiting: [], held: [], skipped: [], submitted: [], errors: [] });
+    const fetchBatch = async () => ({ items: [], notes: ["2 listed links were found unavailable recently and not fetched again until their retry time."], cachedSkips: 2 });
+    const receipts = async () => ({ pending: 1, mailbox: "unchanged" as const, confirmed: [], lastCheckAt: "2026-12-11T07:00:00.000Z" });
+    // Each clock read is one second after the last, so every phase between two reads takes 1.0 s.
+    let tick = 0;
+    const phaseClock = () => (tick++) * 1_000;
+    const lines: string[] = [];
+    await runPipelinePass({ profile: "real", sourceIds: "all", log: (line) => lines.push(line), advance, fetchBatch, receipts, phaseClock });
+    expect(lines).toContain("Receipts: no new mail since the last check at 2026-12-11T07:00:00.000Z; 1 possible submission(s) keep their result (no receipt found).");
+    expect(lines).toContain("Timing: discovery 3.0 s (deferred analysis 1.0 s, lists 1.0 s, boards 1.0 s; 2 recently unavailable list link(s) skipped), " +
+      "span re-check 1.0 s, runs 1.0 s, receipts 1.0 s (skipped: no new mail), board 1.0 s; pass 12.0 s.");
+    // The Timing line follows the Board line.
+    expect(lines.findIndex((line) => line.startsWith("Timing:"))).toBe(lines.findIndex((line) => line.startsWith("Board:")) + 1);
+    const status = JSON.parse(readFileSync(join(dataDir, "pipeline-status.json"), "utf8")) as { timing: Record<string, unknown> };
+    expect(status.timing).toEqual({
+      discoveryMs: 3_000, deferredAnalysisMs: 1_000, listsMs: 1_000, boardsMs: 1_000, recentlyUnavailableLinksSkipped: 2,
+      spanRecheckMs: 1_000, runsMs: 1_000, receiptsMs: 1_000, receipts: "skipped: no new mail"
+    });
+  });
+
+  it("says when the receipt check read only the new mail, and labels each receipt outcome in the Timing line (Track 221)", async () => {
+    const advance = async (): Promise<PipelineReport> => ({ analyzed: [], prepared: [], started: [], stopped: [], waiting: [], held: [], skipped: [], submitted: [], errors: [] });
+    const cases: Array<[Awaited<ReturnType<NonNullable<Parameters<typeof runPipelinePass>[0]["receipts"]>>>, string | null, string]> = [
+      [{ pending: 2, mailbox: "checked", scan: "new-mail", confirmed: [] },
+        "Receipts: checked 2 possible submission(s) for an employer receipt in the mail that arrived since the last check; 0 marked submitted.", "new mail only"],
+      [{ pending: 2, mailbox: "checked", scan: "full", confirmed: [] },
+        "Receipts: checked 2 possible submission(s) for an employer receipt; 0 marked submitted.", "full scan"],
+      [{ pending: 0, mailbox: "none-pending", confirmed: [] }, null, "none pending"],
+      [{ pending: 1, mailbox: "not-set-up", confirmed: [] }, "Receipts: 1 possible submission(s) wait for a receipt check; the Gmail mailbox is not set up.", "mailbox not set up"],
+      [{ pending: 1, mailbox: "unavailable", confirmed: [] }, "Receipts: 1 possible submission(s) wait for a receipt check; the mailbox could not be read.", "mailbox unavailable"]
+    ];
+    for (const [check, line, label] of cases) {
+      const lines: string[] = [];
+      await runPipelinePass({ profile: "real", sourceIds: [], log: (entry) => lines.push(entry), advance, receipts: async () => check });
+      if (line) expect(lines).toContain(line);
+      else expect(lines.some((entry) => entry.startsWith("Receipts:"))).toBe(false);
+      expect(lines).toContainEqual(expect.stringMatching(new RegExp(`^Timing: discovery \\d+\\.\\d s .* receipts \\d+\\.\\d s \\(${label}\\), board \\d+\\.\\d s; pass \\d+\\.\\d s\\.$`)));
+    }
+    const failed: string[] = [];
+    await runPipelinePass({ profile: "real", sourceIds: [], log: (entry) => failed.push(entry), advance, receipts: async () => { throw new Error("gone"); } });
+    expect(failed).toContainEqual(expect.stringMatching(/ receipts \d+\.\d s \(failed\), /));
+  });
 });
 
 const TOKEN = "tok-SECRET-123";

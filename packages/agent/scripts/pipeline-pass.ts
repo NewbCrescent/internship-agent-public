@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 
 import { closeProfileDatabase, getJobPosting, getProfileDatabase, listBrowserRuns, listDiscoverySources, resolveProfileDataDirectory } from "@internship-agent/db";
@@ -18,8 +19,8 @@ import { notifyPass, passNoticeItems, type NoticeItem } from "../src/pass-notice
 import { recordApplicationHoldFailures, refreshApplicationHolds } from "../src/application-holds";
 import { dailyDigestTick, type DigestTickOptions } from "../src/daily-digest";
 import { passBoardLine, refreshScoreboardSnapshot } from "../src/pipeline-scoreboard";
-import { checkPendingSubmissionReceipts, type PendingReceiptCheck } from "../src/submission-receipts";
-import { gmailMailSessionFactory } from "../src/gmail-mailbox";
+import { checkPendingSubmissionReceipts, workspaceReceiptScanState, type PendingReceiptCheck } from "../src/submission-receipts";
+import { gmailMailSessionFactory, gmailSettings } from "../src/gmail-mailbox";
 import { passSpanRecheck } from "../src/span-recheck";
 
 export type PassLog = (line: string) => void;
@@ -51,6 +52,8 @@ export async function runPipelinePass(options: {
   receipts?: (input: { database: DatabaseSync; dataDir: string }) => Promise<PendingReceiptCheck>;
   /** Tests replace the span re-check of held runs whose saved information changed (Track 161); production runs passSpanRecheck. */
   spanRecheck?: (input: { database: DatabaseSync }) => Promise<string | null>;
+  /** Tests inject the per-phase timing clock (milliseconds) for the Timing line (Track 221); production uses performance.now. */
+  phaseClock?: () => number;
 }): Promise<PipelineReport> {
   const { profile, log } = options;
   const dataDir = resolveProfileDataDirectory(profile);
@@ -68,6 +71,8 @@ export async function runPipelinePass(options: {
   let failure: { error: unknown } | undefined;
   // Everything after the lock is taken sits inside the try, so the lock is released on every path.
   try {
+    const clock = options.phaseClock ?? (() => performance.now());
+    const passStart = clock();
     const database = getProfileDatabase(profile);
     const settings = pipelineSettings();
     const startedAt = new Date().toISOString();
@@ -84,6 +89,9 @@ export async function runPipelinePass(options: {
     // Every pass that checks sources also checks the public boards that are due, a few at a time, so the watcher's passes read them too (Track 73).
     const boards = checksSources ? enabled.filter(isPublicBoardSource) : [];
     let checked: string[] = [];
+    // Track 221: per-phase timing for the pass's Timing line and pipeline-status.json.
+    const discoveryStart = clock();
+    let recentlyUnavailableLinksSkipped = 0;
     // A pass that checks sources first resumes the postings earlier passes left unanalyzed, oldest first, within the budget.
     if (checksSources) {
       try {
@@ -96,11 +104,13 @@ export async function runPipelinePass(options: {
         log(`Deferred postings: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    const listsStart = clock();
     for (const source of lists) {
       try {
-        const { run, sourceNotes, errors, traceError, deferredJobIds } = await fetchCompanySource(source.id, {
+        const { run, sourceNotes, errors, traceError, deferredJobIds, cachedSkips } = await fetchCompanySource(source.id, {
           database, fetchBatch: options.fetchBatch, traceDirectory: dataDir, budget
         });
+        recentlyUnavailableLinksSkipped += cachedSkips ?? 0;
         log(`${source.label}: fetched ${run.fetched}, duplicates ${run.deduped}, new ${run.ingested}, prepared ${run.promoted}.` +
           (deferredJobIds.length ? ` ${deferredJobIds.length} left for the next pass (budget).` : "") +
           (sourceNotes.length ? " " + sourceNotes.join(" ") : "") + (errors.length ? ` ${errors.length} error(s).` : ""));
@@ -109,6 +119,7 @@ export async function runPipelinePass(options: {
         log(`${source.label}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+    const boardsStart = clock();
     if (boards.length) {
       checked = (await checkPublicBoards(database, boards, {
         log, traceDirectory: dataDir, fetchBatch: options.fetchBatch, fetcher: options.boardFetcher, budget
@@ -116,6 +127,8 @@ export async function runPipelinePass(options: {
     }
     const deferredLine = discoveryTimeBudgetLine(budget);
     if (deferredLine) log(deferredLine);
+    const discoveryEnd = clock();
+    const spanStart = clock();
     // Track 161: held runs whose saved information changed since span answering left them questions are looked at again
     // (bounded model calls) before the advance step, so a pipeline-started run whose every question is now answered can be continued by this pass's advance step.
     try {
@@ -124,11 +137,23 @@ export async function runPipelinePass(options: {
     } catch (error) {
       log(`Span answering: held runs not looked at again (${(error instanceof Error ? error.name : "unexpected error").slice(0, 40)}); the pass is unaffected.`);
     }
+    const spanEnd = clock();
+    const runsStart = clock();
     const report = await (options.advance ?? advancePipeline)({ database, dataDir, settings, retryStopped: options.retryStopped, analyzeLeftovers: false });
+    const runsEnd = clock();
     const name = (jobId: string) => describe(database, jobId);
     // Track 85: every pass checks the open possible submissions for the employer's receipt (read-only); a failure is one line.
+    // Track 221: the mailbox's saved state lets a pass with no new mail skip the read (checkPendingSubmissionReceipts).
+    const receiptsStart = clock();
+    let receiptsLabel = "failed";
     try {
-      const check = await (options.receipts ?? ((input) => checkPendingSubmissionReceipts({ ...input, connect: gmailMailSessionFactory() })))({ database, dataDir });
+      const check = await (options.receipts ?? ((input) => {
+        const gmail = gmailSettings();
+        return checkPendingSubmissionReceipts({
+          ...input, connect: gmailMailSessionFactory(), scanState: gmail ? workspaceReceiptScanState(input.database, gmail.address) : null
+        });
+      }))({ database, dataDir });
+      receiptsLabel = receiptTimingLabel(check);
       const confirmedRuns = new Set(check.confirmed.map((entry) => entry.runId));
       for (const entry of check.confirmed) {
         if (!report.submitted.some((submitted) => submitted.jobId === entry.jobId)) report.submitted.push({ jobId: entry.jobId, confirmation: entry.confirmation });
@@ -141,6 +166,13 @@ export async function runPipelinePass(options: {
       const code = error && typeof error === "object" && "code" in error ? String(error.code) : error instanceof Error ? error.name : "unexpected error";
       log(`Receipts: not checked (${code.slice(0, 40)}); the pass is unaffected.`);
     }
+    const receiptsEnd = clock();
+    const timing = {
+      discoveryMs: Math.round(discoveryEnd - discoveryStart), deferredAnalysisMs: Math.round(listsStart - discoveryStart),
+      listsMs: Math.round(boardsStart - listsStart), boardsMs: Math.round(discoveryEnd - boardsStart),
+      recentlyUnavailableLinksSkipped, spanRecheckMs: Math.round(spanEnd - spanStart), runsMs: Math.round(runsEnd - runsStart),
+      receiptsMs: Math.round(receiptsEnd - receiptsStart), receipts: receiptsLabel
+    };
     log(`Analyzed ${report.analyzed.length} left over; prepared ${report.prepared.length}; browser runs started ${report.started.length}; ` +
       `submitted ${report.submitted.length}; held for you ${report.held.length}; ruled out ${report.skipped.length}; stopped ${report.stopped.length}.`);
     for (const entry of report.submitted) log(`  SUBMITTED ${name(entry.jobId)}: ${entry.confirmation.replace(/\s+/g, " ").slice(0, 160)}`);
@@ -183,7 +215,8 @@ export async function runPipelinePass(options: {
       pursuedOnFit: report.prepared.flatMap((entry) => entry.pursuedOnFit
         ? [{ job: name(entry.jobId), jobId: entry.jobId, fit: entry.pursuedOnFit.score, unverified: entry.pursuedOnFit.unverified }]
         : []),
-      errors: report.errors.map((error) => error.slice(0, 500))
+      errors: report.errors.map((error) => error.slice(0, 500)),
+      timing
     });
     result = report;
     try {
@@ -209,6 +242,7 @@ export async function runPipelinePass(options: {
       safeLog(`Hold refresh failed: ${discordFailureStatus(error)}`);
     }
     // The blocker board and its snapshot, refreshed after every pass; a board failure is one line and never fails the pass.
+    const boardStart = clock();
     try {
       const { board, saveError } = (options.scoreboard ?? refreshScoreboardSnapshot)({ database, dataDir, now: new Date() });
       safeLog(passBoardLine(board, saveError));
@@ -216,6 +250,12 @@ export async function runPipelinePass(options: {
       const code = error && typeof error === "object" && "code" in error ? String(error.code) : error instanceof Error ? error.name : "unexpected error";
       safeLog(`Board: not refreshed (${code.slice(0, 40)}); the pass is unaffected.`);
     }
+    const passEnd = clock();
+    const seconds = (ms: number) => `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+    safeLog(`Timing: discovery ${seconds(timing.discoveryMs)} (deferred analysis ${seconds(timing.deferredAnalysisMs)}, lists ${seconds(timing.listsMs)}, ` +
+      `boards ${seconds(timing.boardsMs)}; ${recentlyUnavailableLinksSkipped} recently unavailable list link(s) skipped), ` +
+      `span re-check ${seconds(timing.spanRecheckMs)}, runs ${seconds(timing.runsMs)}, receipts ${seconds(timing.receiptsMs)} (${receiptsLabel}), ` +
+      `board ${seconds(passEnd - boardStart)}; pass ${seconds(passEnd - passStart)}.`);
   } catch (error) {
     failure = { error };
   } finally {
@@ -326,8 +366,26 @@ function lastPassStartedAt(dataDir: string): string | null {
   }
 }
 
+/** Track 221: what the receipt step did, for the Timing line and pipeline-status.json. */
+function receiptTimingLabel(check: PendingReceiptCheck): string {
+  if (check.mailbox === "checked") return check.scan === "new-mail" ? "new mail only" : "full scan";
+  if (check.mailbox === "unchanged") return "skipped: no new mail";
+  if (check.mailbox === "none-pending") return "none pending";
+  if (check.mailbox === "not-set-up") return "mailbox not set up";
+  return "mailbox unavailable";
+}
+
 /** The pass log's receipt-check line, or null when nothing was pending and nothing was marked submitted. */
 function receiptCheckLine(check: PendingReceiptCheck): string | null {
+  if (check.mailbox === "checked" && check.scan === "new-mail") {
+    const incomplete = check.incomplete?.length ?? 0;
+    return `Receipts: checked ${check.pending} possible submission(s) for an employer receipt in the mail that arrived since the last check; ` +
+      `${check.confirmed.length} marked submitted${incomplete > 0 ? `; ${incomplete} not checked completely` : ""}.`;
+  }
+  if (check.mailbox === "unchanged") {
+    return `Receipts: no new mail since the last check at ${check.lastCheckAt ?? "an earlier pass"}; ${check.pending} possible submission(s) keep their result (no receipt found)` +
+      `${check.confirmed.length > 0 ? `; ${check.confirmed.length} with a trusted receipt marked submitted` : ""}.`;
+  }
   if (check.mailbox === "checked") {
     const incomplete = check.incomplete?.length ?? 0;
     return `Receipts: checked ${check.pending} possible submission(s) for an employer receipt; ${check.confirmed.length} marked submitted` +

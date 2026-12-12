@@ -1,0 +1,21 @@
+**Recently unavailable list links and the receipt scan skip (Track 221).**
+An idle watcher pass took about 205 seconds on 2026-12-11, about 89 of them re-reading list links and short links already followed and about 108 re-reading the receipt mailbox with no new mail.
+Since Track 221 a list check skips links found unavailable recently (`packages/agent/src/list-link-health.ts`, table `discovery_link_health`, migration 0041).
+A link counts as unavailable (skipped for 24 hours) when its DNS name does not exist, it answers HTTP 404 or 410, or the code already reads it as closed or unusable (closed, unlisted, or without a description; no usable posting URL; a description too short or too long; no schema.org JobPosting data; a passed validThrough date; no public Greenhouse board; redirected away from the posting's site; not an HTML page; too many redirects; a response too large).
+Every other failure (HTTP 429, 5xx, 408, 403, 401 and other statuses, a timeout, a temporary DNS failure, an unreadable answer) backs the link off for 30 minutes only, never for 24 hours.
+`INTERNSHIP_AGENT_UNAVAILABLE_LINK_HOURS` (whole hours 0–168, default 24) and `INTERNSHIP_AGENT_LINK_RETRY_MINUTES` (whole minutes 0–1440, default 30) override the two times, and 0 turns each off.
+After its retry time a link is fetched once more, and a link that comes back is un-cached at once.
+A Vansh short link (`go.vansh.nyc`) is remembered with the board link it led to for 24 hours, so a known posting behind it costs no request and no scan slot, and an unknown one is read without following the short link again.
+A list source the candidate added in the last 24 hours that has never been fetched reads no cache on its first fetch, while its failures are still recorded.
+Public boards keep their own back-off (Track 52) and use no link cache.
+A skipped row is the trace decision `cached-unavailable`, and the list's notes add "N listed links were found unavailable recently and not fetched again until their retry time." and "N short links were read from the cache instead of followed again." when either count is above zero.
+A list whose every candidate row is cached is an ordinary empty check, not an error.
+The pass's receipt check (`checkPendingSubmissionReceipts`) now plans its read from the mailbox's UIDVALIDITY and UIDNEXT at its last complete check (table `receipt_scan_state`) and a hash of the attempts it checked (`planReceiptScan`, `packages/agent/src/submission-receipts.ts`).
+It opens the mailbox read-only as before and reads nothing more ("skipped: no new mail") when UIDNEXT has not moved and every pending attempt's stored check is the "absent" result that complete check wrote for the same attempt.
+When only UIDNEXT moved it reads just the messages from the stored UIDNEXT on ("new mail only"), which gives the same outcome because each message is judged on its own against the same attempts.
+Anything else reads the whole window as before ("full scan"): no saved state, a UIDVALIDITY change, a changed attempt set, a new possible submission, or a pending attempt whose stored check is truncated, ambiguous, unavailable, or written at another time (for example by `pnpm mail:scan --receipt`).
+A skipped read records nothing, so a stored check never looks fresher than the mail it read, and the reopen paths that need a check from the last 15 minutes still run their own complete check.
+`INTERNSHIP_AGENT_RECEIPT_SCAN=full` makes every pass read the whole window again, and `pnpm mail:scan --receipt` always reads it in full.
+Each pass logs a `Timing:` line after its `Board:` line and writes the same figures to `pipeline-status.json` under `timing`, so the time saved shows in the real pass log.
+Regressions that fail on the old code: `pnpm test:jobs:fast` (a dead link fetched again within 24 hours, a transient failure kept for 24 hours), `pnpm test:jobs:local` (the same through a list source check), and `pnpm test:agent:receipt-scan` (a pass with no new mail re-reading the inbox, and a pending attempt without its complete check still read in full); `pnpm test:db` and `pnpm test:agent:pass` cover the tables and the log lines.
+fixture: modelled (synthetic list rows, fake fetches, and an in-memory mailbox); Gmail's UIDNEXT behaviour and the real time saved are confirmed only by a live pass.

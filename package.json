@@ -90,6 +90,7 @@
     "test:agent:record:chromium": "pnpm --filter @internship-agent/agent test:record:chromium",
     "test:agent:mail": "pnpm --filter @internship-agent/agent test:mail",
     "test:agent:mail:local": "pnpm --filter @internship-agent/agent test:mail:local",
+    "test:agent:receipt-scan": "pnpm --filter @internship-agent/agent test:receipt-scan",
     "test:memory": "pnpm --filter @internship-agent/agent test:memory",
     "test:agent:profile-facts": "pnpm --filter @internship-agent/agent test:profile-facts",
     "test:agent:answers": "pnpm --filter @internship-agent/agent test:answers",

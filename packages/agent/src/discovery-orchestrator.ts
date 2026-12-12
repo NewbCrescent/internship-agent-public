@@ -16,6 +16,7 @@ import {
   listDiscoverySkipsWithTitles,
   listDiscoverySources,
   LOCAL_CANDIDATE_ID,
+  readDiscoverySourceFetchState,
   reserveDiscoveryFetch,
   ProtectedJobError,
   removeDiscoverySkip,
@@ -41,6 +42,7 @@ import { evaluateAndPersistMatch } from "./match-orchestrator";
 import { fetchPublicBoard, parsePublicBoardUrl, PublicBoardError } from "./public-board-source";
 import { BOARD_CHECK_CONCURRENCY, BOARD_CHECKS_PER_PASS, BOARD_MIN_CHECKS_PER_PASS, boardRetryAfter, isPublicBoardSource, planBoardChecks } from "./board-polling";
 import { canonicalGitHubJobListUrl, fetchGitHubJobList } from "./github-job-list-source";
+import { newSourceFirstFetch, workspaceListLinkCache, type ListLinkCache } from "./list-link-health";
 import { knownPostingLinkKeys, notePostingPageApplyUrl } from "./application-identity";
 import { pipelineSettings } from "./pipeline-orchestrator";
 import { fitTargetDecision, postingTargetDecision, targetTerm } from "./application-target";
@@ -64,6 +66,8 @@ export type BatchReport = {
   deferredJobIds: string[];
   /** Why the source check's discovery trace could not be written, if it could not. */
   traceError?: string | null;
+  /** Track 221: listed links skipped because they were found unavailable recently. */
+  cachedSkips?: number;
 };
 
 /** Statuses past the approval gate: discovery never revises, re-analyzes, or re-prepares these postings. */
@@ -79,7 +83,7 @@ export const PROTECTED_POSTING_STATUSES: ReadonlySet<JobPostingStatus> = new Set
 /** Postings past the approval gate belong to the live pipeline, not to discovery. */
 const LIVE_STATUSES = PROTECTED_POSTING_STATUSES;
 
-type FetchedBatch = { items: DiscoveredItem[]; notes: string[] };
+type FetchedBatch = { items: DiscoveredItem[]; notes: string[]; cachedSkips?: number };
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 type FetchContext = {
   knownLinkKeys: ReadonlySet<string>;
@@ -88,6 +92,8 @@ type FetchContext = {
   onFetch?: (event: DiscoveryFetchEvent) => void;
   /** Tests inject the public board fetch; production uses fetch. */
   fetcher?: Fetcher;
+  /** Track 221: a list's recently unavailable links and cached short links (lists only; boards keep Track 52's back-off). */
+  linkCache?: ListLinkCache;
 };
 export type FetchBatch = (
   source: { label: string; url: string },
@@ -96,7 +102,7 @@ export type FetchBatch = (
 
 async function defaultFetchBatch(source: { label: string; url: string }, context: FetchContext): Promise<FetchedBatch> {
   if (new URL(source.url).hostname === "github.com") {
-    return fetchGitHubJobList(source, fetch, { knownLinkKeys: context.knownLinkKeys, onRow: context.onRow });
+    return fetchGitHubJobList(source, fetch, { knownLinkKeys: context.knownLinkKeys, onRow: context.onRow, linkCache: context.linkCache });
   }
   const items = await fetchPublicBoard(source, context.fetcher ?? fetch, { onRow: context.onRow, onFetch: context.onFetch });
   // A board with no internship postings right now is a completed, empty check, not an error.
@@ -141,10 +147,15 @@ export async function fetchCompanySource(
     ingestGate?: <T>(task: () => Promise<T>) => Promise<T>;
     /** The pass's discovery time budget; analysis of new postings stops once it is spent. */
     budget?: DiscoveryTimeBudget | null;
+    /** Tests inject the fetch time (the list-link cache's clock); production uses the current time. */
+    clock?: () => Date;
   } = {}
 ): Promise<BatchReport> {
   const database = options.database ?? getDatabase();
-  const source = reserveDiscoveryFetch(database, sourceId);
+  // Read before the reservation overwrites last_fetched_at: a list the candidate added in the last 24 hours reads no cache on its first fetch.
+  const before = readDiscoverySourceFetchState(database, sourceId);
+  const startedAt = (options.clock ?? (() => new Date()))();
+  const source = reserveDiscoveryFetch(database, sourceId, startedAt);
   if (!source.url) throw new Error("The company source has no URL to fetch.");
   const board = isPublicBoardSource(source);
   // A board writes no quiet rows, so its trace need not read the day's file to decide.
@@ -157,12 +168,19 @@ export async function fetchCompanySource(
     // The board path never reads these keys, so a board check does not load them.
     // Track 167: application keys too, including the ATS addresses posting pages named.
     const knownLinkKeys = board ? new Set<string>() : knownPostingLinkKeys(database);
+    // Track 221: a list skips links found unavailable recently and reuses cached short links; a cache that cannot be opened is skipped.
+    let linkCache: ListLinkCache | undefined;
+    if (!board) {
+      try { linkCache = workspaceListLinkCache(database, { now: startedAt, readsAllowed: !newSourceFirstFetch(before, startedAt) }); }
+      catch { linkCache = undefined; }
+    }
     let fetched: Awaited<ReturnType<FetchBatch>>;
     try {
       fetched = await fetchBatch(
         { label: source.label, url: source.url },
         {
           knownLinkKeys,
+          ...(linkCache ? { linkCache } : {}),
           ...(options.fetcher ? { fetcher: options.fetcher } : {}),
           ...(trace ? { onRow: (event: DiscoveryRowEvent) => trace.row(event), onFetch: (event: DiscoveryFetchEvent) => trace.fetch(event) } : {})
         }
@@ -184,7 +202,7 @@ export async function fetchCompanySource(
     const ingest = options.ingestGate ?? (<T>(task: () => Promise<T>) => task());
     const report = await ingest(() => processDiscoveredItems(database, sourceId, items.slice(0, MAX_BATCH_ITEMS), [], { ...options, trace }, notes));
     trace?.end();
-    return { ...report, traceError: trace?.writeError ?? null };
+    return { ...report, traceError: trace?.writeError ?? null, cachedSkips: Array.isArray(fetched) ? 0 : fetched.cachedSkips ?? 0 };
   } catch (error) {
     trace?.end({ error: error instanceof Error ? error.message : String(error) });
     throw error;

@@ -12,6 +12,7 @@ export * from "./discovery-time-budget";
 export * from "./board-import";
 export * from "./board-location-backfill";
 export * from "./github-job-list-source";
+export * from "./list-link-health";
 export * from "./host-pacer";
 export * from "./posting-page-sources";
 export * from "./greenhouse-embed-board";

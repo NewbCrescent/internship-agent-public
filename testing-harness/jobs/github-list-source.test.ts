@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { canonicalGitHubJobListUrl, discoveryBudget, discoveryListFilter, fetchGitHubJobList, parseGitHubJobListUrl, plainText, postingLinkKey, fetchEmployerPublication } from "@internship-agent/agent";
+import {
+  canonicalGitHubJobListUrl, classifyLinkFailure, discoveryBudget, discoveryListFilter, fetchGitHubJobList, linkHealthSettings, memoryListLinkCache,
+  parseGitHubJobListUrl, plainText, postingLinkKey, fetchEmployerPublication
+} from "@internship-agent/agent";
 import type { DiscoveryRowEvent } from "@internship-agent/agent";
+import type { DiscoveryLinkHealth } from "@internship-agent/db";
 import { extractDeterministically, normalizePostingText } from "@internship-agent/jobs";
 
 const description = [
@@ -660,5 +664,217 @@ describe("one trace decision per listed row", () => {
     expect(decisions.get("Inactive Co")).toBe("closed");
     expect(events).toHaveLength(3);
     expect(fetched.notes).toContain("1 listed row could not be read and was skipped.");
+  });
+});
+
+describe("Track 221: recently unavailable list links", () => {
+  const T0 = Date.parse("2026-12-11T07:00:00.000Z");
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const SIMPLIFY = "https://github.com/SimplifyJobs/Summer2027-Internships";
+  const VANSH = "https://github.com/vanshb03/Summer2027-Internships";
+  const greenhouse = (id: number) => "https://job-boards.greenhouse.io/aurora/jobs/" + id;
+  const api = (id: number) => "https://boards-api.greenhouse.io/v1/boards/aurora/jobs/" + id + "?content=true";
+  const simplifyRow = (title: string, link: string) =>
+    "<tr><td>Aurora</td><td>" + title + "</td><td>Remote</td><td><a href=\"" + link + "\">Apply</a></td><td>0d</td></tr>";
+  const posting = (id: number) => new Response(JSON.stringify({ title: "SWE Intern " + id, absolute_url: greenhouse(id), content: description }));
+  /** A known row keeps every check an ordinary one (nothing new is not an error). */
+  const KNOWN = 9000;
+  const knownLinkKeys = new Set([postingLinkKey(greenhouse(KNOWN))!]);
+  type Entry = Omit<DiscoveryLinkHealth, "failureCount">;
+
+  /** The cache's stored rows, as the workspace would keep them between passes. */
+  function store() {
+    const rows = new Map<string, Entry>();
+    const removed: string[] = [];
+    return {
+      rows, removed,
+      entries: (): DiscoveryLinkHealth[] => [...rows.values()].map((entry) => ({ ...entry, failureCount: 0 })),
+      persist: { save: (entry: Entry) => { rows.set(entry.link, entry); }, remove: (link: string) => { rows.delete(link); removed.push(link); } }
+    };
+  }
+
+  async function check(
+    list: string, index: string, respond: (url: string, init?: RequestInit) => Response | Promise<Response>, at: number,
+    saved: ReturnType<typeof store>, options: { readsAllowed?: boolean; known?: ReadonlySet<string> } = {}
+  ) {
+    const requests: string[] = [];
+    const events: DiscoveryRowEvent[] = [];
+    const linkCache = memoryListLinkCache({
+      entries: saved.entries(), now: new Date(at), settings: linkHealthSettings({}), persist: saved.persist,
+      ...(options.readsAllowed === undefined ? {} : { readsAllowed: options.readsAllowed })
+    });
+    const result = await fetchGitHubJobList({ url: list }, async (url, init) => {
+      if (url.includes("raw.githubusercontent.com")) return new Response(index);
+      requests.push(url);
+      return respond(url, init);
+    }, {
+      delayMs: 0, now: at, filter: { maxAgeDays: null, season: null }, knownLinkKeys: options.known ?? knownLinkKeys,
+      linkCache, onRow: (event) => events.push(event)
+    });
+    return { result, requests, events };
+  }
+
+  it("does not fetch a dead (404) link again within 24 hours, then retries it once", async () => {
+    const index = [simplifyRow("SWE Intern K", greenhouse(KNOWN)), simplifyRow("SWE Intern Gone", greenhouse(5008))].join("\n");
+    const respond = (url: string) => url === api(5008) ? new Response("{}", { status: 404 }) : posting(Number(/jobs\/(\d+)/.exec(url)![1]));
+    const saved = store();
+    const first = await check(SIMPLIFY, index, respond, T0, saved);
+    expect(first.requests).toEqual([api(5008)]);
+
+    // An hour later the dead link is not requested again.
+    const second = await check(SIMPLIFY, index, respond, T0 + HOUR, saved);
+    expect(second.requests).toEqual([]);
+    expect(first.result.cachedSkips).toBe(0);
+    expect(saved.rows.get(greenhouse(5008))).toMatchObject({
+      kind: "unavailable", reason: "HTTP 404", checkedAt: new Date(T0).toISOString(), retryAfter: new Date(T0 + 24 * HOUR).toISOString()
+    });
+    expect(second.result.cachedSkips).toBe(1);
+    expect(second.result.notes).toContain("1 listed link was found unavailable recently and not fetched again until their retry time.");
+    expect(second.events.find((event) => event.url === greenhouse(5008))).toMatchObject({ decision: "cached-unavailable" });
+    expect(second.events.find((event) => event.url === greenhouse(5008))!.reason)
+      .toBe(`found unavailable at ${new Date(T0).toISOString()} (HTTP 404); not fetched again before ${new Date(T0 + 24 * HOUR).toISOString()}`);
+
+    const third = await check(SIMPLIFY, index, respond, T0 + 25 * HOUR, saved);
+    expect(third.requests.filter((url) => url === api(5008))).toHaveLength(1);
+    expect(third.result.cachedSkips).toBe(0);
+  });
+
+  it("backs a transient failure (429) off for 30 minutes, never for 24 hours", async () => {
+    const index = [simplifyRow("SWE Intern K", greenhouse(KNOWN)), simplifyRow("SWE Intern Busy", greenhouse(5009))].join("\n");
+    const respond = () => new Response("{}", { status: 429 });
+    const saved = store();
+    await check(SIMPLIFY, index, respond, T0, saved);
+    // Backed off for 30 minutes, then requested again: never kept for 24 hours.
+    expect((await check(SIMPLIFY, index, respond, T0 + 10 * MINUTE, saved)).requests).toEqual([]);
+    const row = saved.rows.get(greenhouse(5009))!;
+    expect(row).toMatchObject({ kind: "transient", reason: "HTTP 429", retryAfter: new Date(T0 + 30 * MINUTE).toISOString() });
+    expect(Date.parse(row.retryAfter)).toBeLessThan(T0 + 24 * HOUR);
+    expect((await check(SIMPLIFY, index, respond, T0 + 31 * MINUTE, saved)).requests).toEqual([api(5009)]);
+  });
+
+  it("un-caches a link that comes back at once", async () => {
+    const index = [simplifyRow("SWE Intern K", greenhouse(KNOWN)), simplifyRow("SWE Intern Back", greenhouse(5010))].join("\n");
+    const saved = store();
+    await check(SIMPLIFY, index, () => new Response("{}", { status: 404 }), T0, saved);
+    expect(saved.rows.has(greenhouse(5010))).toBe(true);
+    const back = await check(SIMPLIFY, index, () => posting(5010), T0 + 25 * HOUR, saved);
+    expect(back.result.items.map((item) => item.sourceUrl)).toEqual([greenhouse(5010)]);
+    expect(saved.removed).toEqual([greenhouse(5010)]);
+    expect(saved.rows.has(greenhouse(5010))).toBe(false);
+    expect((await check(SIMPLIFY, index, () => posting(5010), T0 + 26 * HOUR, saved)).requests).toEqual([api(5010)]);
+  });
+
+  it("reads a fresh entry's link anyway when reads are not allowed (a new list's first fetch), still recording the failure", async () => {
+    const index = [simplifyRow("SWE Intern K", greenhouse(KNOWN)), simplifyRow("SWE Intern Gone", greenhouse(5011))].join("\n");
+    const respond = () => new Response("{}", { status: 410 });
+    const saved = store();
+    await check(SIMPLIFY, index, respond, T0, saved);
+    const again = await check(SIMPLIFY, index, respond, T0 + HOUR, saved, { readsAllowed: false });
+    expect(again.requests).toEqual([api(5011)]);
+    expect(again.result.cachedSkips).toBe(0);
+    expect(saved.rows.get(greenhouse(5011))).toMatchObject({ kind: "unavailable", reason: "HTTP 410", checkedAt: new Date(T0 + HOUR).toISOString() });
+  });
+
+  it("caches a missing DNS name for 24 hours and a temporary DNS failure or a timeout for 30 minutes", async () => {
+    const index = [
+      simplifyRow("SWE Intern K", greenhouse(KNOWN)), simplifyRow("SWE Intern A", greenhouse(5021)),
+      simplifyRow("SWE Intern B", greenhouse(5022)), simplifyRow("SWE Intern C", greenhouse(5023))
+    ].join("\n");
+    const saved = store();
+    await check(SIMPLIFY, index, (url) => {
+      if (url === api(5021)) throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND"), { code: "ENOTFOUND" }) });
+      if (url === api(5022)) throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo EAI_AGAIN"), { code: "EAI_AGAIN" }) });
+      throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+    }, T0, saved);
+    expect(saved.rows.get(greenhouse(5021))).toMatchObject({ kind: "unavailable", reason: "request failed", retryAfter: new Date(T0 + 24 * HOUR).toISOString() });
+    expect(saved.rows.get(greenhouse(5022))).toMatchObject({ kind: "transient", reason: "request failed", retryAfter: new Date(T0 + 30 * MINUTE).toISOString() });
+    expect(saved.rows.get(greenhouse(5023))).toMatchObject({ kind: "transient", reason: "timed out", retryAfter: new Date(T0 + 30 * MINUTE).toISOString() });
+  });
+
+  it("remembers where a list short link led, so a known posting behind it costs no request and no scan slot", async () => {
+    const seconds = Math.floor(T0 / 1000);
+    const index = JSON.stringify([
+      { company_name: "Beacon", title: "Software Intern", url: "https://go.vansh.nyc/A1", active: true, date_posted: seconds },
+      { company_name: "Beacon", title: "Data Intern", url: "https://go.vansh.nyc/B2", active: true, date_posted: seconds - 1 },
+      { company_name: "Beacon", title: "Design Intern", url: "https://go.vansh.nyc/C3", active: true, date_posted: seconds - 2 }
+    ]);
+    const respond = (url: string, init?: RequestInit) => {
+      if (url.startsWith("https://go.vansh.nyc/")) {
+        expect(init?.redirect).toBe("manual");
+        if (url.endsWith("B2")) return new Response(null, { status: 404 });
+        return new Response(null, { status: 302, headers: { location: url.endsWith("A1") ? greenhouse(4001) : "https://careers.beacon.example/jobs/3" } });
+      }
+      return posting(4001);
+    };
+    const saved = store();
+    const first = await check(VANSH, index, respond, T0, saved, { known: new Set() });
+    expect(first.requests).toEqual(["https://go.vansh.nyc/A1", api(4001), "https://go.vansh.nyc/B2", "https://go.vansh.nyc/C3"]);
+    expect(saved.rows.get("https://go.vansh.nyc/A1")).toMatchObject({ kind: "short-link", resolvedUrl: greenhouse(4001), retryAfter: new Date(T0 + 24 * HOUR).toISOString() });
+    expect(saved.rows.get("https://go.vansh.nyc/B2")).toMatchObject({ kind: "unavailable", reason: "the list's short link did not resolve" });
+    expect(saved.rows.get("https://go.vansh.nyc/C3")).toMatchObject({ kind: "short-link", resolvedUrl: "https://careers.beacon.example/jobs/3" });
+
+    // The posting behind A1 is now in the workspace.
+    const second = await check(VANSH, index, respond, T0 + HOUR, saved, { known: new Set([postingLinkKey(greenhouse(4001))!]) });
+    expect(second.requests.filter((url) => url.startsWith("https://go.vansh.nyc/"))).toEqual([]);
+    expect(second.requests).toEqual([]);
+    const decisions = new Map(second.events.map((event) => [event.title, event]));
+    expect(decisions.get("Software Intern")).toMatchObject({ decision: "already-known", url: greenhouse(4001) });
+    expect(decisions.get("Data Intern")).toMatchObject({ decision: "cached-unavailable" });
+    expect(decisions.get("Design Intern")).toMatchObject({ decision: "unsupported" });
+    // A1 (known) and B2 (cached) never reach the scan; only C3, read from the cache, is scanned.
+    expect(second.result.notes).toContain("Scanned 1 listed internship links from vanshb03/Summer2027-Internships.");
+    expect(second.result.notes).toContain("1 listed link was already in the workspace and not fetched again.");
+    expect(second.result.notes).toContain("2 short links were read from the cache instead of followed again.");
+    expect(second.result.cachedSkips).toBe(1);
+
+    // After 24 hours the short links are followed again.
+    const later = await check(VANSH, index, respond, T0 + 25 * HOUR, saved, { known: new Set([postingLinkKey(greenhouse(4001))!]) });
+    expect(later.requests).toEqual(["https://go.vansh.nyc/A1", "https://go.vansh.nyc/B2", "https://go.vansh.nyc/C3"]);
+  });
+
+  it("finishes a check whose every candidate row is cached as an ordinary empty check", async () => {
+    const index = simplifyRow("SWE Intern Gone", greenhouse(5030));
+    const saved = store();
+    const respond = () => new Response("{}", { status: 404 });
+    await expect(check(SIMPLIFY, index, respond, T0, saved, { known: new Set() })).rejects.toThrow("No full public postings were resolved.");
+    const cached = await check(SIMPLIFY, index, respond, T0 + HOUR, saved, { known: new Set() });
+    expect(cached.result.items).toEqual([]);
+    expect(cached.result.cachedSkips).toBe(1);
+    expect(cached.requests).toEqual([]);
+  });
+
+  it("classifies failures and reads the cache settings", () => {
+    const lasting = [
+      "HTTP 404", "HTTP 410", "closed, unlisted, or without a description", "no usable posting URL", "description too short",
+      "description too long", "no schema.org JobPosting data", "the posting's validThrough date has passed",
+      "no public Greenhouse board found for the company", "redirected away from the posting's site", "not an HTML page",
+      "too many redirects", "response too large"
+    ];
+    for (const reason of lasting) expect(classifyLinkFailure(reason)).toBe("unavailable");
+    const passing = [
+      "HTTP 429", "HTTP 500", "HTTP 503", "HTTP 408", "HTTP 403", "HTTP 401", "timed out", "request failed",
+      "unexpected response shape", "unreadable response", "empty response"
+    ];
+    for (const reason of passing) expect(classifyLinkFailure(reason)).toBe("transient");
+    const dns = (code: string) => new TypeError("fetch failed", { cause: Object.assign(new Error(code), { code }) });
+    expect(classifyLinkFailure("request failed", dns("ENOTFOUND"))).toBe("unavailable");
+    expect(classifyLinkFailure("request failed", dns("EAI_AGAIN"))).toBe("transient");
+
+    expect(linkHealthSettings({})).toEqual({ unavailableMs: 24 * HOUR, transientMs: 30 * MINUTE });
+    expect(linkHealthSettings({ INTERNSHIP_AGENT_UNAVAILABLE_LINK_HOURS: "0", INTERNSHIP_AGENT_LINK_RETRY_MINUTES: "0" }))
+      .toEqual({ unavailableMs: 0, transientMs: 0 });
+    expect(linkHealthSettings({ INTERNSHIP_AGENT_UNAVAILABLE_LINK_HOURS: "168", INTERNSHIP_AGENT_LINK_RETRY_MINUTES: "1440" }))
+      .toEqual({ unavailableMs: 168 * HOUR, transientMs: 1440 * MINUTE });
+    for (const garbage of ["169", "-1", "2.5", "soon", ""]) {
+      expect(linkHealthSettings({ INTERNSHIP_AGENT_UNAVAILABLE_LINK_HOURS: garbage }).unavailableMs).toBe(24 * HOUR);
+    }
+    for (const garbage of ["1441", "-5", "1e3", "later"]) {
+      expect(linkHealthSettings({ INTERNSHIP_AGENT_LINK_RETRY_MINUTES: garbage }).transientMs).toBe(30 * MINUTE);
+    }
+    // With the skip turned off (0 hours), a recorded link is due again at once.
+    const off = memoryListLinkCache({ entries: [], now: new Date(T0), settings: linkHealthSettings({ INTERNSHIP_AGENT_UNAVAILABLE_LINK_HOURS: "0" }) });
+    off.recordFailure(greenhouse(1), "unavailable", "HTTP 404");
+    expect(off.skipReason(greenhouse(1))).toBeNull();
   });
 });

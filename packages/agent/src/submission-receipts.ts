@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
   closeProfileDatabase, getBrowserRun, getProfileDatabase, listApplicationReceiptAttempts, promoteConfirmedReceiptRuns,
-  recordApplicationReceipt, RECEIPT_CONFIRMATION_TEXT, type ApplicationReceiptAttempt, type ReceiptResult
+  readApplicationReceiptCheck, readReceiptScanState, recordApplicationReceipt, RECEIPT_CONFIRMATION_TEXT, saveReceiptScanState,
+  type ApplicationReceiptAttempt, type ReceiptResult
 } from "@internship-agent/db";
 import type { WorkspaceProfile } from "@internship-agent/domain";
 
@@ -303,14 +305,16 @@ function unavailableReason(error: unknown): string {
  * (receiptHeaderAddressed) first (Track 183), then those of the attempts with the fewest trusted-sender messages, then
  * newest first (Track 212). Track 212: a UID window, header shortfall, body budget, time limit, or cut body marks
  * truncated only the targets it left unchecked, each with the first reason (`detail`), so the other targets still end
- * found or not found. Throws on any mailbox error.
+ * found or not found. Throws on any mailbox error. Track 221: `afterUid` reads only the messages with a higher UID (the
+ * mail that arrived since the last complete check); 0 reads the whole window.
  */
 async function scanForReceipts(
   session: MailSession,
   targets: ReadonlyArray<ApplicationReceiptAttempt>,
   attempts: ReadonlyArray<ApplicationReceiptAttempt>,
   earliest: number,
-  deadline: number
+  deadline: number,
+  afterUid = 0
 ): Promise<Map<string, ReceiptOutcome>> {
   const outcomes = new Map<string, ReceiptOutcome>();
   for (const target of targets) {
@@ -332,7 +336,7 @@ async function scanForReceipts(
   if (targets.length === 0) return outcomes;
   const first = Math.min(...targets.map((target) => Date.parse(target.attemptedAt)));
   const since = new Date(Math.max(earliest, first));
-  const uids = await within(session.uidsAfter(0, { since }), deadline);
+  const uids = await within(session.uidsAfter(afterUid, { since }), deadline);
   const selected = uids.slice(-MAX_UIDS);
   // Track 183: every header first, then bodies, headers addressed to a target first (receiptHeaderAddressed),
   // still at most MAX_BODIES, so other companies' mail on a shared ATS sender cannot use up the budget before a target's receipt.
@@ -444,8 +448,16 @@ export async function catchUpSubmissionReceipt(input: {
 export type PendingReceiptCheck = {
   /** Open possible-submission holds attempted within the receipt window (14 days). */
   pending: number;
-  /** "none-pending": nothing to check; "not-set-up": no mailbox; "unavailable": it could not be read (nothing recorded). */
-  mailbox: "checked" | "none-pending" | "not-set-up" | "unavailable";
+  /**
+   * "none-pending": nothing to check; "not-set-up": no mailbox; "unavailable": it could not be read (nothing recorded);
+   * "unchanged" (Track 221): no new mail since the last complete check, which covered every pending attempt, so the
+   * inbox was not read and nothing was recorded.
+   */
+  mailbox: "checked" | "none-pending" | "not-set-up" | "unavailable" | "unchanged";
+  /** Track 221: with "checked" and a scanState, whether the whole receipt window was read ("full") or only the mail since the last complete check ("new-mail"). */
+  scan?: "full" | "new-mail";
+  /** Track 221: with "unchanged", when the last complete check ran. */
+  lastCheckAt?: string;
   /** Applications this call marked submitted on a trusted receipt (backfilled ones first). */
   confirmed: Array<{ jobId: string; runId: string; confirmation: string }>;
   /** Track 212: attempts whose check could not finish (recorded truncated), each with its reason; present only when there are any. */
@@ -463,9 +475,17 @@ export type PendingReceiptCheck = {
  * of at most 5,000 messages, at most 200 bodies, 120 seconds), never retries a run, and marks nothing submitted
  * without a trusted receipt. Nothing is recorded when the mailbox is not set up or unreadable. Track 212: each attempt
  * whose check could not finish is listed under `incomplete` with its reason, and an unreadable mailbox's `reason` says why.
+ * Track 221: with a `scanState`, the mailbox is opened (read-only) and planned with planReceiptScan: no new mail since a
+ * complete check that covered every pending attempt reads nothing and records nothing ("unchanged"); new mail alone is
+ * read from the UID after the stored UIDNEXT ("new-mail"); anything else reads the whole window as before ("full"),
+ * and each complete read saves the mailbox's state. Without a `scanState` every call reads the whole window.
  */
 export async function checkPendingSubmissionReceipts(input: {
   database: DatabaseSync; dataDir: string; connect: MailSessionFactory | null; now?: Date;
+  /** Track 221: the mailbox's state at its last complete check; null or absent reads the whole window every call. */
+  scanState?: ReceiptScanStateStore | null;
+  /** Track 221: "full" reads the whole window every call (the state is still saved); default receiptScanMode(). */
+  mode?: "incremental" | "full";
 }): Promise<PendingReceiptCheck> {
   const { database } = input;
   const now = input.now ?? new Date();
@@ -479,11 +499,29 @@ export async function checkPendingSubmissionReceipts(input: {
   if (pending === 0) return { pending: 0, mailbox: "none-pending", confirmed };
   if (!input.connect) return { pending, mailbox: "not-set-up", confirmed };
   const deadline = Date.now() + MAX_CHECK_MS;
+  const scanState = input.scanState ?? null;
+  const attemptsKey = receiptAttemptsKey(attempts);
   let session: MailSession | undefined;
   let outcomes: Map<string, ReceiptOutcome>;
+  let plan: ReceiptScanPlan = { kind: "full" };
+  let openedUidValidity = "";
+  let openedUidNext = 0;
   try {
     session = await openSession(input.connect, deadline);
-    outcomes = await scanForReceipts(session, targets, attempts, earliest, deadline);
+    openedUidValidity = session.uidValidity;
+    openedUidNext = session.uidNext;
+    if (scanState) {
+      try {
+        plan = planReceiptScan({
+          previous: scanState.read(), uidValidity: openedUidValidity, uidNext: openedUidNext, attemptsKey, targets,
+          check: (runId) => readApplicationReceiptCheck(database, runId), mode: input.mode ?? receiptScanMode()
+        });
+      } catch { plan = { kind: "full" }; }
+    }
+    // Track 221: no new mail since a complete check that covered every target: nothing is read and nothing is recorded,
+    // so a stored check never looks fresher than the mail it read.
+    if (plan.kind === "skip") return { pending, mailbox: "unchanged", confirmed, lastCheckAt: plan.lastCheckAt };
+    outcomes = await scanForReceipts(session, targets, attempts, earliest, deadline, plan.kind === "new-mail" ? plan.afterUid : 0);
   } catch (error) {
     return { pending, mailbox: "unavailable", confirmed, reason: unavailableReason(error) };
   } finally {
@@ -499,5 +537,79 @@ export async function checkPendingSubmissionReceipts(input: {
     const run = outcome.result === "confirmed" ? getBrowserRun(database, runId) : null;
     if (run?.status === "submitted") confirmed.push({ jobId: target.jobId, runId, confirmation: run.confirmationText ?? RECEIPT_CONFIRMATION_TEXT });
   }
-  return { pending, mailbox: "checked", confirmed, ...(incomplete.length > 0 ? { incomplete } : {}) };
+  // Track 221: the state of this complete read (UIDNEXT as the mailbox opened, so mail that arrived during the read is read again next time).
+  if (scanState && Number.isSafeInteger(openedUidNext) && openedUidNext >= 1) {
+    try {
+      scanState.write({ uidValidity: openedUidValidity, uidNext: openedUidNext, attemptsKey, scannedAt: now.toISOString() });
+    } catch { /* a state that cannot be saved only means the next pass reads the whole window */ }
+  }
+  // Without a scanState the result is exactly the pre-Track 221 one (no `scan` field).
+  return {
+    pending, mailbox: "checked", ...(scanState ? { scan: plan.kind === "new-mail" ? "new-mail" as const : "full" as const } : {}), confirmed,
+    ...(incomplete.length > 0 ? { incomplete } : {})
+  };
+}
+
+/** Track 221: one mailbox's UIDVALIDITY and UIDNEXT at its last complete receipt check, and the attempts it checked. */
+export type ReceiptScanStateValue = { uidValidity: string; uidNext: number; attemptsKey: string; scannedAt: string };
+export type ReceiptScanStateStore = { read(): ReceiptScanStateValue | null; write(state: ReceiptScanStateValue): void };
+
+/** sha256 (hex) of every attempt's fields, sorted; any change to the attempt set forces a complete check. */
+export function receiptAttemptsKey(attempts: ReadonlyArray<ApplicationReceiptAttempt>): string {
+  const lines = attempts.map((attempt) => JSON.stringify([
+    attempt.jobId, attempt.runId, attempt.companyName, attempt.title, attempt.atsKind, attempt.sourceUrl,
+    attempt.applicationUrl, attempt.companyCareersUrl, attempt.attemptedAt, Number(attempt.pending)
+  ])).sort();
+  return createHash("sha256").update(lines.join("\n")).digest("hex");
+}
+
+/** INTERNSHIP_AGENT_RECEIPT_SCAN=full: every pass reads the whole receipt window again (the state is still saved). Default "incremental". */
+export function receiptScanMode(env: Record<string, string | undefined> = process.env): "incremental" | "full" {
+  return env.INTERNSHIP_AGENT_RECEIPT_SCAN?.trim().toLowerCase() === "full" ? "full" : "incremental";
+}
+
+/** Per mailbox: key = sha256(`${address.trim().toLowerCase()}\nINBOX`) hex, first 32 chars (no address stored). */
+export function workspaceReceiptScanState(database: DatabaseSync, address: string): ReceiptScanStateStore {
+  const mailboxKey = createHash("sha256").update(`${address.trim().toLowerCase()}\nINBOX`).digest("hex").slice(0, 32);
+  return {
+    read() {
+      const state = readReceiptScanState(database, mailboxKey);
+      return state ? { uidValidity: state.uidValidity, uidNext: state.uidNext, attemptsKey: state.attemptsKey, scannedAt: state.scannedAt } : null;
+    },
+    write(state) { saveReceiptScanState(database, { mailboxKey, ...state }); }
+  };
+}
+
+export type ReceiptScanPlan = { kind: "skip"; lastCheckAt: string } | { kind: "new-mail"; afterUid: number } | { kind: "full" };
+
+/**
+ * Track 221: how much of the mailbox a pass's receipt check reads. "full" when the mode says so, when there is no saved
+ * state, when UIDNEXT is unusable or went down, or when UIDVALIDITY or the attempt set changed. Otherwise every target
+ * must be covered: its stored check is the "absent" result for the same attempt written by the complete check that saved
+ * the state (same checked_at); any other target (a new attempt, a later single-run check, or a truncated, unavailable,
+ * or ambiguous result) is "full". Covered targets with an unchanged UIDNEXT are "skip"; with a higher one, "new-mail"
+ * reads from the stored UIDNEXT on.
+ */
+export function planReceiptScan(input: {
+  previous: ReceiptScanStateValue | null; uidValidity: string; uidNext: number; attemptsKey: string;
+  targets: ReadonlyArray<{ runId: string | null; attemptedAt: string }>;
+  check: (runId: string) => { result: ReceiptResult; attemptedAt: string; checkedAt: string } | null;
+  mode: "incremental" | "full";
+}): ReceiptScanPlan {
+  const { previous } = input;
+  if (input.mode === "full" || !previous) return { kind: "full" };
+  if (!Number.isSafeInteger(input.uidNext) || input.uidNext < 1) return { kind: "full" };
+  if (input.uidValidity !== previous.uidValidity || input.attemptsKey !== previous.attemptsKey) return { kind: "full" };
+  if (!Number.isSafeInteger(previous.uidNext) || previous.uidNext < 1 || input.uidNext < previous.uidNext) return { kind: "full" };
+  const scannedAt = Date.parse(previous.scannedAt);
+  if (!Number.isFinite(scannedAt)) return { kind: "full" };
+  const covered = input.targets.every((target) => {
+    if (!target.runId) return false;
+    const check = input.check(target.runId);
+    return check !== null && check.result === "absent" && Date.parse(check.attemptedAt) === Date.parse(target.attemptedAt)
+      && Date.parse(check.checkedAt) === scannedAt;
+  });
+  if (!covered) return { kind: "full" };
+  if (input.uidNext === previous.uidNext) return { kind: "skip", lastCheckAt: previous.scannedAt };
+  return { kind: "new-mail", afterUid: previous.uidNext - 1 };
 }

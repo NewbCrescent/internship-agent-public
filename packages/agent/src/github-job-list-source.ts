@@ -9,6 +9,7 @@ import {
 import { pacePerHost, waitFor, type Sleep } from "./host-pacer";
 import { ashbyLocation, greenhouseOfficeLine, leverLocation, withLocation } from "./place-text";
 import type { DiscoveryListDecision, DiscoveryRowEvent } from "./discovery-trace";
+import { classifyLinkFailure, type LinkFailureKind, type ListLinkCache } from "./list-link-health";
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 /**
@@ -32,7 +33,8 @@ type BoardTarget =
   | { kind: "smartrecruiters"; company: string; id: string }
   | { kind: "oracle"; host: string; site: string; id: string }
   | PageSourceTarget;
-export type GitHubListResult = { items: DiscoveredItem[]; notes: string[] };
+/** `cachedSkips`: listed links skipped because they were found unavailable recently (Track 221). */
+export type GitHubListResult = { items: DiscoveredItem[]; notes: string[]; cachedSkips: number };
 
 const SOURCES = {
   "simplifyjobs/summer2027-internships": { repository: "SimplifyJobs/Summer2027-Internships", format: "simplify", files: ["README.md"] },
@@ -194,6 +196,11 @@ export async function fetchGitHubJobList(
     now?: number;
     /** One decision per parsed row, as it is made. */
     onRow?: (event: DiscoveryRowEvent) => void;
+    /**
+     * Track 221: listed links found unavailable recently are not fetched again before their retry time, list short
+     * links are read from it while cached, and every failure, short link, and resolved link is recorded in it.
+     */
+    linkCache?: ListLinkCache;
   } = {}
 ): Promise<GitHubListResult> {
   const config = SOURCES[parseGitHubJobListUrl(source.url)];
@@ -239,7 +246,9 @@ export async function fetchGitHubJobList(
   let stale = 0;
   let offSeason = 0;
   let unreadable = 0;
-  // Known, stale, and off-season rows are dropped before the scan cap, so each check reaches new postings.
+  let cachedSkips = 0;
+  let shortLinksFromCache = 0;
+  // Known, stale, off-season, and recently unavailable rows are dropped before the scan cap, so each check reaches new postings.
   const filtered: Listing[] = [];
   for (const row of listings) {
     if (row.rejected) {
@@ -277,6 +286,24 @@ export async function fetchGitHubJobList(
       emit(row, "already-known", "already in the workspace; not fetched again");
       continue;
     }
+    // Track 221: a list short link whose cached board link is already in the workspace is known without a request.
+    if (key === null && options.linkCache && hostnameOf(row.url) === VANSH_SHORT_HOST) {
+      const cachedTarget = options.linkCache.shortLink(row.url);
+      const targetKey = cachedTarget ? postingLinkKey(cachedTarget) : null;
+      const targetAppKey = cachedTarget ? applicationKeyOf(cachedTarget) : null;
+      if (cachedTarget && ((targetKey && options.knownLinkKeys?.has(targetKey)) || (targetAppKey && options.knownLinkKeys?.has(targetAppKey)))) {
+        known += 1;
+        shortLinksFromCache += 1;
+        emit(row, "already-known", "already in the workspace; not fetched again", cachedTarget);
+        continue;
+      }
+    }
+    const skip = options.linkCache?.skipReason(row.url) ?? null;
+    if (skip) {
+      cachedSkips += 1;
+      emit(row, "cached-unavailable", skip);
+      continue;
+    }
     filtered.push(row);
   }
   const candidates = filtered.slice(0, budget.maxListingsScanned);
@@ -305,17 +332,28 @@ export async function fetchGitHubJobList(
     if (Date.now() >= deadline) { stoppedForTime = true; stopIndex = index; stopReason = timeReason; break; }
     scanned += 1;
     let link = listing.url;
+    // Track 221: the board link a list short link led to, so the link's cache entries carry it.
+    let shortTarget: string | null = null;
     if (new URL(link).hostname === VANSH_SHORT_HOST) {
-      if (requests >= maxPostingRequests) { stopIndex = index; stopReason = requestsReason; break; }
-      requests += 1;
-      const resolved = await followShortLink(link, postingFetcher);
-      if (!resolved) {
-        unavailable += 1;
-        tally(unavailableReasons, "the list's short link did not resolve");
-        emit(listing, "unavailable", "the list's short link did not resolve");
-        continue;
+      const cachedTarget = options.linkCache?.shortLink(link) ?? null;
+      if (cachedTarget) {
+        shortLinksFromCache += 1;
+        link = cachedTarget;
+      } else {
+        if (requests >= maxPostingRequests) { stopIndex = index; stopReason = requestsReason; break; }
+        requests += 1;
+        const resolved = await followShortLink(link, postingFetcher);
+        if ("failure" in resolved) {
+          unavailable += 1;
+          tally(unavailableReasons, "the list's short link did not resolve");
+          emit(listing, "unavailable", "the list's short link did not resolve");
+          options.linkCache?.recordFailure(listing.url, resolved.failure, "the list's short link did not resolve");
+          continue;
+        }
+        link = resolved.url;
+        options.linkCache?.recordShortLink(listing.url, link);
       }
-      link = resolved;
+      shortTarget = link;
       const key = postingLinkKey(link);
       if (key && (options.knownLinkKeys?.has(key) || unique.has(key))) {
         known += 1;
@@ -345,8 +383,11 @@ export async function fetchGitHubJobList(
           posting.text.length < 200 ? "description too short" : "description too long";
         tally(unavailableReasons, reason);
         emit(listing, "unavailable", reason, link);
+        options.linkCache?.recordFailure(listing.url, "unavailable", reason, shortTarget);
         continue;
       }
+      // Track 221: a link that comes back is un-cached at once (a short link keeps its board link).
+      options.linkCache?.recordResolved(listing.url, shortTarget);
       // The board's own location wins; the list's column fills in, labelled as such, only when the
       // board states none or names no place the extractor can read ("Hybrid").
       const boardPlaces = posting.text.split("\n\n", 1)[0]!.split("\n")
@@ -380,6 +421,7 @@ export async function fetchGitHubJobList(
       const reason = unavailableReason(error);
       tally(unavailableReasons, reason);
       emit(listing, "unavailable", reason, link);
+      options.linkCache?.recordFailure(listing.url, classifyLinkFailure(reason, error), reason, shortTarget);
     }
   }
   for (const listing of candidates.slice(stopIndex)) emit(listing, "not-reached", stopReason);
@@ -391,6 +433,14 @@ export async function fetchGitHubJobList(
     unavailable + " public " + (unavailable === 1 ? "posting was" : "postings were") +
       " unavailable or lacked a usable description."
   ];
+  if (cachedSkips > 0) {
+    notes.push(cachedSkips + " listed " + (cachedSkips === 1 ? "link was" : "links were") +
+      " found unavailable recently and not fetched again until their retry time.");
+  }
+  if (shortLinksFromCache > 0) {
+    notes.push(shortLinksFromCache + " short " + (shortLinksFromCache === 1 ? "link was" : "links were") +
+      " read from the cache instead of followed again.");
+  }
   if (filter.maxAgeDays !== null) {
     notes.push(stale + " listed " + (stale === 1 ? "row was" : "rows were") + " older than " + filter.maxAgeDays +
       " " + (filter.maxAgeDays === 1 ? "day" : "days") + " or undated and skipped.");
@@ -404,8 +454,10 @@ export async function fetchGitHubJobList(
   if (unsupportedHosts.size > 0) notes.push("Manual review, no supported full-posting source: " + top(unsupportedHosts, 8) + ".");
   if (unavailableReasons.size > 0) notes.push("Unavailable postings stay for manual review: " + top(unavailableReasons, 6) + ".");
   // With known (or filtered) links skipped, finding nothing new is an ordinary outcome.
-  if (items.length === 0 && known === 0 && stale === 0 && offSeason === 0) throw new Error("No full public postings were resolved. " + notes.join(" "));
-  return { items, notes };
+  if (items.length === 0 && known === 0 && stale === 0 && offSeason === 0 && cachedSkips === 0) {
+    throw new Error("No full public postings were resolved. " + notes.join(" "));
+  }
+  return { items, notes, cachedSkips };
 }
 
 function tally(counts: Map<string, number>, key: string): void {
@@ -459,16 +511,33 @@ function listedAgeDays(cell: string | undefined): number | null {
   return unit === "h" ? 0 : unit === "d" ? amount : unit === "w" ? amount * 7 : amount * 30;
 }
 
-/** One redirect, read without following it; only an https board link counts. */
-async function followShortLink(url: string, fetcher: Fetcher): Promise<string | null> {
+/**
+ * One redirect, read without following it; only an https board link counts. A failure says whether it is lasting
+ * (a missing DNS name, 404/410, a redirect without a usable https target) or passing (Track 221).
+ */
+async function followShortLink(url: string, fetcher: Fetcher): Promise<{ url: string } | { failure: LinkFailureKind }> {
+  let response: Response;
   try {
-    const response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-    const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
-    await response.body?.cancel();
-    if (!location) return null;
-    const target = new URL(location, url).toString();
-    return validHttpsUrl(target) ? target : null;
-  } catch { return null; }
+    response = await fetcher(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
+  } catch (error) {
+    return { failure: classifyLinkFailure("request failed", error) };
+  }
+  const { status } = response;
+  const location = status >= 300 && status < 400 ? response.headers.get("location") : null;
+  try { await response.body?.cancel(); } catch { /* the status decides */ }
+  if (status >= 300 && status < 400) {
+    if (!location) return { failure: "unavailable" };
+    let target: string;
+    try { target = new URL(location, url).toString(); } catch { return { failure: "unavailable" }; }
+    return validHttpsUrl(target) ? { url: target } : { failure: "unavailable" };
+  }
+  if (status === 404 || status === 410) return { failure: "unavailable" };
+  if (status === 408 || status === 429 || status >= 500) return { failure: "transient" };
+  return { failure: classifyLinkFailure("HTTP " + status) };
+}
+
+function hostnameOf(raw: string): string {
+  try { return new URL(raw).hostname; } catch { return ""; }
 }
 
 const CLOSED_ON_LIST = "no apply link on the list (closed)";
