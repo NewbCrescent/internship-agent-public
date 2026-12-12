@@ -388,8 +388,11 @@ function clip(value: string, max: number): string {
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Workday's upload widget announces "<file> loading" and "<file> successfully uploaded" in an alert; it is never an error (neogen.wd5, itw.wd5, littelfuse.wd1, Activision, zoll.wd5, 2026-11-25). */
-const UPLOAD_STATUS = /^(?:\S.*?\.[a-z0-9]{2,5}\s+)?(?:loading|uploading|successfully uploaded|uploaded successfully|uploaded|upload complete)[.!]?$/i;
+/**
+ * Workday's upload widget announces "<file> loading" and "<file> successfully uploaded" in an alert; it is never an error (neogen.wd5, itw.wd5, littelfuse.wd1, Activision, zoll.wd5, 2026-11-25).
+ * (Track 226) also "<file>.pdf: Successfully Uploaded!" (Arkansas Blue Cross <run id>, 2026-12-12).
+ */
+const UPLOAD_STATUS = /^(?:\S.*?\.[a-z0-9]{2,5}:?\s+)?(?:loading|uploading|successfully uploaded|uploaded successfully|uploaded|upload complete)[.!]?$/i;
 export function isWorkdayUploadStatus(text: string): boolean {
   return UPLOAD_STATUS.test(text.replace(/\s+/g, " ").trim());
 }

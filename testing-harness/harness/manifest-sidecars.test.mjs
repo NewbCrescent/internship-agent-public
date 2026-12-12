@@ -48,6 +48,13 @@ const fixtureSuite = (id, overrides = {}) => ({
 
 const hasError = (errors, ...parts) => errors.some((error) => parts.every((part) => error.includes(part)));
 
+// The real semantic-question-mapping suite carries the canary plus whatever other tracks' sidecars attach.
+function assertRealMappingSidecars(sidecarTests) {
+  assert.ok(Array.isArray(sidecarTests), "semantic-question-mapping has no sidecar tests");
+  assert.ok(sidecarTests.includes(CANARY), sidecarTests.join("\n"));
+  assert.equal(new Set(sidecarTests).size, sidecarTests.length, `duplicate sidecar tests: ${sidecarTests.join(" ")}`);
+}
+
 test("the real manifest merges its sidecars into copies of the base entries", async () => {
   const before = JSON.stringify(suiteManifest);
   const manifest = await loadSuiteManifest();
@@ -59,8 +66,13 @@ test("the real manifest merges its sidecars into copies of the base entries", as
   }
   assert.equal(JSON.stringify(suiteManifest), before);
   const mapping = manifest.suites.find((suite) => suite.id === "semantic-question-mapping");
-  assert.ok(mapping.sidecarTests.includes(CANARY));
-  assert.deepEqual(suiteCommandArgs(mapping), ["test:agent", CANARY]);
+  assertRealMappingSidecars(mapping.sidecarTests);
+  // Other tracks' sidecars may attach more tests, so the real command is checked by shape, not by an exact list.
+  const args = suiteCommandArgs(mapping);
+  assert.equal(args[0], "test:agent");
+  assert.ok(args.includes(CANARY), args.join(" "));
+  for (const sidecarTest of mapping.sidecarTests) assert.ok(args.indexOf(sidecarTest) > 0, `${sidecarTest} missing after the base script`);
+  assert.equal(new Set(args).size, args.length, `duplicate command args: ${args.join(" ")}`);
 });
 
 test("sidecars apply in file-name order and list values append in order", async (t) => {
@@ -182,6 +194,6 @@ test("run.mjs --list prints the merged manifest with sidecar tests and sentences
   const line = result.stdout.split("\n").find((candidate) => candidate.startsWith("HARNESS_MANIFEST "));
   assert.ok(line, result.stdout);
   const { suites } = JSON.parse(line.slice("HARNESS_MANIFEST ".length));
-  assert.deepEqual(suites.find((suite) => suite.id === "semantic-question-mapping").sidecarTests, [CANARY]);
+  assertRealMappingSidecars(suites.find((suite) => suite.id === "semantic-question-mapping").sidecarTests);
   assert.ok(suites.find((suite) => suite.id === "agent-workflow").description.endsWith("a changed sidecar test or sidecar selects its suite in agent:verify."));
 });

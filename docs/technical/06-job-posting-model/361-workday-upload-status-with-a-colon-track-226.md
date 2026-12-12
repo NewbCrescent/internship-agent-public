@@ -1,0 +1,2 @@
+Workday's upload alert may put a colon after the file name ("<file>.pdf: Successfully Uploaded!", Arkansas Blue Cross run <run id>, 2026-12-12), and `isWorkdayUploadStatus` (`packages/browser/src/ats/workday.ts`) reads it as upload status, never as a field error (Track 226).
+Failures ("resume.pdf: upload failed", "Your document can't be uploaded.") and the required-field error are still read as errors.

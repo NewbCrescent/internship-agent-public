@@ -122,7 +122,7 @@ export async function resolveCandidateQuestion(
       policy: mapping.policy
     };
   }
-  if (mapping.status === "AMBIGUOUS") return { status: "AMBIGUOUS", question, reason: mapping.reason };
+  if (mapping.status === "AMBIGUOUS") return { status: "AMBIGUOUS", question, reason: mapping.reason, ...(mapping.answeredByWording ? { answeredByWording: true as const } : {}) };
   if (mapping.status === "UNMAPPED") {
     // (Track 169) Current employer and job title, only once the candidate saved a current employer.
     const current = resolveCurrentEmploymentQuestion(database, LOCAL_CANDIDATE_ID, question, context);

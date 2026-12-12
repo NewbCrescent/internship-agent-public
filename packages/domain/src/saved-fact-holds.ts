@@ -19,6 +19,7 @@ import { startDateSessionFits, startOnDateOutsideWindow, type AvailabilityWindow
  * acknowledge a notice, and a no-conflict option that also speaks for family members or others.
  * (Track 211) A Yes/No start-on-a-date question whose every stated start date lies outside the saved availability
  * (`startOnDateOutsideWindow`) is held for the candidate, since a Yes is not settled and a No is never chosen.
+ * (Track 226) An office-location choice worded "select the best option below" after "work in our office" is the candidate's preference, and a graduation question naming a degree whose field the site left blank is held for the candidate.
  */
 
 /** Option text compared: NFKC, lower case, straight quotes, "-" for dashes, whitespace collapsed. */
@@ -44,6 +45,8 @@ const HOLD_VISA_CLASS = /\b(?:opt|cpt|h-?1b|h1b|tn|j-?1|f-?1|e-?3|l-?1|o-?1)\b/;
 const HOLD_NO_SPONSORSHIP = /\b(?:will not|won't|do not|don't|does not|doesn't|never|without)\b.{0,30}\b(?:sponsor\w*|visas?\b)/;
 const HOLD_NO_VISA = new Set(["none", "none needed", "none required", "no sponsorship", "no sponsorship needed", "no sponsorship required", "not applicable", "n/a", "na"]);
 const HOLD_BARE_MONTH = /^(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)$/;
+// (Track 226) PatientPoint <run id>: "pursuing a bachelor's or master's degree in with an anticipated graduation date …" (the site left the field blank).
+const DEGREE_FIELD_BLANK = /\bdegrees? in (?:with|and|by|for|that|to)\b|\bdegrees? in ?[,?.]|\bdegrees? in$/;
 const HOLD_MONTH_WORDS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
 /** The choice asks for an application-specific decision that its related saved fact cannot settle. */
@@ -56,7 +59,9 @@ export function applicationChoiceFactKey(
   const question = optionKey(label);
   const choices = options.map(optionKey).filter((option) => !/^select one\.?$/.test(option));
 
-  if (/\bselect the (?:best|preferred) office location\b/.test(question) &&
+  // (Track 226) Tinder's SF-or-NYC wording says "select the best option below" after "work in our office" (run <run id>, 2026-12-12).
+  if ((/\bselect the (?:best|preferred) office location\b/.test(question) ||
+      (/\bselect the (?:best|preferred) option\b/.test(question) && /\bwork (?:in|from|at) (?:our|the) office\b/.test(question))) &&
       /\b(?:relocation support|housing assistance)\b/.test(question) &&
       choices.length >= 2 && choices.every((option) => !/^(?:yes|no)\b/.test(option))) {
     return "willing_to_relocate_at_own_expense";
@@ -135,6 +140,9 @@ export function savedFactOptionHold(input: {
   }
   if (key === "graduation_date" && typeof value === "string" && graduationOptionsMiss(options, value)) {
     return "None of the offered options holds your saved graduation date.";
+  }
+  if (key === "graduation_date" && DEGREE_FIELD_BLANK.test(optionKey(question))) {
+    return "It asks about a degree in a field the question leaves blank, which your saved answers do not settle.";
   }
   if (key === "available_start_date") {
     const fits = startDateSessionFits(options, window);

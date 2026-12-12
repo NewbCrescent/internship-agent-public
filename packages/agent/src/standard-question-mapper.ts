@@ -71,6 +71,8 @@ const GOVERNMENT_HELD = /\b(?:contractors?|subcontractors?|consultants?|vendors?
 // employee?"), or applying, eligibility, willingness, or plans ("Have you applied for a federal job?"). Not this group, so today's rules run,
 // unless a held part (GOVERNMENT_HELD) also appears, which holds the question.
 const GOVERNMENT_NOT_HISTORY = /\b(?:appl(?:y|ied|ying|ication)|offer\w*|eligib\w*|interested|willing|intend\w*|plan(?:s|ned|ning)?|future|will|would|ties|tie|circle|know|knows|acquaint\w*|friends?|associates?|connections?|connected|anyone|someone|somebody|people|household|close personal|parents?|father|mother|siblings?|brothers?|sisters?|children|child|sons?|daughters?|uncles?|aunts?|cousins?|in-laws?|guardians?|roommates?)\b/;
+// (Track 226) A held government question naming anyone but the candidate never takes a saved per-wording answer (Track 169's relatives rules decide those).
+const OTHER_PEOPLE = /\b(?:spouse|partner|dependents?|family|relatives?|household|immediate)\b/;
 // A foreign or international government is held; a foreign military is still military service (military_service_ever covers any country).
 const FOREIGN_GOVERNMENT = /\b(?:foreign|non-?u\.?s\.?|international)\b/;
 // (Track 165) A government-owned or state-owned company or entity (the candidate's 2026-12-05 statement); "-controlled" stays held.
@@ -266,6 +268,7 @@ function namesGovernmentEmployment(n: string): boolean {
  * (Track 165) A whole government-owned or state-owned entity phrase (OWNED_ENTITY) is removed before the held check: a
  * wording naming only such a company reads government_owned_company_employment_ever, and one that also names government
  * employment or the military reads the built government_service_or_owned_entity_ever; both are always narrower.
+ * (Track 226) A held Yes/No about the candidate alone (no relative, spouse, household, employer, open, or negated wording) is flagged answeredByWording, so the candidate's saved answer to that exact wording may answer it.
  */
 function governmentServiceQuestion(question: Prepared): QuestionMapping {
   const { n } = question;
@@ -274,7 +277,9 @@ function governmentServiceQuestion(question: Prepared): QuestionMapping {
   const military = MILITARY.test(rest);
   const government = namesGovernmentEmployment(rest);
   if (GOVERNMENT_HELD.test(rest) || (government && FOREIGN_GOVERNMENT.test(rest))) {
-    return ambiguous("The question also asks about a contractor, a foreign or international government, a state-owned company, an advisory role, family, or another part the saved answers do not cover; answer it directly.");
+    const reason = "The question also asks about a contractor, a foreign or international government, a state-owned company, an advisory role, family, or another part the saved answers do not cover; answer it directly.";
+    const aboutCandidateAlone = ASKS_YOU.test(n) && !question.wh && !NEGATION.test(n) && !GOVERNMENT_NOT_HISTORY.test(n) && !OTHER_PEOPLE.test(n) && !namesEmployer(question);
+    return aboutCandidateAlone ? { status: "AMBIGUOUS", reason, answeredByWording: true } : ambiguous(reason);
   }
   if (owned && GOVERNMENT_NOT_HISTORY.test(rest)) {
     return ambiguous("The question is about someone else's work or about applying, not whether you worked for a government-owned company; answer it directly.");

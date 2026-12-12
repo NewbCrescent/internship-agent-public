@@ -47,7 +47,12 @@ export const mappedQuestionSchema = z.object({
 
 export const questionMappingSchema = z.discriminatedUnion("status", [
   mappedQuestionSchema,
-  z.object({ status: z.literal("AMBIGUOUS"), reason: z.string() }),
+  z.object({
+    status: z.literal("AMBIGUOUS"),
+    reason: z.string(),
+    /** (Track 226) The question is about the candidate's own history and is held only for a part the saved facts do not cover; the candidate's saved answer to this exact wording (question memory) may answer it. */
+    answeredByWording: z.literal(true).optional()
+  }),
   z.object({ status: z.literal("UNMAPPED"), reason: z.string() }),
   z.object({
     status: z.literal("BLOCKED"),
@@ -77,7 +82,13 @@ export const questionResolutionSchema = z.discriminatedUnion("status", [
     displayAnswer: z.string(),
     reason: z.string()
   }),
-  z.object({ status: z.literal("AMBIGUOUS"), question: z.string(), reason: z.string() }),
+  z.object({
+    status: z.literal("AMBIGUOUS"),
+    question: z.string(),
+    reason: z.string(),
+    /** (Track 226) The question is about the candidate's own history and is held only for a part the saved facts do not cover; the candidate's saved answer to this exact wording (question memory) may answer it. */
+    answeredByWording: z.literal(true).optional()
+  }),
   z.object({ status: z.literal("UNMAPPED"), question: z.string(), reason: z.string() }),
   z.object({
     status: z.literal("REQUIRES_CONFIRMATION"),

@@ -862,6 +862,12 @@ function hostOf(url: string): string {
   }
 }
 
+/** (Track 226) The field's label is the whole question: not clipped (300 characters or a trailing ellipsis) and no different whole text. */
+function wholeQuestionLabel(field: BrowserField): boolean {
+  return field.label.length < 300 && !field.label.trimEnd().endsWith("…") &&
+    (!field.fullLabel || normalizeQuestionText(field.fullLabel) === normalizeQuestionText(field.label));
+}
+
 async function resolveFields(
   form: RecognizedForm,
   database: DatabaseSync,
@@ -951,6 +957,13 @@ async function resolveFields(
       resolutions.set(field.id, saved
         ? { status: "REMEMBERED_ANSWER", answerId: saved.id, answer: saved.answer, answerKey: saved.answerKey, answerKind: saved.answerKind }
         : aliased?.resolution ?? { status: "UNAVAILABLE" });
+    } else if (resolution.status === "AMBIGUOUS" && resolution.answeredByWording && wholeQuestionLabel(field)) {
+      // (Track 226) A held question about the candidate's own government service: the candidate's saved answer to this exact
+      // wording answers it (Coinbase <run id>, 2026-12-12); recorded wordings and the AI review never do.
+      const saved = rememberedAnswerFor(database, LOCAL_CANDIDATE_ID, field, context.companyName ?? null);
+      resolutions.set(field.id, saved
+        ? { status: "REMEMBERED_ANSWER", answerId: saved.id, answer: saved.answer, answerKey: saved.answerKey, answerKind: saved.answerKind }
+        : { status: "UNAVAILABLE", held: true });
     } else {
       // The catalog recognized the question, but nothing saved answers it (needs confirmation, ambiguous, no saved fact for the mapping).
       resolutions.set(field.id, { status: "UNAVAILABLE", held: true });
