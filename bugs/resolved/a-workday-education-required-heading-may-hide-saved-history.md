@@ -8,6 +8,8 @@ The bug remains open until a live run confirms the history is filled.
 
 fixture: modelled
 
+Live-confirmed 2026-12-12: Salesforce run `<run id>` (started `2026-12-12T19:39:21Z` after `<run id>` was cancelled and job `<run id>` retried) filled the saved college education row (school, degree, field, gpa, from, to) from saved education history and advanced to `Application Questions 1 of 2` (`paused-needs-input` on 6 non-education questions).
+
 ## Refuted causes
 
 - The saved field of study was absent. Evidence: the stored Salesforce pause and current question memory as recorded in the Track 226 bug.

@@ -10,6 +10,8 @@ Pending live verification: re-check and continue held runs <run id>, <run id>, a
 
 fixture: captured 2026-12-12
 
+Live-confirmed 2026-12-12: `pnpm questions:recheck --profile real --apply` answered Q5 (`"Under the Immigration Reform and Control Act... Are you legally authorized to work in the United States?"`, `saved_fact`) on GDIT runs `<run id>`, `<run id>`, and `<run id>`.
+
 ## Refuted causes
 
 - Relaxing `reconcileFullQuestion(UNMAPPED, MAPPED)` in `packages/agent/src/candidate-service.ts` is safe for clipped preambles. Evidence: Track 152 (`testing-harness/agent/full-question-text-track152.integration.test.ts:282`) explicitly requires `reconcileFullQuestion(unmapped, mapped)` to stay `AMBIGUOUS` because a clipped `?`-less prefix can state an unrelated requirement (`"This role requires a CDL..."`) that `DeterministicQuestionMapper` on `fullLabel` ignores.

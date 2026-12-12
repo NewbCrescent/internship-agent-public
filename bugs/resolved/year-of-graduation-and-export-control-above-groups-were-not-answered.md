@@ -10,6 +10,8 @@ Pending live verification: re-check and continue held runs on Greenhouse (<run i
 
 fixture: captured 2026-12-12
 
+Live-confirmed 2026-12-12: `pnpm questions:recheck --profile real --apply` answered Q2 (`"What is your year of graduation?"`, `saved_fact`) on Genius Sports run `<run id>` and Q6 (`"Export Control Compliance Information..."`, `standard_answer`) on GDIT runs `<run id>`, `<run id>`, and `<run id>`.
+
 ## Refuted causes
 
 - `graduationYearDecision` or `graduationTermOption` could not match bare year options `['2027'..'2031']`. Evidence: `packages/browser/src/autofill-planner.ts` (`graduationYearDecision`) already chooses single matching 4-digit year options once the mapper outputs `graduation_date`.
