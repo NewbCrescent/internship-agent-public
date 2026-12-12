@@ -10,6 +10,7 @@ import {
 import {
   atsKindNeedsApproval, isPossibleSubmissionNote, isWorkdayRequiredFieldPause, isWorkdaySafeguardHaltPause, type BrowserRun
 } from "@internship-agent/domain";
+import { isAccountFormStop } from "@internship-agent/domain";
 
 import { isYearHoldStop } from "./company-policy";
 import { readJobEvidence } from "./submit-evidence";
@@ -265,7 +266,8 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
       // Track 153: a page that offers only sign-in choices waits for the candidate's own sign-in, never an automation fault.
       const signIn = isSignInChoicesStop(source?.detail);
       // Track 229: Paycom's account or emailed-code stop waits for the candidate the same way.
-      const candidateAccount = signIn || isPaycomAccountStop(source?.detail);
+      // Track 232: so does a sign-in or create-account form on a site whose accounts the agent does not handle.
+      const candidateAccount = signIn || isPaycomAccountStop(source?.detail) || isAccountFormStop(source?.detail);
       const reason = isYearHoldStop(source?.detail) ? null
         : candidateAccount || ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
       const verification = getCurrentPackage(database, jobId)?.verification;

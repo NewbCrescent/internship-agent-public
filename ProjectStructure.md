@@ -24,6 +24,7 @@ Shared Zod schemas, candidate-fact definitions, provenance types, scope rules, a
 
 `multi-select.ts` (Track 111) holds check-all-that-apply questions: the multi-select field and pause tests, the "A; B" answer parser with its exclusive-option rule, and the saved skill sets' question classification, option matching, and union.
 `decline-option.ts` holds `isDeclineOption`, which reads a decline option ("Prefer not to say", "Decline to answer") so a saved Yes or No never picks one (2026-12-05).
+`account-form-stop.ts` (Track 232) words the stop for a sign-in or create-account form on a site whose accounts the agent does not handle (`accountFormStopReason`, naming Avature by its host) and reads it in its old and new wordings (`isAccountFormStop`), so the hold is the candidate's, not the manager's.
 
 `term-availability.ts` (Track 89) answers internship term lists, summer availability confirmations, and availability-dates boxes from the saved availability window (`internshipTermAnswer`), and `withoutCoveredTerm` reads away the summer term and spans the window covers; `on-site-relocation.ts` picks the one "Yes, I will relocate …" option for a saved on-site Yes with a saved U.S.-wide relocation Yes (`onSiteRelocationOption`).
 

@@ -14,6 +14,7 @@ import {
   normalizeQuestionText, QUICK_SKIP_REASONS, selfIdentificationHold, UNCONFIRMED_SITE_VALUE_BLOCKER, workdayRequiredFieldLabel, type BrowserRun,
   type PauseRecord, type TargetTerm
 } from "@internship-agent/domain";
+import { isAccountFormStop } from "@internship-agent/domain";
 import { isWorkdayUploadStatus } from "@internship-agent/browser";
 
 import {
@@ -192,7 +193,8 @@ const PAYCOM_ACCOUNT_STOP = /\bPaycom at \S+ (?:asks you to create an account|as
 
 export function stopReasonCategory(label: string): BlockerCategory {
   if (SAFEGUARD.test(label) || RATE_LIMITED.test(label)) return "site-safeguard";
-  return CANDIDATE_STOP.test(label) || SIGN_IN_STOP.test(label) || PAYCOM_ACCOUNT_STOP.test(label) ? "needs-candidate" : "needs-fix";
+  // Track 232: a sign-in or create-account form on a site whose accounts the agent does not handle waits for the candidate.
+  return CANDIDATE_STOP.test(label) || SIGN_IN_STOP.test(label) || PAYCOM_ACCOUNT_STOP.test(label) || isAccountFormStop(label) ? "needs-candidate" : "needs-fix";
 }
 
 /** Track 129: a site that rate-limited the agent's browser (HTTP 429, too many requests) is a site safeguard, never worked around. */

@@ -180,6 +180,7 @@ import {
   type SkillSetKey,
   type StandingConsentSettings
 } from "@internship-agent/domain";
+import { accountFormStopReason } from "@internship-agent/domain";
 import type {
   ApplicationChannel,
   ApplicationProfile,
@@ -1275,7 +1276,13 @@ export async function startBrowserRun(
       // Never type into a sign-in or account form, and never record an empty
       // "ready" run for a page that is not the application itself.
       if (form.fields.some((field) => /\bpassword\b/i.test(field.label))) {
-        throw new AutomaticRunStopped("The application site asks you to sign in or create an account first. Do that in the agent's browser, then start the run yourself.");
+        // (Track 232) On a site whose accounts the agent does not handle the form is the candidate's to clear (isAccountFormStop
+        // in application-holds.ts and pipeline-scoreboard.ts); on a Workday or iCIMS page the agent's own account step should
+        // have taken it, so that stop keeps its own wording and stays a fault for the manager.
+        const handled = parseWorkdayUrl(page.url()) ? "Workday" : icimsHostOf(page.url()) ? "iCIMS" : null;
+        throw new AutomaticRunStopped(handled
+          ? `The application page at ${hostOf(page.url())} shows ${handled}'s sign-in or create-account form, which the agent's ${handled} account step did not take; nothing was typed there.`
+          : accountFormStopReason(page.url(), applicationUrl));
       }
       if (!form.fields.some((field) => field.kind !== "unknown")) {
         // A CAPTCHA or bot-check page in place of the form is named as such.
