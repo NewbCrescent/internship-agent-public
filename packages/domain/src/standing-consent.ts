@@ -408,14 +408,20 @@ const AI_CONSENT_DEVICE = /\b(?:camera|microphone|device|internet connect\w*)\b/
 const AI_CONSENT_RECORDING = /\b(?:record\w*|transcri\w*)\b[^.!?]{0,80}\b(?:interviews?|conversations?|discussions?|calls?|meetings?)\b|\b(?:interviews?|conversations?|discussions?)\b[^.!?]{0,80}\b(?:record\w*|transcri\w*)\b|\bnote-?tak\w*/;
 const AI_CONSENT_AI_TOOL = /\bAI[\s-]+[Nn]ote-?tak\w*|\bAI[\s-]+[Mm]odels?\b|\b[Aa]rtificial [Ii]ntelligence\b/;
 const AI_CONSENT_SCREENING_VERB = /\b(?:screen\w*|review\w*|assess\w*|evaluat\w*|match\w*|rank\w*|grade|grading|scor\w*|sort\w*|insights?|compar\w*|align\w*|analy[sz]\w*|assist\w*|shortlist\w*)\b/;
-const AI_CONSENT_SCREENING_OBJECT = /\b(?:applications?|applicants?|candidates?|candidacy|resumes?|cvs?|qualifications|profile|skills|recruit\w*|hiring|selection|role|job|position|requirements?)\b/;
+const AI_CONSENT_SCREENING_OBJECT = /\b(?:applications?|applicants?|candidates?|candidacy|resumes?|cvs?|qualifications|profile|skills|recruit\w*|hiring|selection)\b/;
+// (Track 234) A sentence saying what the role, position, job, or internship itself involves ("this role involves evaluating AI models") is about the job, not a consent.
+const AI_CONSENT_JOB_DUTIES = /\b(?:this|the|our) (?:role|position|job|internship)\b[^.!?]{0,30}\b(?:involves?|includes?|requires?|entails?|works? (?:on|with)|focus(?:es)? on)\b/;
 
 /**
  * (Track 162) Which saved AI consent fact a consent question asks about: "ai_screening" for a consent only about AI
  * screening or AI-assisted review of the application, "ai_interview_recording" for one only about recording or
  * transcribing interviews (AI notetakers), "held" when it also covers something the facts never answer
  * (aiConsentBundled) or both topics at once, and null when it is not such a consent question (the candidate's own AI
- * use, an AI policy, a camera or device question, a notice with no recognized purpose).
+ * use, an AI policy, a camera or device question, a notice with no recognized purpose). (Track 234) The screening must be
+ * of the application or the candidate (applications, applicants, candidates, resumes, qualifications, profile, skills,
+ * recruiting, hiring, selection); a role, job, or position alone is the job's content, and a sentence saying what this
+ * role, position, job, or internship involves, includes, requires, entails, works on or with, or focuses on is about the
+ * job, not a consent.
  */
 export function aiConsentTopic(text: string): AiConsentTopic | "held" | null {
   const statement = normalize(text);
@@ -427,6 +433,7 @@ export function aiConsentTopic(text: string): AiConsentTopic | "held" | null {
   const aiMention = AI_USE.test(statement) || AI_CONSENT_AI_TOOL.test(statement);
   const screening = aiMention && AI_CONSENT_SCREENING_VERB.test(n) && AI_CONSENT_SCREENING_OBJECT.test(n);
   if (!recording && !screening) return null;
+  if (screening && !recording && AI_CONSENT_JOB_DUTIES.test(n)) return null;
   if (aiConsentBundled(statement)) return "held";
   if (recording && screening) return "held";
   return recording ? "ai_interview_recording" : "ai_screening";

@@ -57,6 +57,16 @@ const STUDY_AHEAD = /\b(?:remaining|remain|left|return\w*|continu\w*|(?:after|fo
 const STUDY_AMOUNT_HOLD = "(Track 203) The question asks whether you completed an amount of study (years, semesters, or credits); your saved course list does not answer it and no saved answer settles it, so answer it directly.";
 // (Track 203) The question inside the planner's pause wrapper ('How should "…" be answered? AI review: …'), which is what answering a pause maps.
 const PAUSE_WRAPPER = /^how should "(.+?)" be answered\?/;
+// (Track 234) The AI pause review appends its note after the planner's pause wrapper ('How should "…" be answered? AI review: …',
+// pause-review.ts). The note is model-written text about the question, never the question, so no rule ever reads it.
+const PAUSE_REVIEW_NOTE = '" be answered? AI review: ';
+const PAUSE_WRAPPER_END = '" be answered?';
+/** (Track 234) The planner's pause question without the AI pause review's note; any other text is returned unchanged. */
+export function withoutPauseReviewNote(question: string): string {
+  if (!/^\s*how should "/i.test(question)) return question;
+  const at = question.indexOf(PAUSE_REVIEW_NOTE);
+  return at < 0 ? question : question.slice(0, at + PAUSE_WRAPPER_END.length);
+}
 // "Are you legally eligible for employment in the United States?" (Track 62) is work authorization; eligibility for work-study is not.
 // (Track 141) "Are you legally entitled to work in the country the job is located in ?" (Member Solutions, Workday).
 const ELIGIBLE_TO_WORK = /\b(?:legally )?eligible (?:to work|for (?:employment|work(?![- ]?study)))\b|\blegally (?:able|permitted) to work\b|\b(?:legally )?entitled to work\b/i;
@@ -183,8 +193,9 @@ const TEST_SECTION = /\b(?:math\w*|verbal|reading|writing|ebrw|evidence|english|
 
 export class DeterministicQuestionMapper implements SemanticQuestionMapper {
   async map(question: string, context: QuestionContext = {}): Promise<QuestionMapping> {
-    // (Track 222) Proof, Yes-condition, and conjoined-citizenship holds over what the rules below mapped (proof-and-condition-holds.ts).
-    return withProofAndConditionHolds(question, await this.mapRules(question, context));
+    // (Track 234) The question without the AI pause review's note; (Track 222) proof, Yes-condition, and conjoined-citizenship holds over what the rules below mapped (proof-and-condition-holds.ts).
+    const asked = withoutPauseReviewNote(question);
+    return withProofAndConditionHolds(asked, await this.mapRules(asked, context));
   }
 
   private async mapRules(question: string, context: QuestionContext): Promise<QuestionMapping> {
