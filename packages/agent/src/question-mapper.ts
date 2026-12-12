@@ -154,6 +154,20 @@ const GRADUATION_WORDING = new RegExp([
 // Only for labels that match through GRADUATION_WORDING: high school is the planner's, and a full-time, relocation, or
 // offer question after graduating, or whether the candidate already graduated, is not the graduation date.
 const GRADUATION_WORDING_NOT = /\bhigh school|secondary school|\bged\b|\bhave you graduated\b|\brecently graduated\b|\bgraduated within\b/i;
+// (Track 236) A high-school, secondary-school, or GED graduation or completion date ("Please provide your high school graduation
+// date.", "When did you graduate from high school?", "Secondary school completion date", "GED date", "Year of high school
+// graduation") is never graduation_date, the college's date; only the high school's years are saved (profile columns the planner's
+// school rule reads), so the question holds: its answer is never saved as a fact, and the AI review and span answering refuse it.
+const HIGH_SCHOOL_NAMED = /\bhigh[\s-]?school\b|(?<!\bpost[\s-]?)\bsecondary[\s-]school\b|\bg\.?e\.?d\b/;
+const HIGH_SCHOOL_GED = /\bg\.?e\.?d\b/;
+const HIGH_SCHOOL_COMPLETION = /\bgraduat\w*|\bcomplet\w*|\bfinish\w*|\bend(?:ed)?\b|\bdiploma\b|\b(?:received|earned|obtained|awarded|attained)\b/;
+const HIGH_SCHOOL_WHEN = /\b(?:date|year|month|when)\b/;
+const HIGH_SCHOOL_DATE_REASON = "(Track 236) A high-school, secondary-school, or GED graduation or completion date is not your saved graduation date, which is your college's; answer it directly.";
+/** (Track 236) Whether a lower-cased question asks when the candidate graduated from or completed high school, secondary school, or a GED. */
+function asksHighSchoolCompletionDate(normalized: string): boolean {
+  return HIGH_SCHOOL_NAMED.test(normalized) && HIGH_SCHOOL_WHEN.test(normalized) &&
+    (HIGH_SCHOOL_COMPLETION.test(normalized) || HIGH_SCHOOL_GED.test(normalized));
+}
 const AFTER_GRADUATING = /\b(?:after|upon|once) (?:you )?graduat\w*/i;
 const AFTER_GRADUATING_ASKS = /full[- ]?time|relocat|offer|permanent/i;
 // (Track 96) "Based on your expected graduation date, when is the earliest you are eligible to begin full-time employment
@@ -623,6 +637,9 @@ export class DeterministicQuestionMapper implements SemanticQuestionMapper {
           : "(Track 216) Whether you completed an undergraduate or graduate degree, from your saved highest level of education completed and your degree in progress."
       };
     }
+
+    // (Track 236) A high-school, secondary-school, or GED graduation or completion date holds; it is never the saved graduation date.
+    if (asksHighSchoolCompletionDate(normalized)) return { status: "AMBIGUOUS", reason: HIGH_SCHOOL_DATE_REASON };
 
     const highestEducation = /\bhighest\s+(?:level\s+of\s+)?(?:education|degree|diploma)\b/i.test(normalized);
     const notGraduation = highestEducation || FULL_TIME_START.test(normalized);
