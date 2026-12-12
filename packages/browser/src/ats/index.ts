@@ -15,4 +15,6 @@ export * from "./jobvite-consent";
 export * from "./ashby-submit";
 export * from "./ashby-network";
 export * from "./oracle-apply";
+export * from "./paycom-start-fields";
+export * from "./paycom-start";
 export * from "./ashby-diagnostics";

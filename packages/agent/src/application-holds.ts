@@ -98,6 +98,13 @@ const SIGN_IN_CHOICES_STOP = /^Automatic browser run needs you: No application f
 export function isSignInChoicesStop(detail: string | null | undefined): boolean {
   return SIGN_IN_CHOICES_STOP.test(detail ?? "");
 }
+
+/** (Track 229) Paycom asking for an account with a password or an emailed code (paycom-start-step.ts paycomStopReasons; not imported, to avoid a cycle): only the candidate can clear it, an account stop like Track 153's. */
+const PAYCOM_ACCOUNT_STOP = /^Automatic browser run needs you: Paycom at \S+ (?:asks you to create an account|asks for a verification code)\b/;
+
+export function isPaycomAccountStop(detail: string | null | undefined): boolean {
+  return PAYCOM_ACCOUNT_STOP.test(detail ?? "");
+}
 const TARGET_SKIP = /^Not pursued for your target: /;
 const TERMINAL = new Set(["NOT_QUALIFIED", "SUBMITTED", "INTERVIEW", "OFFER", "REJECTED", "WITHDRAWN"]);
 const INTERNAL_FAILURE = /^Application hold: (analysis|preparation) failed\.$/;
@@ -257,12 +264,14 @@ export function observeApplicationHolds(database: DatabaseSync, dataDir: string)
       // Track 131: the one-graduation-profile-per-company stop is a company limit like the cap, not a fault, so it holds nothing.
       // Track 153: a page that offers only sign-in choices waits for the candidate's own sign-in, never an automation fault.
       const signIn = isSignInChoicesStop(source?.detail);
+      // Track 229: Paycom's account or emailed-code stop waits for the candidate the same way.
+      const candidateAccount = signIn || isPaycomAccountStop(source?.detail);
       const reason = isYearHoldStop(source?.detail) ? null
-        : signIn || ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
+        : candidateAccount || ACCOUNT_STOP.test(source?.detail ?? "") ? "account-stop" : AUTOMATION_STOP.test(source?.detail ?? "") ? "automation-fault" : null;
       const verification = getCurrentPackage(database, jobId)?.verification;
       if (reason && verification && !verification.blocked) {
         const evidenceRef = evidenceReference(evidence.find((item) => item.runId === null)) ?? prior.find((hold) => !hold.runId)?.evidenceRef ?? null;
-        observations.push({ jobId, runId: null, owner: signIn ? "candidate" : "manager", reason, identity: holdIdentity([reason, evidenceRef]),
+        observations.push({ jobId, runId: null, owner: candidateAccount ? "candidate" : "manager", reason, identity: holdIdentity([reason, evidenceRef]),
           evidenceRef, sourceEventId: source?.id ?? null });
       } else if (source || verification?.blocked) resolved.add(applicationHoldKey(jobId, null));
     } else if (latest) resolved.add(applicationHoldKey(jobId, latest.id));

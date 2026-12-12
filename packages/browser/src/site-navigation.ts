@@ -7,6 +7,7 @@ import {
   type ApplyEntryCandidate
 } from "./apply-entry";
 import { classifyFieldRole } from "./ats/field-roles";
+import { isPaycomGettingStartedStep } from "./ats/paycom-start-fields";
 import { isSmartRecruitersOneClickUrl } from "./ats/smartrecruiters-oneclick-controls";
 import { findVisibleChallengeIn } from "./challenge";
 import { rejectCookieConsent } from "./cookie-consent";
@@ -172,15 +173,15 @@ export function chooseNavigationEntry(
  * which sends the name and email before the application, and Oracle Cloud
  * HCM Candidate Experience's email step (/apply/email, or an email box with
  * no name, phone, or resume field), which emails a one-time code before the
- * form. Null for any other page.
+ * form. Null for any other page. (Track 229: the agent takes the step
+ * itself through page.paycom; this text remains for a page without those
+ * steps.)
  */
 export function siteWallReason(url: string, fields: BrowserField[]): string | null {
   const parsed = parsedUrl(url);
   if (!parsed) return null;
   const host = parsed.hostname.toLowerCase();
-  if (/(?:^|\.)paycomonline\.(?:net|com)$/.test(host)
-    && fields.some((field) => /^confirm e-?mail(?: address)?$/.test(field.label.replace(/\s+/g, " ").trim().toLowerCase()))
-    && !fields.some((field) => field.kind === "file")) {
+  if (isPaycomGettingStartedStep(url, fields)) {
     return `Paycom asks for your name and email at ${host} ("Getting You Started") before its application, and the agent has no Paycom adapter yet. Apply in your own browser.`;
   }
   if (!host.endsWith(".oraclecloud.com") || !parsed.pathname.includes("/hcmUI/CandidateExperience/")) return null;

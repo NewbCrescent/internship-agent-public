@@ -148,6 +148,7 @@
     "test:browser:site-navigation": "tsx testing-harness/browser/site-navigation-run.ts",
     "test:browser:stop-evidence": "tsx testing-harness/browser/stop-evidence-run.ts",
     "test:browser:oracle-apply": "tsx testing-harness/browser/oracle-apply-run.ts",
+    "test:browser:paycom-start": "tsx testing-harness/browser/paycom-start-run.ts",
     "test:browser:captcha-handoff": "tsx testing-harness/browser/captcha-handoff-run.ts",
     "test:browser:sign-in-session": "tsx testing-harness/browser/sign-in-session-run.ts",
     "test:harness": "node --test testing-harness/harness/*.test.mjs",

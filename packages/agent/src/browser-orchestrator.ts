@@ -214,6 +214,7 @@ import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { greenhouseSecurityCodeLookup } from "./greenhouse-security-code";
 import { passOracleEmailStep, type OracleEmailStepSettings } from "./oracle-email-step";
+import { passPaycomStartStep } from "./paycom-start-step";
 import { assertHandshakeSignedIn } from "./handshake-session-service";
 import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type VoiceDrafter } from "./voice-drafting";
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
@@ -1263,8 +1264,12 @@ export async function startBrowserRun(
     if (oracle.kind === "stopped") throw automatic ? new AutomaticRunStopped(oracle.reason) : new Error(oracle.reason);
     if (oracle.kind === "passed") form = oracle.form;
     form = await awaitSmartRecruitersFields(form);
+    // Track 229: Paycom's "Getting You Started" step: the saved legal name and email typed, then "Continue To Application" clicked once (paycom-start-step.ts); an account, code, or CAPTCHA after it stops with its own reason.
+    const paycom = await passPaycomStartStep(database, page, form, { jobId, candidate });
+    if (paycom.kind === "stopped") throw automatic ? new AutomaticRunStopped(paycom.reason) : new Error(paycom.reason);
+    if (paycom.kind === "passed") form = paycom.form;
     // A step no adapter takes (Oracle's email step on a page without its steps): named before anything is typed.
-    const siteWall = siteWallReason(page.url(), form.fields);
+    const siteWall = paycom.kind === "passed" ? null : siteWallReason(page.url(), form.fields);
     if (siteWall) throw automatic ? new AutomaticRunStopped(siteWall) : new Error(siteWall);
     if (automatic) {
       // Never type into a sign-in or account form, and never record an empty
@@ -2315,6 +2320,10 @@ export async function continueBrowserRun(
     });
     if (oracle.kind === "stopped") throw new Error(oracle.reason);
     if (oracle.kind === "passed") form = oracle.form;
+    // Track 229: Paycom's Getting You Started step again (the run's saved address is the posting's).
+    const paycom = await passPaycomStartStep(database, page, form, { jobId: run.jobId, candidate });
+    if (paycom.kind === "stopped") throw new Error(paycom.reason);
+    if (paycom.kind === "passed") form = paycom.form;
     // (Track 146) A site that renumbers its controls between loads (Rippling, Oracle) keeps the run's answers on the same questions.
     const current = form;
     // (Track 209) Oracle's attached resume read again on this load (the run's resume upload becomes the attached copy).
@@ -2774,6 +2783,10 @@ export async function submitBrowserRun(
     });
     if (oracle.kind === "stopped") throw new Error(`${oracle.reason} Nothing was submitted, and the run still waits for approval.`);
     if (oracle.kind === "passed") shown = oracle.form;
+    // Track 229: Paycom's Getting You Started step again; a stop keeps the run waiting for approval.
+    const paycom = await passPaycomStartStep(database, page, shown, { jobId: run.jobId, candidate: getCandidate(database, LOCAL_CANDIDATE_ID) });
+    if (paycom.kind === "stopped") throw new Error(`${paycom.reason} Nothing was submitted, and the run still waits for approval.`);
+    if (paycom.kind === "passed") shown = paycom.form;
     // (Track 209) Oracle's attached resume on this load: a resume no longer on the form, or another file attached, holds the run.
     const oracleResume = await settleOracleResumeOnLoad(database, page, shown, run.decisions, run.pauses, channel ? "transcript" : "default", { requireResume: resumeOnForm(run.decisions) });
     if (oracleResume.held) {

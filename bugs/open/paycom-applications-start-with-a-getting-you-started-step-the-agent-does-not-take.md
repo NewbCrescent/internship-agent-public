@@ -9,3 +9,12 @@ Regression: the Paycom cases in `testing-harness/browser-worker/ats-classificati
 Next step: a Paycom adapter needs a capture of the pages after "Continue To Application", which sends the candidate's name and email (a form submit outside Track 77's read-only clearance; the manager decides).
 fixture: captured 2026-11-27 (the stop evidence's text and region; the wall's cases use its four labels)
 Update 2026-12-01 (Track 120): Roto's run of 2026-11-28 stopped with an Oracle email-step reason at paycomonline.net instead of this step's reason (see bugs/resolved/oracles-email-step-ran-on-paycoms-getting-you-started-step.md); the Oracle step is now taken only on Oracle addresses, so this step's own stop shows.
+Update 2026-12-12 (Track 229): the step is taken: `passPaycomStartStep` (`packages/agent/src/paycom-start-step.ts`) types the saved legal first and last name and the email into both email boxes through `paycomStartSteps` (`packages/browser/src/ats/paycom-start.ts`), clicks Continue To Application once, and stops on a password box or a verification-code box as the candidate's account stop, on a CAPTCHA as a site safeguard, and otherwise with a fixed reason; the wall above remains only for a page without the Paycom steps.
+Regression (Track 229): `testing-harness/browser-worker/paycom-start-track229.integration.test.ts`, `testing-harness/agent/paycom-stop-classification-track229.integration.test.ts`, and `pnpm test:browser:paycom-start`, each failing on the old code.
+fixture: modelled 2026-12-12 (Track 229: the step's labels, its field ids, the Confirm Email markup, and the button text captured 2026-11-28; the dialog container and every page after Continue To Application modelled)
+The bug stays open until a live Paycom run shows what follows Continue To Application.
+
+## Refuted causes
+
+- The Getting You Started step itself needs a Paycom account or password. Evidence: Roto's 2026-11-28 captures (run <run id>'s unanswerable-question capture and the 05:08 job-step-transition capture) show only the four name and email boxes and Continue To Application, with Sign In and Create Account as separate links.
+- The generic filler cannot type into Paycom's boxes. Evidence: run <run id>'s decisions filled firstName, lastName, and email without a fill fault and paused only on confirmEmail, which had no saved answer.

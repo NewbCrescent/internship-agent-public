@@ -187,10 +187,12 @@ const SAFEGUARD = /captcha|datadome|turnstile|hcaptcha|recaptcha|bot (?:check|de
 const CANDIDATE_STOP = /\bmarketing opt-in the agent never accepts\b|\byour saved address does not answer it\b/i;
 // Track 153: a page that offers only sign-in choices (Microsoft Careers' apply page) waits for the candidate's own sign-in; the agent never signs in to third-party accounts.
 const SIGN_IN_STOP = /\bthe page shows only sign-in choices\b/i;
+// Track 229: Paycom asking for an account with a password or an emailed code waits for the candidate; the agent never creates Paycom accounts or enters Paycom codes.
+const PAYCOM_ACCOUNT_STOP = /\bPaycom at \S+ (?:asks you to create an account|asks for a verification code)\b/i;
 
 export function stopReasonCategory(label: string): BlockerCategory {
   if (SAFEGUARD.test(label) || RATE_LIMITED.test(label)) return "site-safeguard";
-  return CANDIDATE_STOP.test(label) || SIGN_IN_STOP.test(label) ? "needs-candidate" : "needs-fix";
+  return CANDIDATE_STOP.test(label) || SIGN_IN_STOP.test(label) || PAYCOM_ACCOUNT_STOP.test(label) ? "needs-candidate" : "needs-fix";
 }
 
 /** Track 129: a site that rate-limited the agent's browser (HTTP 429, too many requests) is a site safeguard, never worked around. */

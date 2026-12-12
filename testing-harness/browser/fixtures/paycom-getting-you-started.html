@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Robotics Software Intern - Fixture Robotics Careers</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  header { display: flex; gap: 8px; padding: 8px 16px; border-bottom: 1px solid #ccc; }
+  main { padding: 16px; }
+  .overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); display: flex; align-items: center; justify-content: center; }
+  .dialog { background: #fff; width: 420px; padding: 16px 24px; position: relative; }
+  .dialog label { display: block; margin-top: 8px; }
+  .dialog input { display: block; width: 100%; box-sizing: border-box; }
+  .continue { display: block; width: 100%; margin-top: 16px; background: #222; color: #fff; padding: 8px; }
+  .close { position: absolute; top: 8px; right: 8px; }
+  .cookies { position: fixed; left: 0; right: 0; bottom: 0; background: #eee; padding: 8px 16px; display: flex; gap: 8px; align-items: center; }
+  .hidden-apply { display: none; }
+  .invisible-captcha { visibility: hidden; position: absolute; top: 0; left: 0; }
+</style>
+</head>
+<body>
+  <!--
+    Track 229: a fictional Paycom posting for the fictional employer "Fixture Robotics", served for
+    https://paycomonline.net/v4/ats/web.php/portal/0123456789abcdef0123456789abcdef/jobs/1000001 (any query).
+    fixture: modelled 2026-12-12. Captured 2026-11-28 from Roto's stop captures (run <run id>): the header buttons
+    (Careers, Sign In, Create Account), the Apply button's data-testid and its hidden twin, the cookie banner's text, the
+    two invisible hCaptcha frames, the "Getting You Started" heading and sentence, the four labels with a starred span,
+    the inputs' markup (type="text", autocomplete="new-password", required, id/name/data-testid), and the
+    "Continue To Application" button's markup. Modelled: the dialog container and every page after Continue To
+    Application, chosen by the query `after=form|password|code|captcha|stuck` (default form). No real name or value appears here.
+    window.__paycom records the clicks and the four values at the Continue click.
+  -->
+  <header>
+    <button type="button" data-testid="button" id="careers"><span><span>Careers</span></span></button>
+    <button type="button" data-testid="button" id="header-sign-in"><span><span>Sign In</span></span></button>
+    <button type="button" data-testid="button" id="header-create"><span><span>Create Account</span></span></button>
+  </header>
+  <main id="main">
+    <h1>Robotics Software Intern</h1>
+    <button type="button" data-testid="Apply-loadingbutton" id="apply"><span><span>Apply</span></span></button>
+    <button type="button" data-testid="Apply-loadingbutton" class="hidden-apply"><span><span>Apply</span></span></button>
+    <p>Fixture Robotics builds small rovers. Interns write robot software in Python and C++ for a summer.</p>
+  </main>
+  <iframe src="https://newassets.hcaptcha.com/captcha/v1/fixture/static/hcaptcha.html" title="hCaptcha" width="0" height="0" style="border:0"></iframe>
+  <div class="invisible-captcha"><iframe src="https://newassets.hcaptcha.com/captcha/v1/fixture/static/hcaptcha.html" title="hCaptcha" width="300" height="150"></iframe></div>
+  <div class="cookies" id="cookies">
+    <span>This website uses cookies to ensure you get the best experience on our website.</span>
+    <button type="button" id="accept-cookies">Accept Cookies</button>
+    <button type="button" id="close-cookies" aria-label="close">X</button>
+  </div>
+  <script>
+    (function () {
+      var after = new URLSearchParams(location.search).get("after") || "form";
+      var state = { continueClicks: 0, signInClicks: 0, createClicks: 0, closeClicks: 0, acceptCookieClicks: 0, closeCookieClicks: 0, submitClicks: 0, values: null };
+      window.__paycom = state;
+      document.getElementById("header-sign-in").addEventListener("click", function () { state.signInClicks += 1; });
+      document.getElementById("header-create").addEventListener("click", function () { state.createClicks += 1; });
+      document.getElementById("accept-cookies").addEventListener("click", function () { state.acceptCookieClicks += 1; document.getElementById("cookies").remove(); });
+      document.getElementById("close-cookies").addEventListener("click", function () { state.closeCookieClicks += 1; document.getElementById("cookies").remove(); });
+
+      function field(id, text) {
+        return '<label for="' + id + '">' + text + '<span>*</span></label>'
+          + '<input autocomplete="new-password" id="' + id + '" name="' + id + '" required="" type="text" tabindex="0" data-testid="' + id + '">';
+      }
+      function value(id) { var element = document.getElementById(id); return element ? element.value : null; }
+
+      document.getElementById("apply").addEventListener("click", function () {
+        if (document.getElementById("gys")) return;
+        var overlay = document.createElement("div");
+        overlay.className = "overlay";
+        overlay.id = "gys";
+        overlay.innerHTML = '<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="gys-title">'
+          + '<button type="button" class="close" id="gys-close" aria-label="close">×</button>'
+          + '<div id="gys-body"><h2 id="gys-title">Getting You Started</h2>'
+          + '<p>Save your application, receive urgent messages from recruiters and track your application status with an account.</p>'
+          + field("firstName", "Legal First Name") + field("lastName", "Legal Last Name") + field("email", "Email Address") + field("confirmEmail", "Confirm Email")
+          + '<button type="button" data-testid="button" class="continue" id="gys-continue"><span><span>Continue To Application</span></span></button>'
+          + '<p>Already have an account? <button type="button" data-testid="button" id="gys-sign-in"><span><span>Sign In</span></span></button></p>'
+          + '<p>Don\'t have an account yet? <button type="button" data-testid="button" id="gys-create"><span><span>Create Account</span></span></button></p>'
+          + '<p>powered by paycom</p></div></div>';
+        document.body.appendChild(overlay);
+        document.getElementById("gys-close").addEventListener("click", function () { state.closeClicks += 1; overlay.remove(); });
+        document.getElementById("gys-sign-in").addEventListener("click", function () { state.signInClicks += 1; });
+        document.getElementById("gys-create").addEventListener("click", function () { state.createClicks += 1; });
+        document.getElementById("gys-continue").addEventListener("click", function () {
+          state.continueClicks += 1;
+          state.values = { firstName: value("firstName"), lastName: value("lastName"), email: value("email"), confirmEmail: value("confirmEmail") };
+          setTimeout(function () {
+            var body = document.getElementById("gys-body");
+            if (after === "form") {
+              overlay.remove();
+              document.getElementById("main").innerHTML = '<h1>Contact Information</h1><form id="application">'
+                + '<label for="app-first">First Name</label><input id="app-first" name="app-first" type="text" required>'
+                + '<label for="app-last">Last Name</label><input id="app-last" name="app-last" type="text" required>'
+                + '<label for="app-email">Email</label><input id="app-email" name="app-email" type="email" required>'
+                + '<label for="app-phone">Phone Number</label><input id="app-phone" name="app-phone" type="tel" required>'
+                + '<button type="submit">Submit Application</button></form>';
+              document.getElementById("application").addEventListener("submit", function (event) { event.preventDefault(); state.submitClicks += 1; });
+            } else if (after === "password") {
+              body.innerHTML = '<h2 id="gys-title">Create Account</h2>'
+                + '<label for="password">Password</label><input id="password" name="password" type="password">'
+                + '<label for="confirmPassword">Confirm Password</label><input id="confirmPassword" name="confirmPassword" type="password">'
+                + '<button type="button" id="create-account">Create Account</button>';
+            } else if (after === "code") {
+              body.innerHTML = '<h2 id="gys-title">Verify Your Email</h2>'
+                + '<label for="verificationCode">Verification Code</label><input id="verificationCode" name="verificationCode" type="text">'
+                + '<button type="button" id="verify">Verify</button>';
+            } else if (after === "captcha") {
+              var frame = document.createElement("iframe");
+              frame.src = "https://newassets.hcaptcha.com/captcha/v1/fixture/static/hcaptcha.html#challenge";
+              frame.title = "hCaptcha challenge";
+              frame.width = "400";
+              frame.height = "580";
+              frame.style.position = "fixed";
+              frame.style.top = "10px";
+              frame.style.left = "10px";
+              document.body.appendChild(frame);
+            } else if (after === "stuck") {
+              var alert = document.createElement("p");
+              alert.setAttribute("role", "alert");
+              alert.textContent = "Something went wrong. Please try again.";
+              body.appendChild(alert);
+            }
+          }, 500);
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -4,6 +4,7 @@ import { icimsAccountSteps, type IcimsAccountSteps } from "./ats/icims-account";
 import { icimsApplicationSteps, type IcimsApplicationSteps } from "./ats/icims-application";
 import { passJobviteConsent, type JobviteConsentOutcome } from "./ats/jobvite-consent";
 import { oracleApplySteps, type OracleApplySteps } from "./ats/oracle-apply";
+import { paycomStartSteps, type PaycomStartSteps } from "./ats/paycom-start";
 import { smartRecruitersOneClickSteps, type SmartRecruitersOneClickSteps } from "./ats/smartrecruiters-oneclick";
 import { createCandidateReads } from "./candidate-reads";
 import { rejectCookieConsent } from "./cookie-consent";
@@ -22,7 +23,8 @@ import { STEP_NEXT_MARK, tagStepNextIn } from "./stepped-form";
  * steps (stepped-form.ts), (Track 115) iCIMS's application behind the
  * account step, read in its content frame (ats/icims-application.ts), and
  * (Track 210) SmartRecruiters' one-click application
- * (ats/smartrecruiters-oneclick.ts).
+ * (ats/smartrecruiters-oneclick.ts), and (Track 229) Paycom's "Getting You
+ * Started" step (ats/paycom-start.ts).
  */
 export type ApplicationPage = BrowserPage & {
   icims: IcimsAccountSteps;
@@ -31,6 +33,8 @@ export type ApplicationPage = BrowserPage & {
   /** Track 210: SmartRecruiters' one-click application (ats/smartrecruiters-oneclick.ts). */
   smartRecruitersOneClick: SmartRecruitersOneClickSteps;
   oracle: OracleApplySteps;
+  /** Track 229: Paycom's Getting You Started step (ats/paycom-start.ts). */
+  paycom: PaycomStartSteps;
   jobviteConsent(choose: (options: string[]) => string | null): Promise<JobviteConsentOutcome>;
   /** Walks toward the application form (reject cookies, guest, Apply, manual, continue; at most four entries). */
   advanceToApplicationForm(): Promise<NavigationOutcome>;
@@ -60,6 +64,7 @@ export function createApplicationPage(page: Page): ApplicationPage {
     ),
     smartRecruitersOneClick: smartRecruitersOneClickSteps(page, (mark) => base.setSubmitMark?.(mark)),
     oracle: oracleApplySteps(page, reads),
+    paycom: paycomStartSteps(page, reads),
     jobviteConsent: (choose) => passJobviteConsent(page, choose, { reads }),
     useCandidateReads: () => {
       reads.solvedWidgetsClear = true;
@@ -102,6 +107,10 @@ export function hasIcimsSteps(page: BrowserPage): page is BrowserPage & { icims:
 
 export function hasOracleSteps(page: BrowserPage): page is BrowserPage & { oracle: OracleApplySteps } {
   return "oracle" in page;
+}
+
+export function hasPaycomSteps(page: BrowserPage): page is BrowserPage & { paycom: PaycomStartSteps } {
+  return "paycom" in page;
 }
 
 export function hasJobviteConsent(page: BrowserPage): page is BrowserPage & { jobviteConsent(choose: (options: string[]) => string | null): Promise<JobviteConsentOutcome> } {
