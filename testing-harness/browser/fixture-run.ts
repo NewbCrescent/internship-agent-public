@@ -650,6 +650,29 @@ async function main(): Promise<void> {
     }
   }
 
+  // Track 237: Salesforce's heading is observed, but both section structures are modelled because no DOM was captured.
+  for (const variant of ["education=required&fos=required", "sections=aria&education=required&fos=required"]) {
+    const tab = await launched.newPage();
+    await tab.goto(`${workdayUrl}?${variant}`);
+    const adapter = createWorkdayPage(tab);
+    await adapter.enterApplication();
+    const walk = await walkWorkdayApplication(adapter, planWorkday, { mode: "fill", history: historyOptions }).catch(threw(`required education (${variant})`));
+    if (!walk) continue;
+    const state = await fixtureState(tab);
+    const [row] = state.education;
+    const educationPauses = walk.pauses.filter((pause) => pause.status === "open" && /education|formField-(?:school|degree|fieldOfStudy|firstYearAttended|lastYearAttended)/i.test(`${pause.fieldId} ${pause.question}`));
+    if (walk.outcome !== "review" || state.education.length !== 1 || row?.school !== "University of California, Berkeley" ||
+      row.field !== "Computer Science" || row.fromY !== "2025" || row.toY !== "2028" || highSchoolRows(state.education).length || educationPauses.length) {
+      failures.push(`workday required education (${variant}): expected Review with one college and saved field and years, got ${walk.outcome} (${JSON.stringify(state.education)}; ${openPauses(walk)})`);
+    }
+  }
+  const extendedTab = await launched.newPage();
+  await extendedTab.goto(`${workdayUrl}?education=extended&fos=required`);
+  const extendedAdapter = createWorkdayPage(extendedTab);
+  await extendedAdapter.enterApplication();
+  await walkWorkdayApplication(extendedAdapter, planWorkday, { mode: "fill", history: historyOptions }).catch(threw("extended education heading"));
+  if ((await fixtureState(extendedTab)).education.length) failures.push("workday extended education heading: unrelated heading claimed as education");
+
   // Synthetic copy of the lists micron.wd1 offered on 2026-11-25 (run <run id>): a B.A. takes the one general
   // "Bachelor's Level Degree", and "Computer Science" the one field differing only by a plural ending.
   const micronTab = await launched.newPage();

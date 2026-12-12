@@ -13,6 +13,8 @@ fixture: captured 2026-12-12 (label and option list copied from the three runs' 
 fixture: modelled (the regression tests' saved answers are fictional and cover every value; how Pinpoint's react-select takes the chosen option on the live page)
 Resolved once a live pass or the stop re-check settles the three IDT stops from the saved answer.
 
+Live-confirmed 2026-12-12: re-read IDT runs <run id>, <run id>, and <run id> all chose `eeo_veteran_status` from the saved self-identification answer (`Your saved voluntary self-identification answer matches one of the offered options`), with no veteran-status pause remaining.
+
 ## Refuted causes
 
 - The option wording ("Protected Veteran", "… listed") matches no tier or two tiers. Evidence: Track 233 planner replay of the recorded options under the label "Veteran Status" with the matcher at <run id> matched exactly one option for the saved answer (count only printed).

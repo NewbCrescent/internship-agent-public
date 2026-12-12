@@ -77,7 +77,7 @@ const LABELS = {
 /**
  * Tags the history sections and their row panels on the current step; returns the row count per section.
  * A section is Workday's `role="group"` labelled (`aria-labelledby`) "Work Experience" or "Education" (or
- * "Schools Attended", Track 184), else
+ * "Schools Attended", Track 184, or "Education (Required)", Track 237), else
  * its `workExperienceSection` / `educationSection` marker, else the nearest ancestor of its heading holding an
  * Add (Workday's `add-button`, or a button reading Add or Add Another). One element is never taken for both
  * sections (employer-e.wd5, 2026-11-25: every row "was not added" while no other field of the step was read).
@@ -89,7 +89,7 @@ async function tagSections(page: Page): Promise<Record<Kind, number | null>> {
     const specs: Array<[string, string, RegExp]> = [
       ["work", "workExperienceSection", /^work experience$/i],
       // (Track 184) NCR Voyix titles its Education section "Schools Attended" (run <run id>'s screencast, 2026-12-05).
-      ["education", "educationSection", /^(?:education|schools? attended)$/i]
+      ["education", "educationSection", /^(?:education(?:\s*\(\s*required\s*\))?|schools? attended)$/i]
     ];
     const text = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ").trim();
     const isAdd = (button: Element) => button.getAttribute("data-automation-id") === "add-button" || /^add(?: another)?$/i.test(text(button));

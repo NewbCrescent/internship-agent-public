@@ -23,7 +23,7 @@ The technical note is docs/technical/10-candidate-memory-policy/143 (Track 226).
 Correct holds (the candidate answers them): Tinder's office choice, PatientPoint's blank-field degree question, and Trimble's export-control question.
 
 Open:
-- Salesforce <run id>: needs evidence. `tagSections` found no education section on My Experience (the Track 184 class), and the run's traces are gone. Manager action: continue or retry the run with its trace kept (`pnpm run:evidence --run <id>`) to capture the education section's title and markup; a follow-up track then extends `tagSections`.
+- Salesforce <run id>: fresh run <run id>'s screencast shows "Education (Required)" and Field of Study and From / To year fields; no DOM snapshot was captured. Track 237 extends the title matcher and adds modelled regressions; live confirmation remains open in `a-workday-education-required-heading-may-hide-saved-history.md`.
 - Trimble <run id>: continue or restart the run so its page is re-read with the whole text, or cancel it if job <run id> duplicates <run id>. Candidate question (a statement of fact, never inferred): "Do you hold citizenship of any country other than the United States (dual citizenship)?" (Trimble runs <run id>, <run id>, <run id>, <run id>).
 
 Regressions: `testing-harness/agent/held-question-corpus-track226.test.ts` (semantic-question-mapping), `testing-harness/agent/saved-answers-unused-track226.integration.test.ts` (memory-resolution), `testing-harness/browser-worker/saved-answers-unused-track226.test.ts` (browser-worker-contracts), all registered through `testing-harness/manifest.d/track-226.mjs`, and `testing-harness/domain/saved-fact-holds-track226.test.ts` (`pnpm test:domain`).

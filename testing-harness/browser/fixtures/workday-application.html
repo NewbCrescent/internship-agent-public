@@ -147,7 +147,10 @@
     const ariaSections = params.get("sections") === "aria";
     // (Track 184) ?education=schools, modelled on NCR Voyix run <run id>'s screencast, 2026-12-05 (no DOM captured): the
     // Education section is titled "Schools Attended" and its rows "Schools Attended <n>".
-    const educationTitle = params.get("education") === "schools" ? "Schools Attended" : "Education";
+    // Track 237: Salesforce run <run id> showed "Education (Required)"; its DOM was not captured, so the structure is modelled.
+    const educationTitle = params.get("education") === "schools" ? "Schools Attended" :
+      params.get("education") === "required" ? "Education (Required)" :
+      params.get("education") === "extended" ? "Education (Required) Details" : "Education";
     // (Track 157) ?source=same-name: modelled on swib.wd12 (its five captured source categories) and the eversource.wd1 /
     // generalmotors.wd5 pauses of 2026-12-01/02: each category opens a sub-list whose only option carries the category's
     // own name (assumed: no capture of a sub-list survived). ?source=empty: a category that opens nothing and keeps no choice.

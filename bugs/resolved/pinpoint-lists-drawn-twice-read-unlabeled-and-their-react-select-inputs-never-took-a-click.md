@@ -20,6 +20,8 @@ Pending live verification: a fresh run (retry) of the three IDT runs; their stor
 
 fixture: captured 2026-12-11 (markup from a read-only headless render of the live public form; the list behaviour and the placeholder covering the input are modelled)
 
+Live-confirmed 2026-12-12: re-read IDT runs <run id>, <run id>, and <run id> read State (`addressRegion`) and all Pinpoint lists with their labels and options and chose `addressRegion`, `how_heard`, `us_citizen`, `military_service_ever`, `security_clearance_eligible`, `willing_to_relocate`, `eeo_gender`, `eeo_race_ethnicity`, `eeo_disability_status`, and `eeo_veteran_status` cleanly (no "Unlabeled select control" pauses).
+
 ## Refuted causes
 
 - The State list has no label on the page. Evidence: the 2026-12-11 capture shows `<label class="external-form__label external-form__label--required">State</label>` in the list's own block.

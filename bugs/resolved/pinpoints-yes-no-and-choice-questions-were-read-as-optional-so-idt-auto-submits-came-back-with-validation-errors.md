@@ -39,6 +39,8 @@ The fresh runs will pause for the candidate on the Disclosure, the former and cu
 Three IDT jobs meet the default per-company cap of 2 automatic applications per term.
 Resolved once a live IDT run reads these questions as required and the three runs are reopened.
 
+Live-confirmed 2026-12-12: runs <run id>, <run id>, and <run id> were reopened as not submitted at 15:54Z (`--reopen-unsubmitted`); re-read runs <run id>, <run id>, and <run id> (15:56Z–16:00Z) read Pinpoint's required questions with their titles, accepted data consent (`(Required) Allow us to process your personal information.`) under `ACCEPT_DATA_CONSENT=1`, signed the accuracy certification (`I certify that my answers on this application are true and complete ... — I certify`) under `SIGN_ATTESTATIONS=1`, and paused (`paused-needs-input`) on the genuine candidate questions (former/current IDT employee, Mandatory Disclosure of Prior or Current Federal Government Employment, security clearance denied/suspended/revoked, open security incident report).
+
 ## Refuted causes
 
 - The two questions were never read as fields. Evidence: run <run id>'s decisions_json lists `…_6_text_answer` and `…_22_text_answer` as select fields skipped as optional.

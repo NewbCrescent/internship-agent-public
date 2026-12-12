@@ -22,6 +22,8 @@ Pending live verification: a retry of the three IDT runs (their other stops name
 
 fixture: captured 2026-12-11 (the stored pause labels and options of the four runs, read read-only; the tests use a fictional company and dates)
 
+Live-confirmed 2026-12-12: IDT runs <run id>, <run id>, and <run id> all chose `willing_to_relocate` (`country:US`) on Pinpoint's relocation statement list; Axon run <run id> settled `"Are you able to work full-time on-site (Seattle or Boston)?"` (`status: answered`); Mercury run <run id> holds `"Are you available to start the internship on May 10th, 2027..."` as `heldByRule: true`.
+
 ## Refuted causes
 
 - The relocation question's other parts (the commuting condition, the office) held it. Evidence: relocationQuestionParts reads 'If you do not currently live within commuting distance …' as the Track 83 conditional form and the pause text is the planner's 'not among the options', not a part hold.
