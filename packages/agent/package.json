@@ -42,6 +42,7 @@
     "test:span": "vitest --root ../.. run testing-harness/agent/span-eval.test.ts",
     "test:span:local": "vitest --root ../.. run testing-harness/agent/span-answering.integration.test.ts",
     "test:missing-info:local": "vitest --root ../.. run testing-harness/agent/missing-basis.integration.test.ts",
+    "test:track219:local": "vitest --root ../.. run testing-harness/agent/held-questions-track219.integration.test.ts",
     "test:profile-coursework": "vitest --root ../.. run testing-harness/agent/profile-coursework.integration.test.ts",
     "test:profile-address": "vitest --root ../.. run testing-harness/agent/profile-address.integration.test.ts",
     "test:profile-entries": "vitest --root ../.. run testing-harness/agent/profile-entries.integration.test.ts",

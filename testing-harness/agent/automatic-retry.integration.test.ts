@@ -118,7 +118,7 @@ import { savedAnswerEventDetail } from "../../packages/agent/src/pause-recheck";
 import { runQuestionsRecheckCommand } from "../../packages/agent/src/run-answer";
 import { evaluateMail, mailEventDetail, type AppliedJob, type MailHeader } from "../../packages/agent/src/mail-outcomes";
 import { scanUids, type MailContext, type MailSession, type MailSessionFactory } from "../../packages/agent/src/mail-watch";
-import { checkPendingSubmissionReceipts } from "../../packages/agent/src/submission-receipts";
+import { checkPendingSubmissionReceipts, checkSubmissionReceipt } from "../../packages/agent/src/submission-receipts";
 import {
   DISABLED_CLICK_TEXT, judgeSubmitCapture, NEVER_TAKEN_TEXT, SUBMIT_DISABLED_NOTE_PREFIX, WORKDAY_NOT_REVIEW_NOTE
 } from "../../packages/agent/src/unsubmitted-evidence";
@@ -3930,6 +3930,100 @@ describe("Track 189: a Workday submit that ends in a navigation error", () => {
     expect(await runRetryCommand(["--run", ref], plain.deps)).toBe(0);
     expect(plain.lines).toContainEqual(expect.stringMatching(new RegExp(`^skipped ${ref} .*\\(its submission was approved, so it may have reached the site\\.\\)$`)));
     expect(current(database, run).status).toBe("failed");
+    database.close();
+  });
+});
+
+/**
+ * Track 224: the three Workday possible submissions of 2026-12-11 (fixture: modelled on the KLA- and NVIDIA-shaped
+ * receipts; fictional "QLX" at the 3-character tenant "qlx" and "Fixture Nova" at "fxnova"), recorded as the old code
+ * left them: failed with the navigation note, held as possible submissions.
+ */
+describe("Track 224: Workday receipts for the three possible submissions", () => {
+  const NAVIGATION_NOTE = "Automatic submission failed: page.evaluate: Execution context was destroyed, most likely because of a navigation";
+  const QLX_SOFTWARE_URL = "https://qlx.wd1.myworkdayjobs.com/Search/job/Fixture-City/Software-Applications-Engineering-Intern_2600001-1";
+  const QLX_ROBOTICS_URL = "https://qlx.wd1.myworkdayjobs.com/UR/job/Fixture-City/Engineering-AI-Analytics-for-Robotics-Intern_2600002";
+  const NOVA_URL = "https://fxnova.wd5.myworkdayjobs.com/FixtureNovaCareers/job/US-CA-Fixture-City/Finance-AI-Engineering-Intern---Summer-2027_JR0001234";
+
+  /** A failed Workday submit with the navigation note, its job renamed to the posting's company and title. */
+  function workdaySubmit(database: DatabaseSync, input: { seed: string; company: string; title: string; applicationUrl: string }): BrowserRun {
+    const run = failedSubmit(database, { company: input.seed, applicationUrl: input.applicationUrl, atsKind: "workday" });
+    database.prepare("UPDATE jobs SET company_name = ?, title = ? WHERE id = ?").run(input.company, input.title, run.jobId);
+    logApplicationEvent(database, { jobId: run.jobId, fromStatus: "APPLYING", toStatus: "APPLYING", detail: NAVIGATION_NOTE });
+    return run;
+  }
+
+  function threeRuns(database: DatabaseSync, dataDir: string) {
+    const software = workdaySubmit(database, { seed: "QLX Software", company: "QLX", title: "Software Applications Engineering Intern", applicationUrl: QLX_SOFTWARE_URL });
+    const robotics = workdaySubmit(database, { seed: "QLX Robotics", company: "QLX", title: "Engineering AI Analytics for Robotics Intern", applicationUrl: QLX_ROBOTICS_URL });
+    const nova = workdaySubmit(database, { seed: "Fixture Nova", company: "Fixture Nova", title: "Finance AI Engineering Intern - Summer 2027", applicationUrl: NOVA_URL });
+    refreshApplicationHolds(database, dataDir);
+    for (const run of [software, robotics, nova]) {
+      expect(storedActiveHolds(database, run.jobId)).toEqual([{ runId: run.id, reason: "possible-submission" }]);
+    }
+    return { software, robotics, nova };
+  }
+
+  const after = (run: BrowserRun, seconds: number) => new Date(Date.parse(run.submissionApprovedAt!) + seconds * 1_000);
+  function receipts(runs: { software: BrowserRun; robotics: BrowserRun; nova: BrowserRun }): FakeMessage[] {
+    return [
+      {
+        fromAddress: "noreply@workday.qlx.example", fromName: "QLX Careers", subject: "Thank you for your application!", receivedAt: after(runs.software, 40),
+        body: "Dear Sam, Thank you for applying to our Software Applications Engineering Intern position, 2600001-1. We will review your application and contact you if your qualifications match our needs."
+      },
+      {
+        fromAddress: "fxnova@myworkday.com", fromName: "Fixture Nova", subject: "Thank you for your interest in Fixture Nova", receivedAt: after(runs.nova, 40),
+        body: "Dear Sam, your application for the JR0001234 Finance AI Engineering Intern - Summer 2027 role has been received. We will review it and contact you about next steps."
+      },
+      {
+        fromAddress: "noreply@workday.qlx.example", fromName: "QLX Careers", subject: "Thank you for your application!", receivedAt: after(runs.robotics, 50),
+        body: "Dear Sam, Thank you for applying to our Engineering AI Analytics for Robotics Intern position, 2600002. We will review your application and contact you if your qualifications match our needs."
+      }
+    ];
+  }
+
+  it("marks each run submitted from its own receipt in one pass check, two of them in one thread", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track224-");
+    const runs = threeRuns(database, dataDir);
+    const box = fakeMailbox(receipts(runs));
+    const checked = await checkPendingSubmissionReceipts({ database, dataDir, connect: box.connect });
+    const byRun = (a: { runId: string }, b: { runId: string }) => a.runId.localeCompare(b.runId);
+    expect({ ...checked, confirmed: [...checked.confirmed].sort(byRun) }).toEqual({
+      pending: 3, mailbox: "checked",
+      confirmed: [runs.software, runs.robotics, runs.nova]
+        .map((run) => ({ jobId: run.jobId, runId: run.id, confirmation: RECEIPT_CONFIRMATION_TEXT })).sort(byRun)
+    });
+    for (const run of [runs.software, runs.robotics, runs.nova]) {
+      const stored = getBrowserRun(database, run.id)!;
+      expect(stored.status).toBe("submitted");
+      expect(stored.confirmationText).toBe(RECEIPT_CONFIRMATION_TEXT);
+      expect(statusOf(database, run.jobId)).toBe("SUBMITTED");
+      expect(storedActiveHolds(database, run.jobId)).toEqual([]);
+    }
+    database.close();
+  });
+
+  it("pnpm mail:scan --receipt's single-run check records confirmed and marks that run submitted", async () => {
+    const database = disposableDatabase();
+    const dataDir = disposableDirectory("internship-agent-track224-");
+    const runs = threeRuns(database, dataDir);
+    const box = fakeMailbox(receipts(runs));
+    const check = await checkSubmissionReceipt({
+      runId: runs.software.id,
+      store: {
+        attempts: () => { refreshApplicationHolds(database, dataDir); return listApplicationReceiptAttempts(database); },
+        record: (attempt, result, proof, at) => recordApplicationReceipt(database, attempt, result, proof, attempt.attemptedAt, at)
+      },
+      connect: box.connect
+    });
+    expect(check).toEqual({ result: "confirmed", detail: null });
+    expect(getBrowserRun(database, runs.software.id)?.status).toBe("submitted");
+    expect(statusOf(database, runs.software.jobId)).toBe("SUBMITTED");
+    expect(storedActiveHolds(database, runs.software.jobId)).toEqual([]);
+    expect(getBrowserRun(database, runs.robotics.id)?.status).toBe("failed");
+    expect(statusOf(database, runs.robotics.jobId)).toBe("APPLYING");
+    expect(storedActiveHolds(database, runs.robotics.jobId)).toEqual([{ runId: runs.robotics.id, reason: "possible-submission" }]);
     database.close();
   });
 });

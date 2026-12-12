@@ -114,6 +114,7 @@ import {
   SubmissionCodeNotFound,
   SubmissionHeld,
   SubmissionNeedsInput,
+  SubmissionUnverified,
   traceArtifactsDir,
   traceSnapshotsWanted,
   unfilledPause,
@@ -205,7 +206,7 @@ import {
 } from "./base-resume-service";
 import { settleOracleResumeOnLoad } from "./oracle-attached-resume";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
-import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow } from "./candidate-service";
+import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow, savedHighestEducation } from "./candidate-service";
 import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
 import { citizenStatusListResolution } from "./work-authorization-wordings";
 import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy";
@@ -1002,6 +1003,7 @@ function plannerInputsFor(database: DatabaseSync, candidateId: string, candidate
     standing: standingPlannerInputs(candidate, input.standing),
     postingLocations: input.postingLocations,
     availability: reusableAvailabilityWindow(database),
+    highestEducation: savedHighestEducation(database, candidateId),
     // The candidate's rule (2026-11-26): high-school and every-school questions; a college end year comes only from the run's graduation answer.
     schools: {
       rows: planApplicationHistory({ entries: [], candidate, graduationDate: graduation?.date ?? null }).education
@@ -2557,7 +2559,7 @@ export async function submitBrowserRun(
     applicationRecord?: ApplicationRecordWriter | null;
     /** The company's pinned profile (the auto-submit path); a Workday walk that meets a transcript step on a default-pinned company stops instead of switching. */
     companyProfile?: ApplicationProfile | null;
-    /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms; Track 113: at least 2 minutes after the candidate's turn). */
+    /** Tests only: how long the submit waits for a confirmation (default 30 s, polling every 500 ms; Track 113: at least 2 minutes after the candidate's turn; Track 224: also bounds the Workday confirmation wait after Submit). */
     submitWait?: {
       timeoutMs?: number; pollMs?: number; afterCandidateTurnMs?: number; resubmitSettleMs?: number;
       /** (Track 151) Tests only: how long a disabled submit control is waited for before the run fails (default SUBMIT_ENABLE_WAIT_MS). */
@@ -2610,7 +2612,7 @@ export async function submitBrowserRun(
       ({ walk } = await continueWorkdayRun(database, run, {
         dataDir, openPage: options.openPage, renderPdf: options.renderPdf ?? renderHtmlToPdf, mode: "submit",
         account: options.workdayAccounts ? { runtime: options.workdayAccounts, mode: "sign-in" } : null,
-        lock: options.companyProfile ?? null, standing
+        lock: options.companyProfile ?? null, standing, confirmWait: options.submitWait
       }));
     } catch (error) {
       updateBrowserRun(database, runId, { status: "failed" });
@@ -3095,6 +3097,8 @@ async function continueWorkdayRun(
     /** The company's pinned profile on the auto-submit path; null on candidate-started steps. */
     lock: ApplicationProfile | null;
     standing: StandingConsentSettings;
+    /** Tests only: the Workday confirmation wait after Submit (default 30 s, polling every 500 ms; Track 224). */
+    confirmWait?: { timeoutMs?: number; pollMs?: number };
   }
 ): Promise<{ walk: WorkdayWalkResult; url: string; title: string }> {
   const posting = getJobPosting(database, run.jobId);
@@ -3127,9 +3131,21 @@ async function continueWorkdayRun(
   run.applicationProfile === "transcript" || usesTranscript(run.decisions), options.lock, reviewer, derivedAnswers);
   try {
     const target = { id: run.id, jobId: run.jobId };
-    const walk = await walkWorkdayWithEvidence(database, page, run.applicationUrl, context, options.mode, {
-      dataDir: options.dataDir, run: target, account: options.account
-    }, options.mode === "submit" ? readWorkdayConfirmation : undefined);
+    let walk: WorkdayWalkResult;
+    try {
+      walk = await walkWorkdayWithEvidence(database, page, run.applicationUrl, context, options.mode, {
+        dataDir: options.dataDir, run: target, account: options.account
+      }, options.mode === "submit" ? workdayConfirmationReader(run.id, options.confirmWait) : undefined);
+    } catch (error) {
+      // Track 224: the page after a Submit that read no confirmation is kept as local post-submit evidence (mode 600, never sent), without the account's email or password.
+      if (options.mode === "submit" && error instanceof SubmissionUnverified) {
+        await savePostSubmitEvidenceQuietly({
+          database, dataDir: options.dataDir, run: target, page, evidence: error.evidence,
+          secrets: workdayAccountSecrets(options.account, run.applicationUrl)
+        });
+      }
+      throw error;
+    }
     logStandingAcceptances(database, run.jobId, walk.decisions, run.decisions);
     // (Track 122) Evidence is saved whenever Workday showed errors, including a step a recovery round paused on.
     if (walk.outcome === "blocked" || walk.workdayErrors.length > 0) {
@@ -3225,19 +3241,40 @@ async function walkWorkdayWithEvidence(
   }
 }
 
-/** Workday confirms on the page after Submit; nothing counts as submitted without it. */
-async function readWorkdayConfirmation(page: WorkdayPage): Promise<string> {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    const body = await page.bodyText();
-    if (/application (has been |was )?submitted|thank you for (applying|your application)|successfully submitted|congratulations/i.test(body)) {
-      return body.replace(/\s+/g, " ").trim().slice(0, 2_000);
+/** Track 224: Workday's confirmation after Submit (it usually moves to Candidate Home or the job search page with "Congratulations! You have successfully applied…"). */
+const WORKDAY_CONFIRMATION = /application (has been |was )?submitted|thank you for (applying|your application)|successfully (submitted|applied)|congratulations/i;
+const WORKDAY_UNCONFIRMED_DETAIL = "Workday's Submit was clicked and no confirmation could be read on the page after it (Track 224), so the outcome waits for a receipt check.";
+
+/**
+ * Workday confirms on the page after Submit; nothing counts as submitted without it. Track 224: Submit moves the page to
+ * another one, so a read that fails while it does (Playwright's "Execution context was destroyed, most likely because of a
+ * navigation", or any other read error) never ends the wait; reads go on until the confirmation shows or the wait ends.
+ * A click whose page then shows no confirmation the agent can read is a possible submission (`SubmissionUnverified`, with
+ * the page captured as post-submit evidence), never a failure as if nothing was sent.
+ */
+function workdayConfirmationReader(runId: string, wait: { timeoutMs?: number; pollMs?: number } = {}): (page: WorkdayPage) => Promise<string> {
+  const timeoutMs = wait.timeoutMs ?? 30_000;
+  const pollMs = wait.pollMs ?? 500;
+  return async (page) => {
+    const deadline = Date.now() + timeoutMs;
+    let unreadable = false;
+    for (;;) {
+      let body = "";
+      try {
+        body = await page.bodyText();
+      } catch {
+        unreadable = true;
+      }
+      if (WORKDAY_CONFIRMATION.test(body)) return body.replace(/\s+/g, " ").trim().slice(0, 2_000);
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
-    if (Date.now() >= deadline) {
-      throw new Error("Submit was clicked but Workday showed no confirmation. Check the application on the site before retrying; the run is not marked submitted.");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
+    const seconds = Math.round(timeoutMs / 1_000);
+    throw new SubmissionUnverified(
+      `Workday's Submit was clicked, and ${unreadable ? "the page then moved on and" : "the page"} showed no confirmation the agent could read within ${seconds} second(s); the application may have been sent, so it is held as a possible submission until a receipt check finds the employer's receipt (pnpm mail:scan --receipt ${runId.slice(0, 8)}). It is never submitted again automatically, and the run is not marked submitted.`,
+      await capturePostSubmitEvidence(page, "unknown", { detail: WORKDAY_UNCONFIRMED_DETAIL })
+    );
+  };
 }
 
 /** Decisions whose field must still be on the page at submit. */

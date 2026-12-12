@@ -3,6 +3,7 @@ import {
   affirmativeOption,
   booleanOption,
   classifyStandingStatement,
+  isNamedSignatureDateLabel,
   isPrivacyReadQuestion,
   isSignatureDateLabel,
   isSignatureLabel,
@@ -109,7 +110,8 @@ export function standingFieldDecision(field: BrowserField, form: RecognizedForm,
   if ((field.kind === "date" || field.kind === "text") && noOptions && isSignatureDateLabel(field.label)) {
     // (Track 122) Workday's CC-305 Name/Date block is that form's signature: its date box takes today's local date under the
     // standing attestation setting, never another date.
-    const signed = isWorkdayDateSignedField(field.id) ||
+    // (Track 219) A label naming the candidate's or applicant's own signature date ("Candidate Signature Date") dates that signature itself.
+    const signed = isWorkdayDateSignedField(field.id) || isNamedSignatureDateLabel(field.label) ||
       form.fields.some((other) => other.id !== field.id && TYPED_KINDS.has(other.kind) && isSignatureLabel(other.label));
     if (standing.signAttestations && standing.today && signed) {
       return {

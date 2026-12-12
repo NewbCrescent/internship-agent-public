@@ -35,6 +35,7 @@ import {
   AUTO_SUBMIT_EVENT,
   autoSubmitBlockers,
   ORACLE_ATTACHED_RESUME_FIELD,
+  POSSIBLE_SUBMISSION_NOTE,
   ORACLE_CURRENT_RESUME_KEPT_REASON,
   ORACLE_OTHER_RESUME_KEPT_REASON,
   RESUME_MISSING_BLOCKER,
@@ -52,6 +53,7 @@ import {
   SubmissionNeedsInput,
   SubmissionRefused,
   SubmissionUnconfirmed,
+  SubmissionUnverified,
   SUBMIT_DISABLED_PREFIX,
   SUBMIT_TARGET_FIELD,
   SubmitControlDisabled,
@@ -3016,6 +3018,79 @@ describe("retrying a browser run", () => {
       database.close();
     });
 
+    /**
+     * Track 224 (fixture: modelled on run trace <run id> of 2026-12-11 and the Workday confirmation text captured on
+     * 2026-12-03; fictional): after Submit the page moves on, so body reads fail with Playwright's navigation error until
+     * the new page (Candidate Home) is read, or never succeed.
+     */
+    const NAVIGATION_ERROR = "page.evaluate: Execution context was destroyed, most likely because of a navigation";
+    const navigatingBodyText = (clicks: { count: number }, after: "confirm" | "never") => {
+      let reads = 0;
+      return async () => {
+        if (clicks.count === 0) return "Review your application";
+        reads += 1;
+        if (after === "confirm" && reads > 2) return "Candidate Home My Applications Congratulations! You have successfully applied for this position. Thank you.";
+        throw new Error(NAVIGATION_ERROR);
+      };
+    };
+    function navigatingWorkday(clicks: { count: number }, after: "confirm" | "never") {
+      return { ...fakeWorkday({ submitted: clicks }), bodyText: navigatingBodyText(clicks, after) };
+    }
+    /** A candidate-approved Workday run awaiting its Submit, set up as in the test above. */
+    async function approvedWorkdayRun(database: DatabaseSync, dataDir: string): Promise<{ jobId: string; runId: string }> {
+      const jobId = workdayJob(database);
+      await advancePipeline({ database, dataDir, settings: { minFit: 0, autoApply: true }, voiceDrafter: null, openPage: async () => fakeWorkday() });
+      const run = database.prepare("SELECT id FROM browser_runs WHERE job_id = ?").get(jobId) as { id: string };
+      await answerRunPause(run.id, "My Information::formField-prev", "No", false, { database });
+      const continued = await continueBrowserRun(run.id, { database, dataDir, openPage: async () => fakeWorkday() });
+      expect(continued.run.status).toBe("awaiting-approval");
+      approveRunSubmission(run.id, undefined, { database });
+      return { jobId, runId: run.id };
+    }
+
+    it("reads Workday's confirmation on the page Submit moves to, through reads a navigation broke (Track 224)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const { jobId, runId } = await approvedWorkdayRun(database, dataDir);
+      const clicks = { count: 0 };
+      const submitted = await submitBrowserRun(runId, {
+        database, dataDir, submitWait: { timeoutMs: 2_000, pollMs: 1 }, openPage: async () => navigatingWorkday(clicks, "confirm")
+      });
+      expect(clicks.count).toBe(1);
+      expect(submitted.status).toBe("submitted");
+      expect(submitted.confirmationText).toContain("successfully applied");
+      expect(jobStatus(database, jobId)).toBe("SUBMITTED");
+      database.close();
+    });
+
+    it("holds a Workday Submit whose next page reads no confirmation as a possible submission, never as failed (Track 224)", async () => {
+      const database = disposableDatabase();
+      const dataDir = disposableDataDir();
+      const { jobId, runId } = await approvedWorkdayRun(database, dataDir);
+      const clicks = { count: 0 };
+      const attempt = submitBrowserRun(runId, {
+        database, dataDir, submitWait: { timeoutMs: 30, pollMs: 1 }, openPage: async () => navigatingWorkday(clicks, "never")
+      });
+      await expect(attempt).rejects.toBeInstanceOf(SubmissionUnverified);
+      const error = await attempt.catch((caught: unknown) => caught as Error);
+      expect(error.message).toMatch(/held as a possible submission/);
+      expect(error.message).toContain(`pnpm mail:scan --receipt ${runId.slice(0, 8)}`);
+      expect(error.message).not.toContain(NAVIGATION_ERROR);
+      expect(clicks.count).toBe(1);
+      const stored = getBrowserRuns(jobId, database).find((entry) => entry.id === runId)!;
+      expect(stored.status).toBe("failed");
+      expect(stored.submissionApprovedAt).not.toBeNull();
+      expect(stored.confirmationText).toBeNull();
+      expect(jobStatus(database, jobId)).toBe("APPLYING");
+      const evidence = (database.prepare("SELECT detail FROM application_events WHERE job_id = ? ORDER BY rowid").all(jobId) as Array<{ detail: string | null }>)
+        .map((row) => row.detail ?? "").filter((detail) => detail.startsWith("Post-submit evidence saved (unknown): applications/"));
+      expect(evidence).toHaveLength(1);
+      refreshApplicationHolds(database, dataDir);
+      expect(listApplicationHolds(database).filter((hold) => hold.jobId === jobId && hold.active === 1))
+        .toEqual([expect.objectContaining({ runId, reason: "possible-submission" })]);
+      database.close();
+    });
+
     it("pauses on each Workday error with the field's label, saves evidence, and fills the answer on continue", async () => {
       const database = disposableDatabase();
       const dataDir = disposableDataDir();
@@ -3853,6 +3928,28 @@ describe("retrying a browser run", () => {
           expect(eventDetails(database, jobId).filter((detail) => detail.startsWith(AUTO_SUBMIT_EVENT))).toHaveLength(1);
           expect(continueFailures(database, jobId)).toEqual([]);
           expect(everyRow(database)).not.toContain(saved);
+          database.close();
+        });
+
+        it("reports a pipeline Workday submit whose next page reads no confirmation under possibleSubmissions, not errors (Track 224)", async () => {
+          const database = disposableDatabase();
+          const dataDir = disposableDataDir();
+          const file = accountsFile();
+          const site = fakeSite("create", { accounts: new Map([[email, saved]]) });
+          const { jobId, run } = await answeredHeldWorkdayRun(database, dataDir, file, site);
+          saveBrowserSession(database, { site: siteKey, status: "signed_out", detail: "Seeded.", checkedAt: new Date().toISOString() });
+          const clicks = { count: 0 };
+          const second = await advancePipeline({
+            database, dataDir, settings: policyWith(file), voiceDrafter: null, submitWait: { timeoutMs: 30, pollMs: 1 },
+            openPage: async () => ({ ...fakeWorkday({ account: { site }, submitted: clicks }), bodyText: navigatingBodyText(clicks, "never") })
+          });
+          expect(second.errors).toEqual([]);
+          expect(second.submitted).toEqual([]);
+          expect(second.possibleSubmissions).toEqual([{ jobId, runId: run.id, reason: expect.stringContaining("held as a possible submission") }]);
+          expect(clicks.count).toBe(1);
+          expect(eventDetails(database, jobId).filter((detail) => detail.startsWith(POSSIBLE_SUBMISSION_NOTE))).toHaveLength(1);
+          expect(eventDetails(database, jobId).filter((detail) => detail.startsWith("Automatic submission failed"))).toEqual([]);
+          expect(getBrowserRuns(jobId, database).find((entry) => entry.id === run.id)?.status).toBe("failed");
           database.close();
         });
 

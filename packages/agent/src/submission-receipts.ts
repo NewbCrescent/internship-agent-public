@@ -15,7 +15,8 @@ import {
 import { MailboxUnavailable } from "./workday-verification-mail";
 
 /** Track 189: "thank you for your application" counts only when a period or exclamation mark follows on the same line (spaces allowed), as in Workday's "Thank You for Your Application!". */
-const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your (?:job )?application|your (?:job )?application (?:has been|was) received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|thank(?:s| you)(?: so much)? for your application(?=[^\S\r\n]*[.!])|your application is in(?=[,.!]))\b/i;
+// Track 224: Workday's 'your application for the <req> <title> role has been received' (NVIDIA-shaped); never after "once", "if", "after", "when", "until", "before", or "unless".
+const STRICT_RECEIPT = /\b(?:(?:we (?:have )?)?received your (?:job )?application|your (?:job )?application (?:has been|was) received|(?<!\b(?:once|if|after|when|until|before|unless) )your (?:job )?application for [^.!?\r\n]{1,200}? (?:has been|was) (?:successfully )?received|application (?:received|successfully submitted)|thank you for (?:submitting your application|applying for (?:the|our))|your application (?:has been |was )?(?:successfully submitted|submitted successfully)|thank(?:s| you)(?: so much)? for applying (?:to|with|for)|thank(?:s| you) for (?:your interest and )?your application (?:to|for|with)|thank(?:s| you)(?: so much)? for your application(?=[^\S\r\n]*[.!])|your application is in(?=[,.!]))\b/i;
 const NON_RECEIPT = /\b(?:verify (?:your )?(?:account|e-?mail)|verification code|activate your account|confirm your email|reset your password|application (?:is |was |has been )?(?:not (?:yet )?(?:received|submitted)|incomplete|unsubmitted)|(?:not|never|no|haven[’']t|hasn[’']t) (?:yet )?(?:received your (?:job )?application|application received|submitted)|(?:once|if|after) we (?:have )?received your (?:job )?application|finish (?:your|the) application|complete your application)\b/i;
 /** Track 183: subjects of Oracle's identity-code and unfinished-application mail (and their like) are never receipts, and their bodies are never read for one. */
 const NON_RECEIPT_SUBJECT = /\b(?:confirm your identity|continue (?:to apply|your (?:job )?application))\b/i;
@@ -52,15 +53,20 @@ function host(url: string | null): string {
  * An employer that sends its Workday receipts from its own domain, named like its Workday tenant (Track 163): the
  * sender's registrable label (hyphens dropped) equals the tenant (`atsTenant`, at least 4 characters) of the attempt's
  * source or application URL on a `myworkdayjobs.com` host. A label that only contains the tenant, or the reverse, does not count.
+ * Track 224: a 3-character tenant counts too when the company key (spaces and hyphens removed) is that same tenant and the
+ * sender is no free-mail, ATS, job-board, assessment, or scheduling domain (KLA at tenant "kla", mail from workday.kla.com).
  */
 function workdayTenantSender(domain: string, attempt: ApplicationReceiptAttempt): boolean {
   if (domain === "" || ATS_DOMAINS.some((known) => domainMatches(domain, known))) return false;
   const brand = registrableLabel(domain).replace(/[^a-z0-9]/g, "");
-  return brand.length >= 4 && [attempt.sourceUrl, attempt.applicationUrl].some((url) => {
+  const company = companyKey(attempt.companyName).replace(/[ -]/g, "");
+  // Track 224: a 3-character tenant counts only when the company is named the same (KLA at tenant "kla", mail from workday.kla.com), never on a free-mail, ATS, job-board, assessment, or scheduling domain.
+  const short = (tenant: string) => tenant.length === 3 && company === tenant && !NOT_EMPLOYER_DOMAINS.some((known) => domainMatches(domain, known));
+  return brand.length >= 3 && [attempt.sourceUrl, attempt.applicationUrl].some((url) => {
     // atsTenant reads tenants on other ATS hosts too, and none on myworkdaysite.com (its tenant is in the path).
     if (!url || !domainMatches(URL.parse(url)?.hostname.toLowerCase() ?? "", "myworkdayjobs.com")) return false;
     const tenant = atsTenant(url);
-    return tenant !== null && tenant.length >= 4 && tenant === brand;
+    return tenant !== null && tenant === brand && (tenant.length >= 4 || short(tenant));
   });
 }
 
@@ -155,10 +161,41 @@ function receiptHeaderAddressed(header: MailHeader, attempt: ApplicationReceiptA
  * evaluateSubmissionReceipt still confirms only when exactly one attempt has the best score across all attempts
  * (submitted and checklist ones included), so a receipt naming only the company confirms only when exactly one attempt
  * at that company came before it; two attempts there stay ambiguous, and a title or requisition match still wins.
+ * Track 224: a receipt that names a posting in its own words (`namedPostings`) gets no company-only score; it counts for an
+ * attempt only when the named posting is that attempt's title up to generic words, so a receipt for another posting at the
+ * same company never confirms the only attempt there.
  */
 const COMPANY_ONLY_SCORE = 0.5;
 
-function postingMatch(text: string, attempt: ApplicationReceiptAttempt): number {
+/** Track 224: wordings in which a receipt names the posting it is for ("applying to our <X> position", "your application for the <X> role"); a name never spans a comma, semicolon, or colon, and is at most 120 characters. */
+const NAMED_POSTING = [
+  /\bapplying (?:to|for) (?:our|the) ([^.!?,;:\r\n]{3,120}?) (?:position|role|job|opening)\b/gi,
+  /\byour (?:job )?application for (?:the |our )?([^.!?,;:\r\n]{3,120}?) (?:position|role|job|opening)\b/gi
+];
+/** Words a posting name carries that do not tell two postings apart (term, year, "intern", articles); requisition-shaped tokens are dropped too. */
+const GENERIC_POSTING_WORDS = new Set([
+  "intern", "interns", "internship", "internships", "co", "op", "coop", "summer", "fall", "spring", "winter", "autumn", "the", "a", "an",
+  "of", "for", "and", "in", "at", "to", "position", "role", "job", "program", "us", "usa", "remote", "hybrid", "onsite"
+]);
+/** Track 224 (reviewer): a captured name holding one of these words is a run-on clause ("applying to the team and we will … role"), not a posting name, and names no posting. */
+const CLAUSE_WORDS = new Set(["we", "you", "your", "our", "us", "i", "my", "they"]);
+
+function postingWords(text: string): Set<string> {
+  return new Set(words(text).split(" ").filter((word) => word !== "" && !GENERIC_POSTING_WORDS.has(word)
+    && !/^(?:19|20)\d\d$/.test(word) && !/^[a-z]{0,8}\d{4,}$/.test(word)));
+}
+
+/** The distinguishing words of each posting the receipt names (run-on clauses and empty sets dropped). */
+function namedPostings(raw: string): Array<Set<string>> {
+  return NAMED_POSTING.flatMap((pattern) => [...raw.matchAll(pattern)].map((match) => match[1] ?? ""))
+    .filter((name) => !words(name).split(" ").some((word) => CLAUSE_WORDS.has(word)))
+    .map(postingWords)
+    .filter((named) => named.size > 0);
+}
+
+const sameWords = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every((word) => b.has(word));
+
+function postingMatch(text: string, named: ReadonlyArray<Set<string>>, attempt: ApplicationReceiptAttempt): number {
   const requisition = [attempt.sourceUrl, attempt.applicationUrl].some((raw) => {
     const parsed = raw ? URL.parse(raw) : null;
     if (!parsed) return false;
@@ -170,7 +207,10 @@ function postingMatch(text: string, attempt: ApplicationReceiptAttempt): number 
   });
   if (requisition) return 2;
   const title = words(attempt.title);
-  return title.length >= 5 && hasPhrase(text, title) ? 1 : COMPANY_ONLY_SCORE;
+  if (title.length >= 5 && hasPhrase(text, title)) return 1;
+  const own = postingWords(attempt.title);
+  if (own.size > 0 && named.length > 0) return named.some((entry) => sameWords(entry, own)) ? 1 : 0;
+  return COMPANY_ONLY_SCORE;
 }
 
 export type ReceiptMatch = { attempt: ApplicationReceiptAttempt; result: "confirmed" | "ambiguous" | "truncated"; proofRef: string | null };
@@ -183,6 +223,7 @@ export function evaluateSubmissionReceipt(input: {
   const raw = `${header.subject}\n${input.body}`;
   if (NON_RECEIPT.test(raw) || !STRICT_RECEIPT.test(raw)) return [];
   const text = words(raw);
+  const named = namedPostings(raw);
   const domain = senderDomain(header.fromAddress);
   const from = words(header.fromName);
   const localPart = header.fromAddress.split("@")[0]?.toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -193,7 +234,7 @@ export function evaluateSubmissionReceipt(input: {
     const company = companyKey(attempt.companyName);
     const tenant = [attempt.sourceUrl, attempt.applicationUrl].some((url) => url && atsTenant(url) === localPart) || oracleTenantSender(header.fromAddress, attempt);
     return tenant || (company.length >= 3 && (hasPhrase(text, company) || hasPhrase(from, company)));
-  }).map((attempt) => ({ attempt, score: postingMatch(text, attempt) })).filter(({ score }) => score > 0);
+  }).map((attempt) => ({ attempt, score: postingMatch(text, named, attempt) })).filter(({ score }) => score > 0);
   const best = Math.max(0, ...plausible.map(({ score }) => score));
   const matched = plausible.filter(({ score }) => score === best).map(({ attempt }) => attempt);
   const result = input.truncated || input.body.length >= 20_000 || Buffer.byteLength(input.body) >= BODY_BYTES ? "truncated" : matched.length === 1 ? "confirmed" : "ambiguous";

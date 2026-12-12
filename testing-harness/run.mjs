@@ -2,9 +2,10 @@ import { readFile } from "node:fs/promises";
 import { constants } from "node:os";
 import { performance } from "node:perf_hooks";
 
-import { HARNESS_REPORT_SCHEMA_VERSION, suiteManifest, validateSuiteManifest } from "./manifest.mjs";
+import { HARNESS_REPORT_SCHEMA_VERSION } from "./manifest.mjs";
 import { changedPaths, normalizeCliArgs, selectChangedFeatures } from "./support/agent-workflow.mjs";
 import { inspectPrerequisites } from "./support/agent-preflight.mjs";
+import { loadSuiteManifest, sidecarSuiteSelection, suiteCommandArgs } from "./support/manifest-sidecars.mjs";
 import { enterGate } from "./support/gate-slots.mjs";
 import { spawnGroup } from "./support/process-group.mjs";
 
@@ -23,11 +24,12 @@ function parseArgs(argv) {
   return options;
 }
 
-function selectSuites(options, changedSelection) {
-  return suiteManifest.filter((suite) => {
+function selectSuites(suites, options, changedSelection) {
+  return suites.filter((suite) => {
     if (suite.tier === "benchmark") return false;
     if (options.feature && !suite.features.includes(options.feature)) return false;
-    if (changedSelection && !suite.features.some((feature) => changedSelection.features.includes(feature))) return false;
+    // Track 223: a changed sidecar test, or a changed sidecar that attaches tests to or defines a suite, selects that suite.
+    if (changedSelection && !suite.features.some((feature) => changedSelection.features.includes(feature)) && !changedSelection.suites.includes(suite.id)) return false;
     if (!options.tier) return true;
     if (options.tier === "local") return suite.tier === "fast" || suite.tier === "local";
     return suite.tier === options.tier;
@@ -42,13 +44,15 @@ let currentRun = null;
 function runSuite(suite, env) {
   const startedAt = performance.now();
   // Track 182: each suite runs in its own process group, so a timeout stops pnpm, its shell, the suite's runner and their children, not only pnpm.
-  const run = spawnGroup("pnpm", [suite.script], { env, timeoutMs: suite.timeoutMs, graceMs: SUITE_STOP_GRACE_MS });
+  const args = suiteCommandArgs(suite);
+  const run = spawnGroup("pnpm", args, { env, timeoutMs: suite.timeoutMs, graceMs: SUITE_STOP_GRACE_MS });
   currentRun = run;
   return run.done.then((outcome) => {
     currentRun = null;
     const result = {
       id: suite.id,
       script: suite.script,
+      ...(suite.sidecarTests?.length ? { sidecarTests: suite.sidecarTests } : {}),
       status: outcome.error ? "failed" : outcome.timedOut ? "timed_out" : outcome.code === 0 ? "passed" : "failed",
       exitCode: outcome.code,
       signal: outcome.signal,
@@ -71,14 +75,16 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
 try {
   const options = parseArgs(normalizeCliArgs(process.argv.slice(2)));
   const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
-  const manifestErrors = validateSuiteManifest(packageJson.scripts ?? {});
+  const scripts = packageJson.scripts ?? {};
+  const manifest = await loadSuiteManifest({ scripts });
+  const manifestErrors = manifest.errors;
   if (manifestErrors.length > 0) throw new Error(`Harness manifest is invalid:\n- ${manifestErrors.join("\n- ")}`);
   if (options.list) {
-    process.stdout.write(`HARNESS_MANIFEST ${JSON.stringify({ schemaVersion: HARNESS_REPORT_SCHEMA_VERSION, suites: suiteManifest })}\n`);
+    process.stdout.write(`HARNESS_MANIFEST ${JSON.stringify({ schemaVersion: HARNESS_REPORT_SCHEMA_VERSION, suites: manifest.suites })}\n`);
   } else {
     const paths = options.changed ? changedPaths(process.cwd()) : null;
-    const changedSelection = paths ? { paths, ...selectChangedFeatures(paths) } : null;
-    const suites = selectSuites(options, changedSelection);
+    const changedSelection = paths ? { paths, ...selectChangedFeatures(paths), suites: sidecarSuiteSelection(paths, manifest) } : null;
+    const suites = selectSuites(manifest.suites, options, changedSelection);
     if (suites.length === 0) throw new Error("No suites matched the selection.");
     const preflight = inspectPrerequisites(suites);
     if (preflight.errors.length > 0) throw new Error(`Harness preflight failed:\n- ${preflight.errors.join("\n- ")}`);
@@ -91,7 +97,7 @@ try {
       const gate = suite.tier === "browser"
         ? await enterGate({ label: `verify ${suite.id}`, noWait: options.noWait, prefix: "[testing-harness]", onSignal: (signal) => currentRun?.stop(signal) })
         : null;
-      process.stdout.write(`\n[testing-harness] ${suite.id}: pnpm ${suite.script}\n`);
+      process.stdout.write(`\n[testing-harness] ${suite.id}: pnpm ${suiteCommandArgs(suite).join(" ")}\n`);
       try {
         results.push(await runSuite(suite, gate?.env ?? process.env));
       } finally {

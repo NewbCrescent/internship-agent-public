@@ -112,6 +112,7 @@ The Missing info tab (Track 161, `04-dashboard-navigation/057-missing-info-tab-t
 The default dry run takes no lock and writes only the model cost rows; `--apply` writes the reviewed questions under the pipeline lock and leaves a run alone if it changed while it was checked.
 A run left alone because it changed is counted only as changed while checking, never in the derived, matched, or left counts (Track 166).
 Each pipeline pass also looks again, with the same review, at up to 8 held runs whose open tier B questions span answering left to the candidate against a basis version that has since changed (`passSpanRecheck`, Track 161).
+(Track 219) The same pass then also looks at held runs with an eligible open question that has no span record and no AI review note (`unreviewedSpanRuns`), such as one first found by a continue, leaving out a run whose timeline has an "AI review looked at" or "AI review could not run" line at or after its last update, so each such run is looked at once until it changes.
 `pnpm questions:span --report` reads the saved span records with no model call: counts by tier and outcome, refusing checks, verifier verdicts, possible false negatives, revocations, and the missing basis items.
 It is refused in manual checklist mode, when the AI review or span answering is turned off, or when no model is configured, and it prints labels, ids, keys, and counts, never an answer.
 

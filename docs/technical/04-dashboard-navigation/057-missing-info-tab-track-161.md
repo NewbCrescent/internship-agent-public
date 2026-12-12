@@ -12,6 +12,7 @@ A question answered for one application only says so and points to the Resume an
 The dashboard calls no model, as the answer inbox calls none.
 Held runs whose saved information changed since span answering asked them are found from their span records' basis version (`staleSpanRuns`): an open tier B asked record whose refusal depends on the basis and whose `basisVersion` differs from the current basis version for the run's context; records without a basis version are not counted.
 Each pipeline pass looks again at up to 8 of them, fewest open questions first, before its advance step (`passSpanRecheck` in `packages/agent/src/span-recheck.ts`, the same review as `pnpm questions:span --apply`), and logs one "Span answering: …" line of counts; it is off in manual checklist mode, with the AI review or span answering turned off, and when nothing changed.
+(Track 219) The pass also looks at held runs with a question the AI review never looked at (`unreviewedSpanRuns`), once until the run changes, while the tab's count of runs to look at again still counts only runs whose saved information changed.
 A run that changed while it was checked is counted only as changed while checking, never in the derived or left counts (Track 166).
 The tab says how many held applications the next pass will look at again.
 `pnpm questions:span --report` prints the same ranking (`missingBasisReportLines`), with a "fully unblocks" line under each item and "(no key)" for items grouped by text.

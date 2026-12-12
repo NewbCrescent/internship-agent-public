@@ -259,6 +259,7 @@ export class SubmissionUnconfirmed extends Error {
  * (`uncapturedSiteRun`): the page read as a confirmation, or the site then asked for an emailed code the agent cannot
  * enter there. Not a hold for the candidate: the run is failed with its approval kept and its evidence saved, so the
  * hold refresh holds it as a possible submission until a receipt check, and it is never submitted again automatically.
+ * (Track 224) Also a Workday Submit click after which no confirmation could be read on the page (Workday moves to another page after Submit), held the same way.
  */
 export class SubmissionUnverified extends SubmissionUnconfirmed {}
 

@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 
-import { suiteManifest, validateSuiteManifest } from "./manifest.mjs";
 import { normalizeCliArgs } from "./support/agent-workflow.mjs";
 import { inspectPrerequisites } from "./support/agent-preflight.mjs";
+import { loadSuiteManifest } from "./support/manifest-sidecars.mjs";
 
 const args = normalizeCliArgs(process.argv.slice(2));
 let feature = null;
@@ -12,8 +12,11 @@ for (let index = 0; index < args.length; index += 1) {
 }
 
 const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const suites = suiteManifest.filter((suite) => suite.tier !== "benchmark" && (!feature || suite.features.includes(feature)));
-const errors = validateSuiteManifest(packageJson.scripts ?? {});
+const scripts = packageJson.scripts ?? {};
+// Track 223: the merged manifest includes the sidecar files in testing-harness/manifest.d.
+const manifest = await loadSuiteManifest({ scripts });
+const suites = manifest.suites.filter((suite) => suite.tier !== "benchmark" && (!feature || suite.features.includes(feature)));
+const errors = [...manifest.errors];
 if (feature && suites.length === 0) errors.push(`Unknown feature: ${feature}`);
 const preflight = inspectPrerequisites(suites);
 errors.push(...preflight.errors);

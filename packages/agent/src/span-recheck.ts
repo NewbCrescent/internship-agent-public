@@ -26,7 +26,7 @@ import {
   type WorkspaceProfile
 } from "@internship-agent/domain";
 
-import { missingBasisReportLines, rankMissingBasisItems, spanReviewRequest, staleSpanRuns } from "./missing-basis";
+import { missingBasisReportLines, rankMissingBasisItems, spanReviewRequest, staleSpanRuns, unreviewedSpanRuns } from "./missing-basis";
 import { OpenAiCompatibleProvider } from "./model/openai-compatible-provider";
 import type { ModelProvider } from "./model/provider";
 import { createPauseReviewer, spanAnswersEnabled, type PauseReviewRequest, type PauseReviewSink } from "./pause-review";
@@ -350,6 +350,8 @@ export function printSpanReport(log: (line: string) => void, database: DatabaseS
  * that has since changed (staleSpanRuns). It takes no lock itself and returns one labels-free line of counts, or null
  * when it is off (manual checklist mode, the AI review or span answering turned off) or nothing changed; then no model
  * is called. (Track 166) A run that changed while it was checked is counted only as changed, never as derived or left.
+ * (Track 219) It then also reviews held runs with a question the AI review never looked at (unreviewedSpanRuns), such as one
+ * first found by a continue, which runs without the review.
  */
 export async function passSpanRecheck(database: DatabaseSync, options: {
   env?: Record<string, string | undefined>;
@@ -361,15 +363,23 @@ export async function passSpanRecheck(database: DatabaseSync, options: {
   const env = options.env ?? process.env;
   if (manualOnly(env) || env.INTERNSHIP_AGENT_PAUSE_REVIEW?.trim() === "0" || !spanAnswersEnabled(env)) return null;
   const stale = staleSpanRuns(database, options.candidateId ? { candidateId: options.candidateId } : {});
-  if (stale.length === 0) return null;
+  // (Track 219) Then held runs with a question the AI review never looked at (first found by a continue, which runs without it).
+  const staleIds = new Set(stale.map((entry) => entry.run.id));
+  const unreviewed = unreviewedSpanRuns(database).filter((entry) => !staleIds.has(entry.run.id));
+  const queued = [...stale, ...unreviewed];
+  if (queued.length === 0) return null;
+  const why = unreviewed.length === 0 ? "your saved information changed"
+    : stale.length === 0 ? "questions span answering never looked at" : "your saved information changed, or questions span answering never looked at";
+  const whose = unreviewed.length === 0 ? "whose saved information changed"
+    : stale.length === 0 ? "with questions span answering never looked at" : "whose saved information changed or with questions span answering never looked at";
   const provider = (options.provider ?? (() => {
     const configured = new OpenAiCompatibleProvider({ timeoutMs: 90_000 });
     return configured.available ? configured : null;
   }))();
   if (!provider || !provider.available) {
-    return `Span answering: ${stale.length} held application(s) wait to be looked at again (your saved information changed), but no model is configured.`;
+    return `Span answering: ${queued.length} held application(s) wait to be looked at again (${why}), but no model is configured.`;
   }
-  const work = stale.slice(0, options.limit ?? 8);
+  const work = queued.slice(0, options.limit ?? 8);
   const outcomes = await reviewHeldRuns(database, provider, work, options.concurrency ?? 4);
   let derived = 0;
   let left = 0;
@@ -389,9 +399,9 @@ export async function passSpanRecheck(database: DatabaseSync, options: {
     derived += summary.derived;
     left += summary.left;
   }
-  return `Span answering: looked again at ${work.length} held application(s) whose saved information changed: ${derived} question(s) derived from your saved information, ${left} left to you`
+  return `Span answering: looked again at ${work.length} held application(s) ${whose}: ${derived} question(s) derived from your saved information, ${left} left to you`
     + (failed > 0 ? `, ${failed} could not be checked` : "")
     + (changed > 0 ? `, ${changed} changed while checking` : "")
-    + (stale.length > work.length ? `; ${stale.length - work.length} more wait for the next pass` : "")
+    + (queued.length > work.length ? `; ${queued.length - work.length} more wait for the next pass` : "")
     + ".";
 }

@@ -20,6 +20,9 @@ node testing-harness/run.mjs --list
 
 The manifest records feature labels, prerequisites, network use, mutations, timeouts, and report prefixes. Fast checks are deterministic. Local checks create disposable SQLite databases. Browser checks own their server, port, and temporary data directory. No ordinary tier contacts an external provider or a model.
 
+Parallel tracks register harness additions in sidecar files, `testing-harness/manifest.d/<track-or-topic>.mjs`, exporting `descriptions`, `tests`, or `suites` (see `docs/technical/12-verification/011-manifest-sidecars-track-223.md`).
+Add a sidecar file; never append to a shared description string or test-list line.
+
 `corpus:build` is a data-preparation utility rather than a verification suite,
 so it has no manifest entry and no tier. It performs third-party reads and
 writes only into the Git-ignored corpus directory.

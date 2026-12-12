@@ -272,6 +272,12 @@ export function reusableAvailabilityWindow(database: DatabaseSync): Availability
   return { start: read("available_start_date"), end: read("available_end_date") };
 }
 
+/** (Track 219) The candidate's saved highest level of education completed (global, their own answer, reusable), or undefined. */
+export function savedHighestEducation(database: DatabaseSync, candidateId: string = LOCAL_CANDIDATE_ID): string | undefined {
+  const fact = getCurrentFact(database, candidateId, "highest_education_completed", { kind: "global" });
+  return fact && fact.source === "user" && fact.reusePolicy === "auto" && typeof fact.value === "string" ? fact.value : undefined;
+}
+
 /**
  * Why a relocation question's other parts keep it paused (Track 62): a temporary or permanent move, who pays,
  * stated dates, remote work, or living nearby not joined by "or" (relocationQuestionParts), or an on-site part

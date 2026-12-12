@@ -465,6 +465,10 @@ export function aiConsentOption(value: boolean, options: readonly string[]): str
 const labelKey = (label: string) => normalize(label).toLocaleLowerCase("en-US").replace(/\s*:\s*$/, "");
 
 const SIGNATURE_DATE = /^(?:date|today'?s date|current date|signature date|date signed|date of signature|signed date)(?:\s*\((?:mm\/dd\/yyyy|dd\/mm\/yyyy|yyyy-mm-dd|mm-dd-yyyy)\))?$/;
+// (Track 219) A date box whose label itself names the signer's signature date ("Candidate Signature Date", Piper Sandler's Workday
+// application questions, 2026-12-05; "Applicant's Signature Date", "Date of Applicant's Signature"): it dates that signature.
+const SIGNER = String.raw`(?:(?:applicant|candidate)(?:['’]s|s)?|your)`;
+const NAMED_SIGNATURE_DATE = new RegExp(String.raw`^(?:${SIGNER} (?:electronic |e-? ?|digital )?signature date|date of (?:the )?${SIGNER} (?:electronic |e-? ?|digital )?signature)(?:\s*\((?:mm\/dd\/yyyy|dd\/mm\/yyyy|yyyy-mm-dd|mm-dd-yyyy)\))?(?:\s*\*)?$`);
 const SIGNATURE_LABELS: RegExp[] = [
   /^(?:applicant(?:'s|s)? |candidate(?:'s|s)? |your )?(?:electronic |e-? ?|digital )?signature\b/,
   /\b(?:electronic|e-|digital) ?signature\b/,
@@ -472,9 +476,14 @@ const SIGNATURE_LABELS: RegExp[] = [
   /\bsign (?:here|by typing)\b/
 ];
 
-/** The date box beside an electronic signature ("Date", "Date signed", "Date (MM/DD/YYYY)"). */
+/** The date box beside an electronic signature ("Date", "Date signed", "Date (MM/DD/YYYY)"), (Track 219) or a label naming the signer's signature date (isNamedSignatureDateLabel). */
 export function isSignatureDateLabel(label: string): boolean {
-  return SIGNATURE_DATE.test(labelKey(label));
+  return SIGNATURE_DATE.test(labelKey(label)) || isNamedSignatureDateLabel(label);
+}
+
+/** (Track 219) A date box whose label names the candidate's or applicant's own signature date; it dates that signature even with no signature box on the form. */
+export function isNamedSignatureDateLabel(label: string): boolean {
+  return NAMED_SIGNATURE_DATE.test(labelKey(label));
 }
 
 /** (Track 122) Workday's CC-305 self-identification date box (`formField-dateSignedOn`, littelfuse.wd1's Self Identify step, 2026-11-30): the date the form is signed. */

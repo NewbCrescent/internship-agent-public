@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
-import { getBrowserRun, getJobPosting, listBrowserRunIdsByStatus, LOCAL_CANDIDATE_ID } from "@internship-agent/db";
+import { getBrowserRun, getJobPosting, listApplicationEvents, listBrowserRunIdsByStatus, LOCAL_CANDIDATE_ID } from "@internship-agent/db";
 import {
   candidateFactKeySchema,
   factDefinitions,
@@ -206,6 +206,37 @@ export function staleSpanRuns(database: DatabaseSync, options: { candidateId?: s
     try {
       const state = spanRunState(database, run, versionOf);
       if (state.request && state.stale) found.push({ run, request: state.request, open: classifyOpenPauses(run.pauses).length });
+    } catch {
+      // A run that cannot be planned is left out.
+    }
+  }
+  found.sort((a, b) => a.open - b.open
+    || (a.run.updatedAt === b.run.updatedAt ? 0 : a.run.updatedAt < b.run.updatedAt ? 1 : -1)
+    || (a.run.id < b.run.id ? -1 : a.run.id > b.run.id ? 1 : 0));
+  return found.map(({ run, request }) => ({ run, request }));
+}
+
+// (Track 219) The timeline lines a pause review writes when it ran (createPauseReviewer).
+const REVIEW_RAN_LINE = /^AI review (?:looked at |could not run)/;
+
+/**
+ * (Track 219) Held runs with an open question the AI review never looked at: an eligible question (eligiblePauses) with no span
+ * record and no "AI review:" note, such as one a continue found on a later Workday step (a continue started by pnpm run:answer or
+ * by the pipeline for an answered run runs without the review, 117). A run whose job timeline has an "AI review looked at" or "AI
+ * review could not run" line at or after the run's last update is left out, so a review that recorded nothing for a question is
+ * not repeated until the run changes. Fewest open questions first, then most recently updated, then by id.
+ */
+export function unreviewedSpanRuns(database: DatabaseSync): Array<{ run: BrowserRun; request: PauseReviewRequest }> {
+  const found: Array<{ run: BrowserRun; request: PauseReviewRequest; open: number }> = [];
+  for (const run of heldRuns(database)) {
+    try {
+      const request = spanReviewRequest(database, run);
+      if (!request) continue;
+      const fresh = eligiblePauses(request).some(({ pause }) => !pause.span && !pause.question.includes(" AI review: "));
+      if (!fresh) continue;
+      const reviewedSince = listApplicationEvents(database, run.jobId)
+        .some((event) => event.createdAt >= run.updatedAt && REVIEW_RAN_LINE.test(event.detail ?? ""));
+      if (!reviewedSince) found.push({ run, request, open: classifyOpenPauses(run.pauses).length });
     } catch {
       // A run that cannot be planned is left out.
     }

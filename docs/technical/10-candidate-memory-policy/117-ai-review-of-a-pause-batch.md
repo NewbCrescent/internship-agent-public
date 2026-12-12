@@ -27,4 +27,5 @@ After that line, each question the review looked at gets its own timeline line, 
 A `mapped question` refusal also names the mapper's result: `(mapper: MAPPED <key>)`, `(mapper: AMBIGUOUS)`, or `(mapper: BLOCKED <policy>)`.
 These lines carry question labels, fact keys, and check names only, never an answer, a saved value, an offered option, the model's reason, or a draft.
 The review is on whenever a model is configured; `INTERNSHIP_AGENT_PAUSE_REVIEW=0` turns it off, and `pnpm run:answer` and `pnpm questions:recheck` never call it.
+(Track 219) A continue started by `pnpm run:answer` or by the pipeline for an answered run also runs without it, so a question first found on such a continue (a later Workday step) is looked at by the next pipeline pass's span re-check instead (131).
 Tests use a fake model provider (`testing-harness/agent/pause-review.integration.test.ts`); live ATS pages and the real model's answer quality are not covered.

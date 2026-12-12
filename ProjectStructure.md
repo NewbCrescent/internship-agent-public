@@ -160,6 +160,9 @@ The candidate-owned graduate-internship exclusion is typed in `packages/domain`,
 
 Manifest-driven agent verification. Pure tests, temporary-SQLite integration, browser workflows, runner support, and workflow self-tests are separated by tier and feature. `support/gate-slots.mjs` is the machine-wide gate-slot semaphore that `agent-finish.mjs` and the browser-tier suites `run.mjs` starts take a slot from (`INTERNSHIP_AGENT_GATE_SLOTS`, default 2), with lock files in the per-user temp directory. `support/process-group.mjs` (Track 182) runs a command as its own process group and stops a group (SIGTERM, then SIGKILL after a grace); `run.mjs` runs each suite that way, and `browser/run.mjs` passes its checkout as Next's root with Turbopack's dev cache off and, on SIGINT, SIGTERM, or SIGHUP, stops its seed, Playwright, and dev-server groups, restores `next-env.d.ts`, and reports `interrupted`.
 
+`testing-harness/manifest.d/` holds one sidecar file per track (`<track-or-topic>.mjs`, Track 223) that adds description sentences, Vitest test files, or new suites to the manifest, and `support/manifest-sidecars.mjs` merges them in file-name order for `run.mjs` and `agent-doctor.mjs`.
+Add a sidecar file; never append to a shared description string or test-list line.
+
 ## `docs/technical`
 
 The technical guide, split so parallel runs edit different lines: one folder per topic (`NN-<topic>/`, listed with its title in `TECHNICAL.md`), one file per paragraph (`NNN-<slug>.md`, read in name order), and one sentence per line. New material goes in a new file numbered between its neighbours, or in a new sentence beside the sentences about the same feature; only a new topic folder edits `TECHNICAL.md`.

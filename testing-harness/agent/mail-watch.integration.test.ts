@@ -617,6 +617,84 @@ describe("submission receipt checks", () => {
   });
 
   /**
+   * Track 224 (fixture: modelled on the 2026-12-11 KLA- and NVIDIA-shaped Workday receipts; fictional companies): a
+   * 3-character tenant's receipts from the employer's own domain, two of them in one thread, and Workday's
+   * "your application for the <req> <title> role has been received" from the tenant's myworkday.com sender.
+   */
+  const qlxSoftware: ApplicationReceiptAttempt = {
+    ...attempt, runId: "fixture-run", companyName: "QLX", title: "Software Applications Engineering Intern", atsKind: "workday",
+    sourceUrl: "https://qlx.wd1.myworkdayjobs.com/Search/job/Fixture-City/Software-Applications-Engineering-Intern_2600001-1",
+    applicationUrl: "https://qlx.wd1.myworkdayjobs.com/Search/job/Fixture-City/Software-Applications-Engineering-Intern_2600001-1",
+    attemptedAt: "2026-11-22T10:00:00Z"
+  };
+  const qlxRobotics: ApplicationReceiptAttempt = {
+    ...qlxSoftware, runId: "qlx-robotics", title: "Engineering AI Analytics for Robotics Intern",
+    sourceUrl: "https://qlx.wd1.myworkdayjobs.com/UR/job/Fixture-City/Engineering-AI-Analytics-for-Robotics-Intern_2600002",
+    applicationUrl: "https://qlx.wd1.myworkdayjobs.com/UR/job/Fixture-City/Engineering-AI-Analytics-for-Robotics-Intern_2600002",
+    attemptedAt: "2026-11-22T10:01:30Z"
+  };
+  const novaAttempt: ApplicationReceiptAttempt = {
+    ...attempt, companyName: "Fixture Nova", title: "Finance AI Engineering Intern - Summer 2027", atsKind: "workday",
+    sourceUrl: "https://fxnova.wd5.myworkdayjobs.com/FixtureNovaCareers/job/US-CA-Fixture-City/Finance-AI-Engineering-Intern---Summer-2027_JR0001234",
+    applicationUrl: "https://fxnova.wd5.myworkdayjobs.com/FixtureNovaCareers/job/US-CA-Fixture-City/Finance-AI-Engineering-Intern---Summer-2027_JR0001234"
+  };
+  const qlxSoftwareReceipt: Draft = {
+    fromAddress: "noreply@workday.qlx.example", fromName: "QLX Careers", subject: "Thank you for your application!",
+    receivedAt: new Date("2026-11-22T10:00:48Z"),
+    body: "Dear Sam, Thank you for applying to our Software Applications Engineering Intern position, 2600001-1. We will review your application and contact you if your qualifications match our needs."
+  };
+  const qlxRoboticsReceipt: Draft = {
+    ...qlxSoftwareReceipt, receivedAt: new Date("2026-11-22T10:02:25Z"),
+    body: "Dear Sam, Thank you for applying to our Engineering AI Analytics for Robotics Intern position, 2600002. We will review your application and contact you if your qualifications match our needs."
+  };
+  const novaReceipt: Draft = {
+    fromAddress: "fxnova@myworkday.com", fromName: "Fixture Nova", subject: "Thank you for your interest in Fixture Nova",
+    receivedAt: new Date("2026-11-22T10:00:42Z"),
+    body: "Dear Sam, your application for the JR0001234 Finance AI Engineering Intern - Summer 2027 role has been received. We will review it and contact you about next steps."
+  };
+
+  it("confirms Workday's 'your application for the <req> <title> role has been received' receipt from the tenant's myworkday.com sender (Track 224)", async () => {
+    expect(await receiptResult([novaReceipt], [novaAttempt])).toBe("confirmed");
+    expect(await receiptResult([{
+      ...novaReceipt, body: "Once your application for the JR0001234 Finance AI Engineering Intern - Summer 2027 role has been received, we will review it."
+    }], [novaAttempt])).toBe("absent");
+    expect(await receiptResult([{
+      ...novaReceipt, body: "Dear Sam, your application for the JR0001234 Finance AI Engineering Intern - Summer 2027 role has not been received."
+    }], [novaAttempt])).toBe("absent");
+    expect(await receiptResult([{ ...novaReceipt, body: "Thank you for your interest in Fixture Nova" }], [novaAttempt])).toBe("absent");
+  });
+
+  it("confirms a 3-character Workday tenant's receipt from the employer's own domain when the company has the same name (Track 224)", async () => {
+    expect(await receiptResult([qlxSoftwareReceipt], [qlxSoftware])).toBe("confirmed");
+    expect(await receiptResult([{ ...qlxSoftwareReceipt, fromAddress: "careers@qlx.example" }], [qlxSoftware])).toBe("confirmed");
+    expect(await receiptResult([qlxSoftwareReceipt], [{ ...qlxSoftware, companyName: "Fixture Holdings" }])).toBe("absent");
+    for (const fromAddress of ["noreply@qlxx.example", "noreply@qlx-careers.example", "noreply@qlx.evil.example"]) {
+      expect(await receiptResult([{ ...qlxSoftwareReceipt, fromAddress }], [qlxSoftware])).toBe("absent");
+    }
+    expect(await receiptResult([{ ...qlxSoftwareReceipt, receivedAt: new Date("2026-11-22T09:59:00Z") }], [qlxSoftware])).toBe("absent");
+  });
+
+  it("matches each of two receipts in one thread to its own run by requisition and title (Track 224)", async () => {
+    const both = [qlxSoftwareReceipt, qlxRoboticsReceipt];
+    expect(await receiptResult(both, [qlxSoftware, qlxRobotics], "fixture-run")).toBe("confirmed");
+    expect(await receiptResult(both, [qlxSoftware, qlxRobotics], "qlx-robotics")).toBe("confirmed");
+    expect(await receiptResult([qlxRoboticsReceipt], [qlxSoftware, qlxRobotics], "fixture-run")).toBe("absent");
+    expect(await receiptResult([qlxSoftwareReceipt], [qlxSoftware, qlxRobotics], "qlx-robotics")).toBe("absent");
+  });
+
+  it("never confirms a receipt naming a different posting at the same company (Track 224)", async () => {
+    const other: Draft = {
+      ...fxvReceipt, subject: "Thank You for Your Application!",
+      body: "Dear Sam, Thank you for applying to our Hardware Design Intern position, 7654321. We will review your application."
+    };
+    expect(await receiptResult([other], [fxvAttempt])).toBe("absent");
+    const same: Draft = { ...other, body: "Dear Sam, Thank you for applying to our Software Engineer Intern position. We will review your application." };
+    expect(await receiptResult([same], [{ ...fxvAttempt, title: "Software Engineer Intern - Summer 2027" }])).toBe("confirmed");
+    const runOn: Draft = { ...other, body: "Thanks for applying to the team and we will be in touch about the role." };
+    expect(await receiptResult([runOn], [fxvAttempt])).toBe("confirmed");
+  });
+
+  /**
    * Track 212: a receipt check ends found or not found whenever the mailbox search can be completed, and a check that
    * cannot finish names why (in-memory mailboxes; fixture: modelled).
    */

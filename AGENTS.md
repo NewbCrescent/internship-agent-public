@@ -73,6 +73,8 @@ The harness is a product capability. Every non-trivial feature plan states:
 
 Register new or renamed commands in `testing-harness/manifest.mjs` with feature labels, tier, prerequisites, network use, mutations, timeout, and report prefixes. Prefer the nearest suite over one-off scripts.
 
+New registrations go in sidecar files under `testing-harness/manifest.d/` (add a sidecar file; never append to a shared description string or test-list line), a manager decision of 2026-12-12 to keep parallel tracks merge-conflict-free.
+
 Tiers:
 
 - `fast`: deterministic schemas, mapping, and pure logic; no persistent state or network.

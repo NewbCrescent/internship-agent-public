@@ -17,6 +17,7 @@ import { mentionsProtectedTopic, normalizeAnswerText } from "@internship-agent/d
 import { sponsorshipListOption } from "@internship-agent/domain";
 import { anyEmployerAuthorizationOption, anyEmployerAuthorizationQuestion, applicationChoiceFactKey, otherDegreeGraduationQuestion, permitQualifiedAuthorizationOptions, savedFactOptionHold, statementOptionHold } from "@internship-agent/domain";
 import { aiConsentBundled, aiConsentOption, aiConsentTopic, BROWSER_FIELD_FULL_LABEL_MAX, isAiConsentFactKey, isQuestionCutOff } from "@internship-agent/domain";
+import { isNotApplicableOption } from "@internship-agent/domain";
 
 import { classifyFieldRole, classifyUploadRole, isOwnPronounsQuestion, isSensitiveRole } from "./ats/field-roles";
 import { HISPANIC_CHECKBOX_REASON, RACE_ONLY_DECLINE_REASON, VETERAN_CLASSIFICATION_EMPTY_REASON, type SelfIdentificationRule } from "./ats/self-identification";
@@ -100,6 +101,8 @@ export type PlannerInputs = {
   availability?: AvailabilityWindow;
   /** (Track 194, set by the stop re-check) The answer already given to the question a conditional Yes follow-up names, by the follow-up's field id. */
   conditionalAnswers?: ReadonlyMap<string, string>;
+  /** (Track 219) The saved highest level of education completed (highest_education_completed, global, the candidate's own reusable answer), for a graduate GPA list's not-applicable option. */
+  highestEducation?: string;
 };
 
 export type SchoolInputs = { rows: EducationRow[]; highSchoolPlace?: HighSchoolPlace };
@@ -276,10 +279,12 @@ function withEducationFormFlags(form: RecognizedForm, inputs: PlannerInputs): Pl
   return { ...inputs, education: { ...education, stillStudentAsked, endYearMissing, ...(otherWriteIns.length ? { otherWriteIns } : {}) } };
 }
 
-/** (Track 88) True when the label asks a city or ZIP/postal code, as withAddressFormFlag reads it. */
+/** (Track 88) True when the label asks a city or ZIP/postal code, as withAddressFormFlag reads it, (Track 219) or a permanent-residence city or ZIP question. */
 export function isCityOrPostalLabel(label: string): boolean {
   const normalized = normalizedLabel(label).replace(/[\s:?*]+$/, "");
-  return CONTACT_LABELS.some((entry) => (entry.key === "addressCity" || entry.key === "addressPostalCode") && entry.pattern.test(normalized));
+  const part = permanentResidencePart(label);
+  return part === "addressCity" || part === "addressPostalCode" ||
+    CONTACT_LABELS.some((entry) => (entry.key === "addressCity" || entry.key === "addressPostalCode") && entry.pattern.test(normalized));
 }
 
 /** (Track 83) The inputs with `addressSplit`: whether another field on the form is labelled as a city or ZIP/postal code. */
@@ -429,6 +434,9 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
 
   const address = addressDecision(field, inputs);
   if (address) return address;
+  // (Track 219) A permanent residence asked one part at a time takes that part of the profile address.
+  const residence = permanentResidenceDecision(field, inputs.profile);
+  if (residence) return residence;
   const surveyCountry = surveyCountryDecision(field, inputs.profile);
   if (surveyCountry) return surveyCountry;
 
@@ -494,6 +502,9 @@ function decideField(field: BrowserField, inputs: PlannerInputs): FillDecision {
   if (gpa) return gpa;
   const scale = gpaScaleDecision(field, inputs.profile.gpa);
   if (scale) return scale;
+  // (Track 219) A graduate GPA list takes its one not-applicable option when no graduate study is saved.
+  const graduateGpa = graduateGpaNotApplicableDecision(field, inputs);
+  if (graduateGpa) return graduateGpa;
   const csMajor = csMajorDecision(field, inputs);
   if (csMajor) return csMajor;
   const namedSchool = namedSchoolDecision(field, inputs, resolution);
@@ -2267,6 +2278,39 @@ function gpaScaleDecision(field: BrowserField, gpa: string | undefined): FillDec
     : null;
 }
 
+// (Track 219) A graduate or doctorate GPA list (Rocket Lab on Greenhouse, 2026-12-05: "Graduate GPA: Please convert your GPA to a 4.0
+// scale. Select "Not Applicable" if you do not have a doctorate GPA"; SpaceX's "GPA (Graduate)"). Never an undergraduate GPA.
+const GRADUATE_GPA_LABEL = /^(?:graduate|graduate school|master'?s|doctorate|doctoral|ph\.? ?d\.?)(?: degree)? (?:gpa|grade point average)(?:\s*\([^)]*\))?(?:\s*[:.?-].*)?$|^(?:gpa|grade point average) \((?:graduate|master'?s|doctorate|doctoral|ph\.? ?d\.?)\)(?:\s*[:.?-].*)?$/;
+const UNDERGRADUATE_WORD = /\b(?:undergrad\w*|bachelor'?s?)\b/;
+/** (Track 219) Saved highest levels below a bachelor's degree: with a bachelor's degree still in progress, no graduate study. */
+const BELOW_BACHELOR_LEVELS: ReadonlySet<string> = new Set(["High School Diploma", "Associate's Degree"]);
+
+/**
+ * (Track 219) A graduate or doctorate GPA list or radio set takes its one not-applicable option ("Not Applicable", "Other/Not
+ * Applicable", "N/A") when the candidate has no graduate study: a bachelor's degree on the profile whose graduation date is still
+ * ahead, and a saved highest level of education completed below a bachelor's degree. Null otherwise (no saved level, another
+ * degree, a passed or unknown graduation date, a text box, an undergraduate or bachelor's wording anywhere in the question, or not
+ * exactly one not-applicable option), so the usual rules apply.
+ */
+function graduateGpaNotApplicableDecision(field: BrowserField, inputs: PlannerInputs): FillDecision | null {
+  if ((field.kind !== "select" && field.kind !== "radio") || field.widget === "autocomplete" || field.multiple || !field.options?.length) return null;
+  const straight = (text: string) => normalizedLabel(text).replace(/[‘’]/g, "'");
+  if (!GRADUATE_GPA_LABEL.test(straight(field.label)) || UNDERGRADUATE_WORD.test(straight(questionTextOf(field)))) return null;
+  const education = inputs.education;
+  const today = inputs.standing?.today;
+  const graduation = education?.graduation?.date;
+  if (!education?.degree || bachelorKind(education.degree) === null || !graduation || !today || graduation <= today) return null;
+  if (!inputs.highestEducation || !BELOW_BACHELOR_LEVELS.has(inputs.highestEducation)) return null;
+  const hits = field.options.filter((option) => isNotApplicableOption(option));
+  if (hits.length !== 1) return null;
+  return {
+    fieldId: field.id, action: "choose", value: hits[0]!,
+    basis: { kind: "fact", key: "highest_education_completed", scope: "global" },
+    reason: "You have no graduate study: your saved highest level of education completed is below a bachelor's degree and your bachelor's degree is still in progress, so this graduate GPA question takes its one Not Applicable option.",
+    pause: null
+  };
+}
+
 /** "Are you a current college student majoring in computer science (or a related field)?" */
 const CS_MAJOR_LABEL = /^are you (?:a |an )?(?:current(?:ly)? )?(?:enrolled )?(?:college |university |undergraduate )?(?:student )?(?:majoring|studying|enrolled) in computer science(,? (?:or|and\/or) (?:a |an )?(?:related|similar|relevant)(?: technical)? (?:field|discipline|major|area)(?: of study)?)?\??$/;
 
@@ -2513,6 +2557,42 @@ const CONTACT_LABELS: Array<{ key: ContactKey; pattern: RegExp }> = [
   { key: "phoneType", pattern: /^phone (device )?type$|^type of phone$|^phone number type$/ },
   { key: "fieldOfStudy", pattern: /^(field|area) of study$|^major$|^major\(s\)$|^discipline$|^major or field of study$|^field of study or major$|^major ?\/ ?field of study$|^field of study ?\/ ?major$|^what is your major\??$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your major:?$|^(?:please )?(?:select|choose|enter|indicate|specify|provide) your (?:field|area) of study:?$|^what is your (?:field|area) of study\??$|^what is your (?:field|area) of study ?\/ ?(?:degree program|program|major)\??$|^start typing your discipline'?s name(?:…|\.\.\.)?$/ }
 ];
+
+// (Track 219) A permanent residence asked one part at a time (Nintendo on Greenhouse, 2026-12-05: "What is your permanent residence home
+// city?", "… home state?" as a list, "What is your permanent residence zip code?"; Minitab on Greenhouse, 2026-12-05: "Please list the
+// state that you permanently reside in" as a text area). The profile address is the permanent address (10-candidate-memory-policy 014,
+// 119). "residence"/"reside" only, never a "permanent resident" status question.
+const PERMANENT_RESIDENCE_PARTS: ReadonlyArray<{ key: "addressCity" | "addressRegion" | "addressPostalCode"; pattern: RegExp }> = [
+  { key: "addressCity", pattern: /^(?:what is )?your permanent (?:residence|home)(?: home)? city$|^(?:please (?:list|enter|provide) )?the city (?:that |where |in which )?you permanently (?:reside|live)(?: in)?$/ },
+  { key: "addressRegion", pattern: /^(?:what is )?your permanent (?:residence|home)(?: home)? state$|^(?:please (?:list|enter|provide) )?the state (?:that |where |in which )?you permanently (?:reside|live)(?: in)?$/ },
+  { key: "addressPostalCode", pattern: /^(?:what is )?your permanent (?:residence|home)(?: home)? (?:zip|postal)(?: code)?$/ }
+];
+
+/** (Track 219) The profile address part a permanent-residence question asks, or null. */
+function permanentResidencePart(label: string): "addressCity" | "addressRegion" | "addressPostalCode" | null {
+  const normalized = normalizedLabel(label).replace(/[\s:?*.]+$/, "");
+  return PERMANENT_RESIDENCE_PARTS.find((entry) => entry.pattern.test(normalized))?.key ?? null;
+}
+
+/**
+ * (Track 219) A permanent-residence city, state, or ZIP question answered from the profile address: typed into a text box or text
+ * area, or the one matching option of a list (a state list by the saved name or its USPS code). Null otherwise, so the usual rules apply.
+ */
+function permanentResidenceDecision(field: BrowserField, profile: PlannerInputs["profile"]): FillDecision | null {
+  if (field.widget === "autocomplete") return null;
+  const key = permanentResidencePart(field.label);
+  if (!key) return null;
+  const value = profile[key]?.trim();
+  if (!value) return null;
+  const basis = { kind: "profile" as const, field: key };
+  const reason = "The address on your profile, which is your permanent address.";
+  if (TEXT_KINDS.has(field.kind) || field.kind === "textarea") return fill(field, value, basis, reason);
+  if ((field.kind === "select" || field.kind === "radio") && field.options?.length) {
+    const option = exactOption(value, field.options) ?? (key === "addressRegion" ? stateOption(value, field.options) : undefined);
+    return option ? { fieldId: field.id, action: "choose", value: option, basis, reason, pause: null } : null;
+  }
+  return null;
+}
 
 // (Track 90) Lever's demographic survey opens with "What is your location?" over a list of every country, and shows its
 // questions (the ethnicity boxes among them) only once a country is chosen.
