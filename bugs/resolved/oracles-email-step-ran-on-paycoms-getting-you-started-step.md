@@ -12,7 +12,7 @@ Regression: `pnpm test:browser-worker:oracle` (Track 120, "leaves Paycom's Getti
 
 fixture: captured 2026-11-28 (labels from Roto's stop capture)
 
-Result after the fix: the run holds with Paycom's own reason (`bugs/open/paycom-applications-start-with-a-getting-you-started-step-the-agent-does-not-take.md`).
+Result after the fix: the run holds with Paycom's own reason (`bugs/resolved/paycom-applications-start-with-a-getting-you-started-step-the-agent-does-not-take.md`).
 
 ## Refuted causes
 

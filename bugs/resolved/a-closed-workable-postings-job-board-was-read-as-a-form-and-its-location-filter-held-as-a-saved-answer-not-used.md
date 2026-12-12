@@ -28,6 +28,8 @@ fixture: modelled (control ids and labels from run <run id>'s stored decisions, 
 Live confirmation pending: the manager's retry of run <run id> should end the job as "Posting closed"; this bug stays in `bugs/open/` until then.
 This fix does not touch submission state.
 
+Live-confirmed 2026-12-12: Digital Control run <run id>'s retry ended "Posting closed" at 14:04:47Z (Workable's "This job is no longer available" notice); no job-board field was planned.
+
 ## Refuted causes
 
 - The saved "Location" answer failed a scope or option match on an application question. Evidence: run <run id>'s decisions are Workable's job-board controls (`ia-control-1` "search jobs…", `workplace-types-filter_input`, `locations-filter_input`, `departments-filter_input`, `worktypes-filter_input`); no name, email, or resume field was read, so there was no application question to answer.

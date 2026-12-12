@@ -36,6 +36,8 @@ fixture: captured 2026-12-12 (run <run id>'s stored pause label and question, re
 
 Live confirmation pending: the bug stays open until run:questions shows the <run id> question as used for this run only.
 
+Live-confirmed 2026-12-12: pnpm run:questions --profile real --run <run id> shows "Please provide your high school graduation date." as "this run only".
+
 ## Refuted causes
 - Only the AI review note made it map (Track 234's class). Evidence: the bare label "Please provide your high school graduation date." matches the graduation-date regex in question-mapper.ts, which has no high-school exclusion (node replay 2026-12-12; the Track 236 mapper test maps the bare label).
 - A saved alias or fact ties a high-school wording to graduation_date. Evidence: read-only query 2026-12-12: none of the 29 graduation_date aliases and neither active graduation_date fact (<run id>, <run id>) names high school, secondary school, or GED.

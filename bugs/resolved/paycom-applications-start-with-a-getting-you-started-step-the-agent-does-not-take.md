@@ -14,6 +14,8 @@ Regression (Track 229): `testing-harness/browser-worker/paycom-start-track229.in
 fixture: modelled 2026-12-12 (Track 229: the step's labels, its field ids, the Confirm Email markup, and the button text captured 2026-11-28; the dialog container and every page after Continue To Application modelled)
 The bug stays open until a live Paycom run shows what follows Continue To Application.
 
+Live-confirmed 2026-12-12: Roto job <run id>'s 15:08Z retry passed Paycom's Getting You Started step with the saved name and email, then Paycom showed a CAPTCHA (candidate by hand).
+
 ## Refuted causes
 
 - The Getting You Started step itself needs a Paycom account or password. Evidence: Roto's 2026-11-28 captures (run <run id>'s unanswerable-question capture and the 05:08 job-step-transition capture) show only the four name and email boxes and Continue To Application, with Sign In and Create Account as separate links.

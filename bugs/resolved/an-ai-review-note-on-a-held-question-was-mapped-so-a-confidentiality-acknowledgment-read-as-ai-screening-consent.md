@@ -37,6 +37,8 @@ Not changed here:
 - "Please provide your high school graduation date." maps to `graduation_date` even without a note.
 - `run:questions` and the inbox say "would be saved as …" for standard-answer keys that `run:answer` uses once and never saves.
 
+Live-confirmed 2026-12-12: pnpm run:questions --profile real --run <run id> shows the confidentiality question as "this run only", no longer saved as AI screening consent.
+
 ## Refuted causes
 - A saved alias in the real database maps the confidentiality wording to ai_screening_consent. Evidence: read-only query 2026-12-12: candidate_question_aliases has no row with fact_key ai_screening_consent or ai_interview_recording_consent, and its five confidentiality-wording rows target non_solicitation.
 - A model mapping chose the key. Evidence: the pause of run <run id> has suggestedKey null, openPauseRoute calls no model, and DeterministicQuestionMapper alone reproduces ai_screening_consent from the stored pause question (read-only replay 2026-12-12).
