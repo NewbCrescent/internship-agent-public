@@ -1,0 +1,8 @@
+When a Workable posting closes, Workable draws the account's job board at the posting's address, and Digital Control's run <run id> (2026-12-11) read its job search and location, workplace, department, and work-type filters as the form and held the location filter as a question.
+`workableJobBoardShown` (`packages/browser/src/site-navigation.ts`, Track 230) reads a page on apply.workable.com with one of the board's `*-filter_input` lists and no application field as that board.
+`startBrowserRun` checks it on the page it would plan, after the Apply entry and the site walker, so the board is never planned.
+An automatic run then asks Workable's public job endpoint (`findWorkableJobListing`, `packages/agent/src/workable-job-listing.ts`), sending only the account slug and the shortcode.
+A 404 makes the run a `PostingClosed` reading "Workable no longer has <account>'s job <shortcode> (its public job endpoint answers 404) …", and the pipeline skips the job as "Posting closed".
+Any other answer, a failed or turned-off lookup, and a candidate-started run (which never asks) stop with "No application form was reached at <page>: Workable showed a job board (its job search and filters) in place of the posting …", with a no-form stop capture.
+The lookup runs only when the run opens its own browser (`workableJobListings` on `startBrowserRun`; tests pass a stub or null), and continues and submits do not read it.
+Regression: `testing-harness/browser-worker/workable-closed-board-track230.integration.test.ts` (`browser-run-lifecycle`), registered in `testing-harness/manifest.d/track-230.mjs`; the board fixture is modelled from the run's stored control ids.

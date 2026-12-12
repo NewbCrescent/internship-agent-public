@@ -91,6 +91,7 @@ import {
   renderHtmlToPdf,
   resumePdfPath,
   ripplingClosedPostingNotice,
+  workableJobBoardShown,
   sameFieldIdentity,
   shouldRunHeadless,
   siteWallReason,
@@ -217,6 +218,7 @@ import { assertHandshakeSignedIn } from "./handshake-session-service";
 import { applyVoiceDrafts, createDefaultVoiceDrafter, draftSourcesFor, type VoiceDrafter } from "./voice-drafting";
 import { createDefaultPauseReviewer, type PauseReviewer } from "./pause-review";
 import { employerGreenhouseJobId, findGreenhouseBoardListing, findGreenhouseEmbed, type GreenhouseBoardListingLookup, type GreenhouseEmbedLookup } from "./greenhouse-embed-board";
+import { findWorkableJobListing, type WorkableJob, type WorkableJobListingLookup } from "./workable-job-listing";
 import { AutomaticRunStopped, IcimsAccountHeld, PostingClosed, transientNetworkErrorCode, WorkdayAccountHeld, WorkdayEntryStopped } from "./run-errors";
 import { clearanceNeverHeldSettles, currentlyEnrolledSettles, postingLocationNames, postingQuestionContext, savedSelfIdentification, sponsorshipCitizenSettles, usCitizenSettles, usNoSponsorshipSettles, usRelocationSettles } from "./saved-answers";
 import {
@@ -826,6 +828,19 @@ export function greenhouseBoardClosedReason(applicationUrl: string, pageUrl: str
   return `Greenhouse's ${board} job board, which lists ${page?.host ?? hostOf(applicationUrl)}'s other jobs, no longer lists job ${page?.id ?? "?"}, and the posting page at ${hostOf(pageUrl)} shows no application form: the posting looks closed, so nothing was filled. Check the posting on the site.`;
 }
 
+/**
+ * (Track 230) Workable's job board drawn where a posting's application was expected (Digital Control, 2026-12-11), when
+ * Workable's job endpoint did not confirm the job gone or was not asked: nothing is planned on the board's search and filters.
+ */
+export function workableBoardShownReason(pageUrl: string): string {
+  return `No application form was reached at ${pageUrl}: Workable showed a job board (its job search and filters) in place of the posting, so nothing was filled; the posting may have closed. Check it on the site.`;
+}
+
+/** (Track 230) A Workable posting whose public job endpoint answers 404 while its address shows Workable's job board. */
+export function workableJobGoneReason(job: WorkableJob, pageUrl: string): string {
+  return `Workable no longer has ${job.account}'s job ${job.shortcode} (its public job endpoint answers 404), and the posting's address at ${hostOf(pageUrl)} shows a job board instead of the application: the posting looks closed, so nothing was filled. Check the posting on the site.`;
+}
+
 /** The closed-posting words on a no-form page: the application page reads its same-host frames too (iCIMS draws its job in one); another page, its body text. */
 async function closedNoticeOn(page: BrowserPage): Promise<string | null> {
   if (hasPostingClosedNotice(page)) return page.postingClosedNotice().catch(() => null);
@@ -1085,6 +1100,8 @@ export async function startBrowserRun(
     greenhouseEmbeds?: GreenhouseEmbedLookup | null;
     /** (Track 227) Greenhouse's board list, read at an automatic run's no-form stop on an employer gh_jid page when the embed lookup found nothing (greenhouse-embed-board.ts); undefined asks it only when the run opens its own browser (no openPage given), null never. */
     greenhouseBoardListings?: GreenhouseBoardListingLookup | null;
+    /** (Track 230) Workable's public job endpoint, asked when an automatic run's page shows Workable's job board in place of the posting (workable-job-listing.ts); undefined asks it only when the run opens its own browser (no openPage given), null never. */
+    workableJobListings?: WorkableJobListingLookup | null;
     /** Track 113: the dashboard's CAPTCHA session; a visible challenge is handed to the candidate instead of holding the run. */
     challengeHandoff?: ChallengeHandoff | null;
   } = {}
@@ -1199,6 +1216,18 @@ export async function startBrowserRun(
     if (removed) {
       const reason = closedPostingReason(page.url(), removed);
       throw automatic ? new PostingClosed(reason) : new Error(reason);
+    }
+    // (Track 230) Workable's job board in place of a posting (Digital Control, 2026-12-11: its job search and location,
+    // workplace, department, and work-type filters were read as the form, and the location filter was held as a question):
+    // never planned. An automatic run asks Workable's public job endpoint; a job it answers 404 for is a closed posting.
+    if (workableJobBoardShown(page.url(), form.fields)) {
+      const lookup = !automatic ? null : options.workableJobListings === undefined
+        ? (options.openPage ? null : findWorkableJobListing)
+        : options.workableJobListings;
+      const listing = lookup ? await lookup({ applicationUrl }).catch(() => null) : null;
+      if (listing && !listing.listed) throw new PostingClosed(workableJobGoneReason(listing, page.url()));
+      const reason = workableBoardShownReason(page.url());
+      throw automatic ? new AutomaticRunStopped(reason) : new Error(reason);
     }
     const wallKind = applicationWallKind(page.url(), body);
     if (wallKind === "jobvite-consent" && standing.acceptDataConsent && hasJobviteConsent(page)) {

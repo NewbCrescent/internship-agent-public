@@ -16,6 +16,7 @@ export * from "./list-link-health";
 export * from "./host-pacer";
 export * from "./posting-page-sources";
 export * from "./greenhouse-embed-board";
+export * from "./workable-job-listing";
 export * from "./outcome-orchestrator";
 export * from "./model/openai-compatible-provider";
 export * from "./model/provider";

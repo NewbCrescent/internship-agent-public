@@ -287,6 +287,22 @@ export function ripplingClosedPostingNotice(url: string, bodyText: string): stri
   return RIPPLING_REMOVED_TEXT.exec(bodyText.replace(/\s+/g, " "))?.[0] ?? null;
 }
 
+/**
+ * (Track 230) Workable's job-board filter controls: the location, workplace, department, and work-type lists of an account's
+ * job board at apply.workable.com (ids read from Digital Control run <run id>'s stored decisions, 2026-12-11; no DOM captured).
+ */
+const WORKABLE_BOARD_FILTER = /^(?:locations|departments|worktypes|workplace-types)-filter_input$/;
+
+/**
+ * (Track 230) Whether a page on apply.workable.com shows Workable's job board instead of an application: at least one of the
+ * board's filter controls and no field an application form asks for (hasApplicationFields). Workable drew Digital Control's
+ * board at a closed posting's address, and its search box and filter lists were read as the form. Pure.
+ */
+export function workableJobBoardShown(url: string, fields: BrowserField[]): boolean {
+  if (hostOf(url) !== "apply.workable.com") return false;
+  return fields.some((field) => WORKABLE_BOARD_FILTER.test(field.id)) && !hasApplicationFields(fields);
+}
+
 const GREENHOUSE_BOARD_HOSTS = new Set([
   "boards.greenhouse.io",
   "job-boards.greenhouse.io",
