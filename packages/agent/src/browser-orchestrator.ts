@@ -210,7 +210,7 @@ import { settleOracleResumeOnLoad } from "./oracle-attached-resume";
 import { saveApplicationRecordQuietly, type ApplicationRecordWriter } from "./application-record";
 import { answerCandidateQuestion, reconcileFullQuestion, resolveCandidateQuestion, reusableAvailabilityWindow, savedHighestEducation } from "./candidate-service";
 import { savedSkillSet, saveSkillSetAnswer } from "./skill-sets";
-import { citizenStatusListResolution } from "./work-authorization-wordings";
+import { citizenStatusListResolution, ircaPreambleWorkAuthorization } from "./work-authorization-wordings";
 import { companyStanding, profileLabel, yearHoldMessage } from "./company-policy";
 import { gmailMailboxFactory } from "./gmail-mailbox";
 import { greenhouseSecurityCodeLookup } from "./greenhouse-security-code";
@@ -943,8 +943,13 @@ async function resolveFields(
     const labelResolution = await resolveCandidateQuestion(field.label, { ...context, fieldKind: field.kind }, { database });
     // (Track 152) A question recognition kept whole is also resolved from its whole text; the two readings settle only
     // when they agree on the saved fact and scope (reconcileFullQuestion), else it waits for the candidate.
-    const resolution = field.fullLabel
-      ? reconcileFullQuestion(labelResolution, await resolveCandidateQuestion(field.fullLabel, { ...context, fieldKind: field.kind }, { database }))
+    // (Track 238) A clipped declarative IRCA/E-Verify preamble ending in a plain U.S. work-authorization question
+    // settles narrowly via ircaPreambleWorkAuthorization without relaxing reconcileFullQuestion.
+    const fullResolution = field.fullLabel
+      ? await resolveCandidateQuestion(field.fullLabel, { ...context, fieldKind: field.kind }, { database })
+      : null;
+    const resolution = fullResolution
+      ? (ircaPreambleWorkAuthorization(field, labelResolution, fullResolution) ?? reconcileFullQuestion(labelResolution, fullResolution))
       : labelResolution;
     // (Track 214) A citizenship status list (one U.S. citizen option among status options) takes the saved U.S. citizenship Yes.
     const statusList = resolution.status === "UNMAPPED" || resolution.status === "AMBIGUOUS" ? citizenStatusListResolution(database, field) : null;

@@ -274,6 +274,63 @@ const US_PERSON_CATEGORIES: ReadonlySet<ExportControlCategory> = new Set<ExportC
   "protected_individual"
 ]);
 
+// (Track 238) Workday export-control list ("As of this date, are you one of the following? ... 1) ... ii) ... iii) ... iv) ...")
+// with "Yes, I belong to one of the above groups." / "No, I do not belong to any of the above groups.".
+const ABOVE_GROUPS_PROMPT = /\b(?:are you (?:currently |presently )?(?:one|any|a member) of the following|do you belong to (?:one|any) of the following)\b/;
+const ABOVE_GROUPS_YES = /^yes,\s*i\s+(?:belong to|am in|fall (?:into|under|within)|meet)\s+(?:one|any)\s+of\s+the\s+(?:above|listed|following)\s+(?:groups?|categories)[.!]?$/;
+const ABOVE_GROUPS_NO = /^no(?:,\s*i\s+(?:(?:do not|don't)\s+(?:belong to|fall (?:into|under|within)|meet)|am not in)\s+(?:any|one)\s+of\s+the\s+(?:above|listed|following)\s+(?:groups?|categories))?[.!]?$/;
+const ABOVE_GROUPS_PLACEHOLDER = /^(?:select(?: one)?|please select(?: one)?|choose(?: one)?)\b|^-+$/;
+const US_PERSON_CONTRAST = /["“”]?u\.?s\.?\s*persons?["“”]?\s*(?:\([^)]*\)\s*)?(?:are|is)\s+not\s+(?:considered\s+)?["“”]?foreign\s+persons?["“”]?/;
+const ABOVE_GROUPS_NEVER = /\b(?:not a (?:u\.?s\.?|united states) (?:person|citizen)|non-?u\.?s\.?|cuba|iran|north korea|syria|sudan|crimea|sanction\w*|dual citizen\w*)\b/;
+const LICENSE_NEEDED_PREAMBLE = /\b(?:do|will|would)\s+you\s+(?:need|require)\s+(?:an?\s+)?(?:export\s+(?:control\s+)?)?licen[cs]e\b|\blicense (?:is )?required\b/;
+const FOREIGN_PERSON_RULE_IN_PREAMBLE = /\bforeign national\b|\bforeign persons?\b\s+(?:must|needs?|requires?)\b/;
+
+/** (Track 238) Split Workday glued list markers without breaking parenthesized words such as "(Hawaii)" or "(Hawaii) Is". */
+function splitGluedListMarkers(text: string): string {
+  return text
+    .replace(/\)([A-Za-z0-9])/g, ") $1")
+    .replace(/(?<!\([A-Za-z]+)([a-z])((?:ii|iii|iv)\)(?=\s+[A-Z]))/g, "$1 $2")
+    .replace(/(?<!\([A-Za-z0-9]+)([a-z])(\d+[).](?=\s+[A-Z]))/g, "$1 $2");
+}
+
+/** (Track 238) Above-groups Yes option when the question explicitly asks whether the candidate belongs to listed U.S.-person categories and the saved status names one. */
+function aboveGroupsUsPersonOption(question: string, value: string, category: ExportControlCategory, options: readonly string[]): string | null {
+  const asked = splitGluedListMarkers(question).normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+  const match = ABOVE_GROUPS_PROMPT.exec(asked);
+  if (!match) return null;
+  const preamble = asked.slice(0, match.index);
+  const listedText = asked.slice(match.index);
+  if (!listedText.includes("?")) return null;
+  if (
+    preamble.includes("?") ||
+    ABOVE_GROUPS_NEVER.test(preamble) ||
+    LICENSE_NEEDED_PREAMBLE.test(preamble) ||
+    CATEGORY_EXCLUDED.test(preamble) ||
+    FOREIGN_PERSON_RULE_IN_PREAMBLE.test(preamble)
+  ) {
+    return null;
+  }
+  if ((/\bforeign (?:person|national)\b|\blicen[cs]e\b/.test(preamble)) && !US_PERSON_CONTRAST.test(preamble)) {
+    return null;
+  }
+  if (US_PERSON_NOT_SETTLED.test(listedText) || CATEGORY_EXCLUDED.test(listedText)) return null;
+  const named = exportControlCategoriesOf(listedText);
+  if (named.size === 0 || named.has("none")) return null;
+  if (!savedCategoryNamed(value, category, named, listedText)) return null;
+  const offered = options.filter((option) => {
+    const k = optionKey(option).replace(/[‘’]/g, "'");
+    return k !== "" && !ABOVE_GROUPS_PLACEHOLDER.test(k);
+  });
+  if (offered.length !== 2) return null;
+  const yes = offered.filter((option) => {
+    const k = optionKey(option).replace(/[‘’]/g, "'");
+    return /^yes[.!]?$/.test(k) || ABOVE_GROUPS_YES.test(k) || (/^yes,/.test(k) && /\bcomply\b/.test(k) && !QUALIFIED.test(k));
+  });
+  const no = offered.filter((option) => ABOVE_GROUPS_NO.test(optionKey(option).replace(/[‘’]/g, "'")));
+  if (yes.length !== 1 || no.length !== 1 || yes[0] === no[0]) return null;
+  return yes[0]!;
+}
+
 /**
  * (Track 79) The Yes option of a Yes/No question that requires or asks U.S.-person status ("To comply with U.S.
  * Government space technology export regulations, applicant must be a U.S. citizen, lawful permanent resident …"),
@@ -287,7 +344,9 @@ const US_PERSON_CATEGORIES: ReadonlySet<ExportControlCategory> = new Set<ExportC
  * (Track 152), or any other option. Placeholders ("Select One") never count. (Track 177) A question listing the
  * categories it accepts ("Are you a U.S. citizen, lawful permanent resident of the U.S., protected individual …?") takes
  * Yes for a saved category it names (savedCategoryNamed), and a question ending in "Will you need an export license …?"
- * is never answered here (exportLicenseOption answers it).
+ * is never answered here (exportLicenseOption answers it). (Track 238) An explicit "one/any of the following" list
+ * ending in "?" with "Yes, I belong to one of the above groups." / "No, I do not belong to any of the above groups."
+ * is handled strictly by `aboveGroupsUsPersonOption`.
  */
 export function usPersonYesNoOption(question: string, key: string, value: boolean | string, options: readonly string[]): string | null {
   if (key !== "us_person_export_controls" || typeof value !== "string") return null;
@@ -296,8 +355,10 @@ export function usPersonYesNoOption(question: string, key: string, value: boolea
   const asked = question.normalize("NFKC").toLocaleLowerCase("en-US").replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
   // (Track 177) A question asking whether a license is needed is answered only by exportLicenseOption.
   if (LICENSE_ASKED.test(separatedQuestion(question))) return null;
+  if (SCREENING_WILLINGNESS.test(asked)) return null;
+  if (ABOVE_GROUPS_PROMPT.test(asked)) return aboveGroupsUsPersonOption(question, value, category, options);
   const listed = !US_PERSON_ASKED.test(asked) && US_PERSON_LISTED.test(asked);
-  if ((!US_PERSON_ASKED.test(asked) && !listed) || US_PERSON_NOT_SETTLED.test(asked) || SCREENING_WILLINGNESS.test(asked)) return null;
+  if ((!US_PERSON_ASKED.test(asked) && !listed) || US_PERSON_NOT_SETTLED.test(asked)) return null;
   if (listed) {
     // (Track 177) A listed-categories question accepts U.S. citizens plus each category it names.
     const named = new Set<ExportControlCategory>([...exportControlCategoriesOf(question)].filter((entry) => entry !== "none"));

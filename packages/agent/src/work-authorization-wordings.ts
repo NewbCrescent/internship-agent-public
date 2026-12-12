@@ -4,6 +4,7 @@ import type { FieldResolution } from "@internship-agent/browser";
 import { getCurrentFact, LOCAL_CANDIDATE_ID } from "@internship-agent/db";
 import {
   formatFactValue,
+  isClippedLabel,
   isQuestionCutOff,
   plainWorkAuthorizationWording,
   questionTextOf,
@@ -12,7 +13,8 @@ import {
   type BrowserField,
   type MappedQuestion,
   type QuestionContext,
-  type QuestionMapping
+  type QuestionMapping,
+  type QuestionResolution
 } from "@internship-agent/domain";
 
 import { asksForProof } from "./proof-and-condition-holds";
@@ -36,6 +38,11 @@ const LEADING_NOT = /\b(?:government|federal|public sector|dod|department of def
 const REST_NOT = /\bcitizen\w*|\bpermanent residen\w*|\bgreen card\b|\bu\.?\s?s\.? (?:person|national)s?\b|\bexport\w*|\bitar\b|\bear\b|\bsponsor\w*|\bvisas?\b/;
 // An answering instruction or a condition in the notice changes what Yes means ("Select yes only if you can provide proof upon hire.").
 const REST_CONDITION = /\b(?:answer|respond|reply|select|choose|click|mark|indicate|check)\b[^.]*\b(?:yes|no)\b|\bif (?:yes|no|so|not)\b|\bonly if\b|\bpermanent\w*|\bunrestricted\b|\bwithout restrictions?\b|\bany employer\b/;
+// (Track 238) Clipped declarative IRCA / E-Verify / Form I-9 preamble before a plain U.S. work-authorization question.
+const IRCA_PREAMBLE_SPLIT = /^([\s\S]+[.!:])\s*((?:are|do)\s+you\b[^?]*\?)\s*\*?$/i;
+const IRCA_MARKER = /\b(?:immigration reform and control act|irca|e-verify|form i-9)\b/;
+const IRCA_PLAIN_US_WORK_AUTH = new RegExp(String.raw`^(?:are|do) you (?:currently |presently )?(?:legally )?(?:authori[sz]ed|eligible) (?:to work|for employment) (?:in|within) ${US_PLACE}\s*\??$`);
+const IRCA_PREAMBLE_BLOCKED = /\b(?:dod|department of defense|defen[cs]e|security (?:clearance|check|screening|background|investigation|vetting|requirements?)|national security|(?:cyber|information|physical) security|contracts?|contractors?|projects?|driver'?s? licen[cs]e|drug|background|criminal|convict\w*|relocat\w*|commut\w*|on-?site|hybrid|remote|age|years? old|graduat\w*|gpa|degree|transcript|salary|pay|compensation|conflict\w*|non-?compet\w*|non-?solicit\w*|nda|confidential|biometric|recording|artificial intelligence)\b/;
 
 function lower(text: string): string {
   return text.replace(/’/g, "'").toLocaleLowerCase("en-US").replace(/\s+/g, " ").trim();
@@ -124,4 +131,37 @@ export function citizenStatusListResolution(database: DatabaseSync, field: Brows
   const fact = getCurrentFact(database, LOCAL_CANDIDATE_ID, "us_citizen", { kind: "global" });
   if (!fact || fact.value !== true || fact.source !== "user" || fact.reusePolicy !== "auto") return null;
   return { status: "RESOLVED", key: "us_citizen", scope: "global", display: formatFactValue(fact.value), value: true };
+}
+
+/**
+ * (Track 238) Settles a clipped declarative IRCA / E-Verify / Form I-9 preamble whose full text ends in a plain
+ * U.S. work-authorization question (`authorized_to_work`, `country:US`), without relaxing `reconcileFullQuestion`.
+ */
+export function ircaPreambleWorkAuthorization(
+  field: { label: string; fullLabel?: string },
+  labelResolution: QuestionResolution,
+  fullResolution: QuestionResolution
+): QuestionResolution | null {
+  if (labelResolution.status !== "UNMAPPED") return null;
+  if (fullResolution.status !== "RESOLVED" && fullResolution.status !== "NEEDS_INPUT") return null;
+  if (fullResolution.mapping.key !== "authorized_to_work" || scopeKey(fullResolution.mapping.scope) !== "country:US") return null;
+  if (!isClippedLabel(field.label) || field.label.includes("?") || field.fullLabel === undefined || isQuestionCutOff(field)) {
+    return null;
+  }
+  const match = IRCA_PREAMBLE_SPLIT.exec(field.fullLabel.replace(/\s+/g, " ").trim());
+  if (!match) return null;
+  const preamble = lower(match[1]!);
+  const finalQuestion = lower(plainWorkAuthorizationWording(match[2]!)).replace(/\s*(?:\*+|\(required\))$/, "").trim();
+  if (!IRCA_PLAIN_US_WORK_AUTH.test(finalQuestion)) return null;
+  if (
+    preamble.includes("?") ||
+    !IRCA_MARKER.test(preamble) ||
+    REST_NOT.test(preamble) ||
+    REST_CONDITION.test(preamble) ||
+    namesClearanceWords(preamble) ||
+    IRCA_PREAMBLE_BLOCKED.test(preamble)
+  ) {
+    return null;
+  }
+  return fullResolution;
 }

@@ -135,6 +135,7 @@ const EMPLOYER_REFERENCE = /\b(?:here|for us|with us|(?:this|our|the)\s+(?:compa
 // to graduate?", "What is your anticipated graduation year?", "What year do you graduate?", "What is your expected date
 // of graduation?", "Will you be graduating before September 2027?". (Track 89) "When do you graduate?", "What year are you
 // expected to graduate?", "the year you anticipate graduating", "When do you expect to complete your current degree program?".
+// (Track 238) "What is your year of graduation?".
 const GRADUATION_WORDING = new RegExp([
   String.raw`\bwhen (?:are|will) you (?:be )?graduat(?:e|ing)\b`,
   String.raw`\bwhen (?:do|will) you (?:expect|plan|anticipate|intend) to graduate\b`,
@@ -143,7 +144,7 @@ const GRADUATION_WORDING = new RegExp([
   String.raw`\bwhat year do you graduate\b`,
   String.raw`\b(?:anticipated|ancitipated|expected|projected|estimated|planned) graduation (?:year|season|semester|term|month)\b`,
   String.raw`\bgraduation (?:year|season|semester|term|month and year|month\/year)\b`,
-  String.raw`\b(?:date|month and year|month\/year) of graduation\b`,
+  String.raw`\b(?:date|year|month and year|month\/year) of graduation\b`,
   String.raw`\bgraduat(?:e|ing) (?:before|after|by|prior to|no later than|no earlier than) (?:the )?(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.? |spring |summer |fall |autumn |winter )?20\d\d\b`,
   String.raw`\bgraduation date (?:is )?in 20\d\d or (?:later|after|earlier|before)\b`,
   String.raw`\bwhen do you graduate\b`,

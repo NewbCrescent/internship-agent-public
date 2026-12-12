@@ -1,0 +1,10 @@
+// Track 238: year-of-graduation wording, GDIT-shaped export-control above-groups option matching, and clipped IRCA preamble before plain U.S. work authorization; registered in a sidecar so no shared manifest line is edited.
+export const descriptions = {
+  "domain-contracts": "Track 238 (export-control-above-groups-track238.test.ts): usPersonYesNoOption answers GDIT-shaped \"one of the following\" export-control lists with \"Yes, I belong to one of the above groups.\" / \"No, I do not belong to any of the above groups.\" only when the question asks \"?\", lists accepted U.S.-person categories matching the saved status (savedCategoryNamed, never none), allows only an explicit U.S.-person-vs-foreign-person contrast in the preamble, splits glued Workday list markers without breaking (Hawaii) or (Hawaii) Is, and leaves US_PERSON_NOT_SETTLED and Track 152 declarative-only negatives untouched.",
+  "semantic-question-mapping": "Track 238 (held-question-corpus-track238.test.ts): \"What is your year of graduation?\" maps to graduation_date (global and handshake_internal) while preserving Track 236 high-school/secondary-school/GED exclusions and graduation near-miss guards, and ircaPreambleWorkAuthorization settles GDIT run 0856b478's clipped IRCA/E-Verify preamble before plain U.S. work authorization while preserving reconcileFullQuestion(unmapped, mapped) === AMBIGUOUS.",
+  "memory-resolution": "Track 238 (held-questions-track238.integration.test.ts): disposable SQLite startBrowserRun and recheckRunPauses (--apply and dry run) answer year of graduation ['2027'..'2031'], GDIT export-control above-groups, and GDIT 0856b478's clipped IRCA preamble, while holding Protected individual / None of the above via heldByRule and unrelated clipped preambles as AMBIGUOUS."
+};
+export const tests = {
+  "semantic-question-mapping": ["testing-harness/agent/held-question-corpus-track238.test.ts"],
+  "memory-resolution": ["testing-harness/agent/held-questions-track238.integration.test.ts"]
+};
