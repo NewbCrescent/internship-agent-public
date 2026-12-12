@@ -42,6 +42,7 @@ import type { BrowserField, SelfIdentificationAnswers, SelfIdentificationKey } f
  *    is voluntary without a decline option (Samsung).
  *    (Track 188) "Please confirm your veteran status" (NCR Voyix's Workday) is a "please <verb> your <category>" shape, and a saved protected veteran answer takes OFCCP's short "I identify as one or more of the classifications listed."
  *    (Track 215) A "Voluntary Self-Identification:" section prefix, a "(select one)" hint, "(A definition of each ethnic group is provided above.)", the OMB definition after "Are you Hispanic or Latino", OFCCP's classification list after NVIDIA's "Do you identify as one of the following protected veterans", Workable's equal-opportunity preamble before a bare category, and a spaced slash ("race / ethnic group") are not part of the question; Workday's "Please select your <category> which most accurately describes how you identify yourself.", Lockheed's "the ethnic group with which you identify", and Waymo's "Please indicate if you are a veteran or active member …" are shapes; the whole question text (fullLabel) is read; Workable's "SVGs not supported by this browser." option prefix is dropped; Workable's "Individual with a Disability:" definition over Yes/No disability statements is the disability question; and Boston Scientific's veteran options are read without their service note only when the saved answers make the note true.
+ *    (Track 233) Pinpoint's "(click link above for full description of classifications)" after "Veteran Status" (IDT) is a list hint, not part of the question.
  * 3. Exactly one offered option matches the saved answer; two matches are
  *    ambiguous and none is no answer.
  * 4. The candidate's race-only rule (2026-11-26): on a race-only question (the
@@ -112,7 +113,9 @@ function normalize(text: string): string {
 }
 
 // A list hint a form puts in parentheses at the end of a label; any other parenthetical stays part of the question.
-const HINT_PARENTHETICAL = /\s*\((?:(?:please )?(?:mark|select|check|choose) (?:all|one) that appl(?:y|ies)|(?:please )?(?:select|choose) one|optional|voluntary|required|a definition of each (?:ethnic |racial )?group is provided above\.?)\)\s*$/;
+// (Track 233) Pinpoint's equality-monitoring "Veteran Status (click link above for full description of classifications)" (IDT)
+// points to the OFCCP definitions above the form, as "(A definition of each group is provided above.)" does.
+const HINT_PARENTHETICAL = /\s*\((?:(?:please )?(?:mark|select|check|choose) (?:all|one) that appl(?:y|ies)|(?:please )?(?:select|choose) one|optional|voluntary|required|a definition of each (?:ethnic |racial )?group is provided above\.?|(?:please )?(?:click|see) (?:the )?link above for (?:a |the )?(?:full |complete )?descriptions? of (?:the |each )?classifications\.?)\)\s*$/;
 // (Track 215) A form's section name before the question (iCapital's Greenhouse "Voluntary Self-Identification: What is your Gender?").
 const SELF_ID_PREFIX = /^(?:voluntary )?self[- ]identification: /;
 // (Track 215) The federal (OMB) definition a form appends to "Are you Hispanic or Latino" (KLA's Workday), word for word.

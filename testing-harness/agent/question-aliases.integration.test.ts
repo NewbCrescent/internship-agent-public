@@ -878,6 +878,30 @@ describe("sensitive stops and the saved self-identification answers (Track 91, f
     ws.database.close();
   });
 
+  it("settles IDT's held Pinpoint veteran status stop with a classification-link hint from each saved veteran answer (Track 233)", async () => {
+    // Label, field id, and options copied from IDT's Pinpoint runs' pause records (2026-12-12); saved values are fictional.
+    const LABEL = "Veteran Status (click link above for full description of classifications)";
+    const FIELD_ID = "application_form_equality_monitoring_veteran_status_click_link_above_for_full_description_of_classifications";
+    const OPTIONS = ["I identify as one or more of the classifications of Protected Veteran listed", "I am not a Protected Veteran", "I do not wish to identify"];
+    for (const value of ["not_veteran", "veteran_not_protected", "protected_veteran"] as const) {
+      const ws = workspace();
+      const like = await start(ws, [pythonSelect(), submitButton]);
+      const held = heldRun(ws, like, [sensitivePause(LABEL, FIELD_ID, { options: OPTIONS })]);
+
+      const dry = await recheckRunPauses(ws.database, held.id, { apply: false });
+      expect(dry.matches, value).toEqual([]);
+
+      saveFact(ws.database, { key: "eeo_veteran_status", scope: { kind: "global" }, value });
+      const result = await recheckRunPauses(ws.database, held.id, { apply: true });
+      expect(result.matches.map((match) => [match.fieldId, match.kind]), value).toEqual([[FIELD_ID, "self_identification"]]);
+      for (const pause of getBrowserRun(ws.database, held.id)!.pauses) expect(pause, value).toMatchObject({ status: "answered", answer: null });
+      expect(ws.database.prepare("SELECT COUNT(*) AS n FROM candidate_question_answers").get()).toEqual({ n: 0 });
+      expect(aliasRows(ws.database)).toEqual([]);
+      expect(rowsText(ws)).not.toMatch(/not_veteran|veteran_not_protected|protected_veteran/i);
+      ws.database.close();
+    }
+  });
+
   it("settles a pronoun question an older run recorded as sensitive from the saved pronouns answer, never through a recorded wording", async () => {
     const ws = workspace();
     const like = await start(ws, [pythonSelect(), submitButton]);

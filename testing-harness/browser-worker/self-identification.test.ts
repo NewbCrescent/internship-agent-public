@@ -1830,3 +1830,132 @@ describe("held self-identification wordings (Track 215, fictional answers)", () 
     expect(matchSelfIdentificationOption(WAYMO_RACE, { eeo_race_ethnicity: "two_or_more_races" })).toBeNull();
   });
 });
+
+describe("Pinpoint's veteran status with a classification-link hint (Track 233, fictional answers)", () => {
+  // Label and options copied from IDT's Pinpoint runs' pause records (2026-12-12). Every saved value is fictional, and each case
+  // saves one combination at a time.
+  const PINPOINT_LABEL = "Veteran Status (click link above for full description of classifications)";
+  const PINPOINT_PROTECTED = "I identify as one or more of the classifications of Protected Veteran listed";
+  const PINPOINT_NOT_PROTECTED = "I am not a Protected Veteran";
+  const PINPOINT_DECLINE = "I do not wish to identify";
+  const PINPOINT_OPTIONS = [PINPOINT_PROTECTED, PINPOINT_NOT_PROTECTED, PINPOINT_DECLINE];
+  const PINPOINT = field(PINPOINT_LABEL, PINPOINT_OPTIONS);
+  const PINPOINT_PLACEHOLDER = field(PINPOINT_LABEL, ["Select...", ...PINPOINT_OPTIONS]);
+  const VETERAN_VALUES = [undefined, "not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const SERVICE_VALUES = [undefined, "never_served", "serving_now", "served_before"] as const;
+  type Veteran = (typeof VETERAN_VALUES)[number];
+  type Service = (typeof SERVICE_VALUES)[number];
+  const SAVED_VETERAN = ["not_veteran", "veteran_not_protected", "protected_veteran"] as const;
+  const EXPECTED: Record<(typeof SAVED_VETERAN)[number], string> = {
+    not_veteran: PINPOINT_NOT_PROTECTED,
+    veteran_not_protected: PINPOINT_NOT_PROTECTED,
+    protected_veteran: PINPOINT_PROTECTED
+  };
+  const answers = (v: Veteran, s: Service): SelfIdentificationAnswers => ({
+    ...(v ? { eeo_veteran_status: v } : {}),
+    ...(s ? { eeo_military_service: s } : {})
+  });
+
+  it("reads the hinted label as a veteran identity question", () => {
+    expect(isIdentityQuestion(PINPOINT_LABEL)).toBe(true);
+    expect(selfIdentificationCategory(PINPOINT)).toBe("veteran");
+    expect(selfIdentificationCategory(PINPOINT_PLACEHOLDER)).toBe("veteran");
+    expect(classifyFieldRole(PINPOINT)).toBe("eeo");
+  });
+
+  it("maps every saved veteran answer to its one option, whatever military service answer is saved, with or without the placeholder", () => {
+    for (const target of [PINPOINT, PINPOINT_PLACEHOLDER]) {
+      for (const v of SAVED_VETERAN) {
+        for (const s of SERVICE_VALUES) {
+          const match = matchSelfIdentificationOption(target, answers(v, s));
+          expect(match, `${target.options?.length} ${v} ${s}`).toEqual({ key: "eeo_veteran_status", option: EXPECTED[v] });
+          expect(match?.option, `${target.options?.length} ${v} ${s}`).not.toBe(PINPOINT_DECLINE);
+          expect(match?.option, `${target.options?.length} ${v} ${s}`).not.toBe("Select...");
+        }
+      }
+    }
+  });
+
+  it("answers common OFCCP option wordings under the hinted label and its variants", () => {
+    const labels = [
+      PINPOINT_LABEL,
+      "Veteran Status (See the link above for a full description of the classifications.)",
+      "Protected Veteran Status (click link above for full description of classifications)"
+    ];
+    const GREENHOUSE_OPTIONS = [
+      "I am not a protected veteran", "I identify as one or more of the classifications of protected veteran", "I don't wish to answer"
+    ];
+    const WORKDAY_OPTIONS = [
+      "I am not a veteran", "I identify as a veteran, just not a protected veteran",
+      "I identify as one or more of the classifications of protected veteran", "I do not wish to answer"
+    ];
+    const NCR_OPTIONS = [
+      "Select One", "I identify as one or more of the classifications listed.", "I identify as a Veteran, just not a Protected Veteran.",
+      "I am not a Veteran.", "I do not wish to self-identify."
+    ];
+    // [set, options, not_veteran, veteran_not_protected, protected_veteran]
+    const sets: Array<[string, string[], string, string, string]> = [
+      ["greenhouse", GREENHOUSE_OPTIONS, GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[0]!, GREENHOUSE_OPTIONS[1]!],
+      ["workday", WORKDAY_OPTIONS, WORKDAY_OPTIONS[0]!, WORKDAY_OPTIONS[1]!, WORKDAY_OPTIONS[2]!],
+      ["ncr", NCR_OPTIONS, "I am not a Veteran.", "I identify as a Veteran, just not a Protected Veteran.",
+        "I identify as one or more of the classifications listed."]
+    ];
+    for (const label of labels) {
+      for (const [set, options, notVeteran, notProtected, protectedVeteran] of sets) {
+        const target = field(label, options);
+        const expected: Record<(typeof SAVED_VETERAN)[number], string> = {
+          not_veteran: notVeteran, veteran_not_protected: notProtected, protected_veteran: protectedVeteran
+        };
+        for (const v of SAVED_VETERAN) expect(pick(target, answers(v, undefined)), `${label} ${set} ${v}`).toBe(expected[v]);
+      }
+    }
+  });
+
+  it("pauses with no saved veteran answer or an unknown one", () => {
+    for (const target of [PINPOINT, PINPOINT_PLACEHOLDER]) {
+      for (const s of SERVICE_VALUES) {
+        expect(matchSelfIdentificationOption(target, answers(undefined, s)), `${target.options?.length} ${s}`).toBeNull();
+      }
+      expect(matchSelfIdentificationOption(target, { eeo_veteran_status: "veteran" })).toBeNull();
+    }
+  });
+
+  it("keeps two matching options, no matching option, and look-alike hinted labels held", () => {
+    const twoProtected = field(PINPOINT_LABEL, [
+      PINPOINT_PROTECTED, "I identify as one or more of the classifications of protected veteran", PINPOINT_NOT_PROTECTED, PINPOINT_DECLINE
+    ]);
+    const twoNotProtected = field(PINPOINT_LABEL, [PINPOINT_PROTECTED, PINPOINT_NOT_PROTECTED, "I am not a protected veteran.", PINPOINT_DECLINE]);
+    const noMatch = field(PINPOINT_LABEL, ["Armed Forces Service Medal Veteran", "Recently Separated Veteran", PINPOINT_DECLINE]);
+    const noDecline = field(PINPOINT_LABEL, [PINPOINT_PROTECTED, PINPOINT_NOT_PROTECTED, "Other"]);
+    const lookAlikes = [
+      "Spouse's Veteran Status (click link above for full description of classifications)",
+      "Veteran Status (click link above)",
+      "Veteran Status (click link above for full description of veteran-owned business classifications)",
+      "Veteran Status (click link above for full description of classifications) (veteran-owned business)",
+      "Veteran Status of your spouse (click link above for full description of classifications)"
+    ];
+    for (const v of SAVED_VETERAN) {
+      for (const s of [undefined, "never_served"] as const) {
+        const saved = answers(v, s);
+        if (v === "protected_veteran") expect(matchSelfIdentificationOption(twoProtected, saved), `two ${v} ${s}`).toBeNull();
+        else expect(matchSelfIdentificationOption(twoNotProtected, saved), `two ${v} ${s}`).toBeNull();
+        expect(matchSelfIdentificationOption(noMatch, saved), `none ${v} ${s}`).toBeNull();
+        expect(matchSelfIdentificationOption(noDecline, saved), `no decline ${v} ${s}`).toBeNull();
+        for (const label of lookAlikes) {
+          expect(matchSelfIdentificationOption(field(label, PINPOINT_OPTIONS), saved), `${label} ${v} ${s}`).toBeNull();
+        }
+      }
+    }
+  });
+
+  it("plans the chosen option with a reason that never names the saved answer", () => {
+    for (const v of SAVED_VETERAN) {
+      const saved = matchSelfIdentificationOption(PINPOINT, answers(v, undefined));
+      const resolution: FieldResolution = saved ? { status: "SELF_IDENTIFIED", ...saved } : { status: "UNAVAILABLE" };
+      const result = plan([PINPOINT], [[PINPOINT.id, resolution]]);
+      expect(result.pauses, v).toEqual([]);
+      expect(result.decisions[0], v).toMatchObject({ action: "choose", value: EXPECTED[v] });
+      expect(result.decisions[0]!.reason, v).not.toMatch(/not_veteran|veteran_not_protected|protected_veteran/i);
+    }
+  });
+});

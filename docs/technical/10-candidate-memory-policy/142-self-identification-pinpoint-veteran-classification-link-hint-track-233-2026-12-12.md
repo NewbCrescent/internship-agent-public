@@ -1,0 +1,5 @@
+**Pinpoint's veteran classification-link hint (Track 233, 2026-12-12).**
+Pinpoint's equality-monitoring "Veteran Status (click link above for full description of classifications)" (IDT) is the bare "Veteran Status" question; its parenthetical points to the OFCCP definitions above the form and is a list hint like "(A definition of each group is provided above.)".
+The saved veteran answer picks OFCCP's "I identify as one or more of the classifications of Protected Veteran listed" or "I am not a Protected Veteran" only when exactly one option matches.
+Two matches, no match, a look-alike label, or no saved answer still pauses, and no saved value reaches a model, log, notice, or report.
+Regressions: "Pinpoint's veteran status with a classification-link hint (Track 233, fictional answers)" in `testing-harness/browser-worker/self-identification.test.ts` and the Track 233 stop re-check test in `testing-harness/agent/question-aliases.integration.test.ts`; the bug is `bugs/open/pinpoints-veteran-status-question-with-a-classification-link-hint-held-idt-applications.md`.
