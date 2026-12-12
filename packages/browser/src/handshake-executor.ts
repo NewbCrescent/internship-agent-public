@@ -2809,6 +2809,11 @@ async function chooseComboboxOption(page: Page, control: Locator, field: Browser
  * and `.helper-text--error`, and error-classed elements inside Ashby's and
  * Lever's field containers (selectors derived from public markup, not
  * verified live; a miss only turns field errors into an unknown outcome).
+ * (Track 235) Also reads Pinpoint's validation summary lines ("Please select
+ * at least 1 option to the question '<title>'.", matched to the question
+ * mount with that title, or with no ref when none matches) and a generic
+ * "<question> is required" or "<question> can't be blank" line only when it
+ * names a question on the page whose control is empty.
  * Runs in the page, so every helper is declared here.
  */
 function readInvalidFieldsIn(root: Element): InvalidField[] {
@@ -2927,6 +2932,101 @@ function readInvalidFieldsIn(root: Element): InvalidField[] {
     if (seen.has(key)) continue;
     seen.add(key);
     found.push({ ref, label: text, error, element: row });
+  }
+  // (Track 235) Pinpoint re-renders the form after a POST it refused with a summary at the top and no field marked
+  // invalid: "Please select at least 1 option to the question '<title>'." names a question (its quote may be clipped
+  // with "…"). Such a line names the Pinpoint question mount with that title (by the field id collectControlsIn gave its
+  // control), else it is kept with no ref (a site-error safeguard). A generic "<question> is required" or "<question>
+  // can't be blank" line counts only when it names a question on the page whose control is empty; "Yes / no answers to
+  // questions can't be blank." names none and is ignored.
+  const PINPOINT_QUESTION = '[id^="Shared::Form::Questions::"]';
+  // Copy of unsubmitted-evidence.ts PINPOINT_VALIDATION_LINE (this runs in the page).
+  const PINPOINT_LINE = /^Please select at least (?:1|one) options? to the question\s+['‘’"“](.+)['’"”]\s*\.?$/i;
+  const REQUIRED_LINE = /^['‘’"“]?(.{2,300}?)['’"”]?\s+(?:is required|is a required (?:field|question)|can(?:'|’)t be blank|cannot be blank|must be (?:answered|selected|completed|filled in|filled out))\s*\.?$/i;
+  const norm = (text: string): string => collapse(text).replace(/[\s*:.]+$/, "").toLowerCase();
+  /** Copy of collectControlsIn's pinpointQuestionOf title rule (this runs in the page). */
+  const pinpointTitle = (block: Element): string => {
+    const shownTitle = textOf(block.querySelector(".external-form__label--title"));
+    if (shownTitle) return shownTitle;
+    const script = document.querySelector(`script.js-react-on-rails-component[data-dom-id="${CSS.escape(block.id)}"]`);
+    if (!script) return "";
+    try {
+      const props = JSON.parse(script.textContent ?? "") as { questionDetails?: { title?: unknown } } | null;
+      const title = props?.questionDetails?.title;
+      return typeof title === "string" ? collapse(title) : "";
+    } catch {
+      return "";
+    }
+  };
+  /** The field id collectControlsIn gives the mount's control: a radio or same-name checkbox name, a list's or box's id or name, or the unread-question tag. */
+  const blockRef = (block: Element): string | null => {
+    const radio = block.querySelector('input[type="radio"][name]') as HTMLInputElement | null;
+    if (radio) return radio.name;
+    const boxes = Array.from(block.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+    if (boxes.length >= 2 && boxes[0]!.name && boxes.every((box) => box.name === boxes[0]!.name)) return boxes[0]!.name;
+    const list = block.querySelector('input[role="combobox"]') as HTMLInputElement | null;
+    if (list && (list.id || list.name)) return list.id || list.name;
+    const control = Array.from(block.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), textarea, select'))
+      .find((candidate) => !(candidate instanceof HTMLSelectElement && !candidate.name && candidate.getClientRects().length === 0)) as HTMLInputElement | undefined;
+    if (control && (control.id || control.name)) return control.id || control.name;
+    const tag = block.getAttribute("data-ia-control");
+    // "unread-question-" is a copy of form-recognition.ts UNREAD_QUESTION_ID_PREFIX (this runs in the page).
+    return tag ? `unread-question-${tag}` : null;
+  };
+  /** Whether a Pinpoint mount's control holds no answer. */
+  const blockEmpty = (block: Element): boolean => {
+    if (block.querySelector('input[type="radio"]:checked, input[type="checkbox"]:checked')) return false;
+    if (block.querySelector('[class*="single-value"], [class*="multi-value"]')) return false;
+    return !Array.from(block.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([role="combobox"]), textarea, select'))
+      .some((control) => collapse((control as HTMLInputElement).value) !== "");
+  };
+  /** Whether a field control holds no answer (radios and checkboxes by name). */
+  const controlEmpty = (control: Element): boolean => {
+    if (control instanceof HTMLInputElement && (control.type === "radio" || control.type === "checkbox")) {
+      if (!control.name) return !control.checked;
+      return !Array.from(document.getElementsByName(control.name)).some((other) => (other as HTMLInputElement).checked);
+    }
+    return collapse((control as HTMLInputElement).value) === "";
+  };
+  const controlRef = (control: Element): string | null => {
+    const input = control as HTMLInputElement;
+    if (input instanceof HTMLInputElement && (input.type === "radio" || input.type === "checkbox") && input.name) return input.name;
+    return input.id || input.name || control.getAttribute("data-ia-control") || null;
+  };
+  const blocks = Array.from(root.querySelectorAll(PINPOINT_QUESTION));
+  const pushLine = (ref: string | null, label: string, line: string, element: Element): void => {
+    const key = ref ?? label;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ ref, label, error: line.slice(0, 200), element });
+  };
+  const summaryLines = [...new Set(((root as HTMLElement).innerText ?? "").split("\n").map((line) => collapse(line)).filter(Boolean))];
+  for (const line of summaryLines) {
+    const pinpointLine = PINPOINT_LINE.exec(line);
+    if (pinpointLine) {
+      const question = pinpointLine[1]!;
+      const wanted = norm(question);
+      let block = blocks.find((candidate) => norm(pinpointTitle(candidate)) === wanted) ?? null;
+      if (!block && /(?:…|\.\.\.)$/.test(question.trim())) {
+        const start = norm(question.trim().replace(/(?:…|\.\.\.)$/, ""));
+        const matches = start ? blocks.filter((candidate) => norm(pinpointTitle(candidate)).startsWith(start)) : [];
+        if (matches.length === 1) block = matches[0]!;
+      }
+      if (block) pushLine(blockRef(block), unstar(pinpointTitle(block)), line, block);
+      else pushLine(null, unstar(question), line, root);
+      continue;
+    }
+    const requiredLine = REQUIRED_LINE.exec(line);
+    if (!requiredLine) continue;
+    const wanted = norm(requiredLine[1]!);
+    if (!wanted) continue;
+    const block = blocks.find((candidate) => norm(pinpointTitle(candidate)) === wanted);
+    if (block) {
+      if (blockEmpty(block)) pushLine(blockRef(block), unstar(pinpointTitle(block)), line, block);
+      continue;
+    }
+    const control = Array.from(root.querySelectorAll(CONTROL)).find((candidate) => isField(candidate) && norm(labelOf(candidate)) === wanted);
+    if (control && controlEmpty(control)) pushLine(controlRef(control), labelOf(control), line, control);
   }
   found.sort((a, b) => (a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   return found.slice(0, 30).map(({ ref, label, error }) => ({ ref, label, error }));
@@ -3092,6 +3192,14 @@ export function attachedNamesFromText(text: string): string[] {
  * (Track 211) Pinpoint's nameless, undrawn `<select>` copy of a react-select
  * list (isUndrawnListCopy) is never a field and never another question's
  * control in a label search, so the react-select reads its own label.
+ * (Track 235) A control inside a Pinpoint question mount
+ * (`Shared::Form::Questions::<Type>-react-component-<uuid>`, pinpointQuestionOf)
+ * takes the mount's title (its `.external-form__label--title` span, else the
+ * mount's React-on-Rails props) for a radio or same-name checkbox question,
+ * never the form section's "3.Questions" legend, and is required when the
+ * title span carries `external-form__label--required` or the props say
+ * required; a drawn required mount with no control read here becomes an
+ * `unread-question-<tag>` control.
  */
 export function collectControlsIn(root: Element): RawControl[] {
   const controls: RawControl[] = [];
@@ -3455,8 +3563,40 @@ export function collectControlsIn(root: Element): RawControl[] {
       : "";
     return collapse(channel && body ? `${channel}: ${body}` : body);
   };
+  /**
+   * (Track 235) Pinpoint draws each custom question in its own React-on-Rails mount,
+   * `div#Shared::Form::Questions::<Type>-react-component-<uuid>`, followed by a
+   * `script.js-react-on-rails-component[data-dom-id=<mount id>]` whose JSON props hold `questionDetails` (title,
+   * required). The question's title is its `.external-form__label--title` span, else the props' title; it is required
+   * when that span has `external-form__label--required` (Pinpoint draws the asterisk with CSS, no attribute) or the props
+   * say so. Null outside such a mount, or when neither says anything. Cached per mount for this collection.
+   */
+  const PINPOINT_QUESTION = '[id^="Shared::Form::Questions::"]';
+  const pinpointBlocks = new Map<Element, { title: string; required: boolean } | null>();
+  const pinpointQuestionOf = (element: Element): { block: Element; title: string; required: boolean } | null => {
+    const block = element.closest(PINPOINT_QUESTION);
+    if (!block || !root.contains(block)) return null;
+    if (!pinpointBlocks.has(block)) {
+      let details: { title?: unknown; required?: unknown } | null = null;
+      const script = document.querySelector(`script.js-react-on-rails-component[data-dom-id="${CSS.escape(block.id)}"]`);
+      if (script) {
+        try {
+          const props = JSON.parse(script.textContent ?? "") as { questionDetails?: unknown } | null;
+          if (props && typeof props.questionDetails === "object" && props.questionDetails !== null) details = props.questionDetails as { title?: unknown; required?: unknown };
+        } catch {
+          details = null;
+        }
+      }
+      const title = unstar(textOf(block.querySelector(".external-form__label--title")) || (typeof details?.title === "string" ? collapse(details.title) : ""));
+      const required = Boolean(block.querySelector(".external-form__label--required")) || details?.required === true;
+      pinpointBlocks.set(block, title || required ? { title, required } : null);
+    }
+    const found = pinpointBlocks.get(block);
+    return found ? { block, ...found } : null;
+  };
   const requiredOf = (element: Element, label: string | undefined): boolean => {
     if ((element as HTMLInputElement).required || element.getAttribute("aria-required") === "true") return true;
+    if (pinpointQuestionOf(element)?.required) return true;
     if (element.closest('[role="group"], [role="radiogroup"], fieldset')?.getAttribute("aria-required") === "true") return true;
     if (ashbyRequired(element)) return true;
     return MARKER.test(label ?? "");
@@ -3854,7 +3994,11 @@ export function collectControlsIn(root: Element): RawControl[] {
       const radioIds = new Set(radios.map((radio) => radio.id).filter(Boolean));
       const titleLabel = group ? Array.from(group.querySelectorAll("label")).find((label) =>
         !label.querySelector(CONTROL) && !radioIds.has(label.getAttribute("for") ?? "")) : undefined;
-      const ownTitle = (max: number): string => textingConsentQuestion(input)
+      // (Track 235) A Pinpoint question's own title comes first: its group is the form section's fieldset, whose legend
+      // ("3.Questions") names every question in the section.
+      const pinpoint = pinpointQuestionOf(input);
+      const ownTitle = (max: number): string => (pinpoint?.title ? pinpoint.title.slice(0, max) : "")
+        || textingConsentQuestion(input)
         || (group ? textOf(group.querySelector("legend")) || byIds(group.getAttribute("aria-labelledby")) || collapse(group.getAttribute("aria-label")) || textOf(titleLabel) || "" : "")
         || questionLabelNear(input, max);
       const titleText = ownTitle(LABEL_MAX);
@@ -3886,7 +4030,7 @@ export function collectControlsIn(root: Element): RawControl[] {
         label: (consentBlock ? unstar(rawLabel) : ashbyDescribed(input, unstar(rawLabel))) || undefined,
         ...(fullRaw ? { fullLabel: consentBlock ? unstar(fullRaw) : ashbyDescribed(input, unstar(fullRaw)) } : {}),
         required: radios.some((radio) => radio.required) || group?.getAttribute("aria-required") === "true" || (!consentBlock && ashbyRequired(input)) || MARKER.test(rawLabel)
-          || Boolean(before?.marked),
+          || Boolean(before?.marked) || Boolean(pinpoint?.required),
         options: options.filter(Boolean),
         value: checked ? optionLabel(checked) || undefined : undefined
       });
@@ -3948,7 +4092,9 @@ export function collectControlsIn(root: Element): RawControl[] {
       if (boxes.length >= 2) {
         if (namesDone.has(`checkbox:${input.name}`)) continue;
         namesDone.add(`checkbox:${input.name}`);
-        const boxLabel = (max: number): string => questionLabelNear(input, max) || nameLabel(input.name);
+        // (Track 235) A Pinpoint question's own title and required flag come first.
+        const pinpoint = pinpointQuestionOf(input);
+        const boxLabel = (max: number): string => (pinpoint?.title ? pinpoint.title.slice(0, max) : "") || questionLabelNear(input, max) || nameLabel(input.name);
         const rawLabel = boxLabel(LABEL_MAX);
         const fullRaw = fullerLabel(rawLabel, boxLabel);
         const checked = boxes.filter((box) => box.checked).map(optionLabel).filter(Boolean);
@@ -3962,7 +4108,7 @@ export function collectControlsIn(root: Element): RawControl[] {
           name: input.name,
           label: unstar(rawLabel) || undefined,
           ...(fullRaw ? { fullLabel: unstar(fullRaw) } : {}),
-          required: boxes.some((box) => box.required) || MARKER.test(rawLabel),
+          required: boxes.some((box) => box.required) || MARKER.test(rawLabel) || Boolean(pinpoint?.required),
           options: boxes.map(optionLabel).filter(Boolean),
           value: checked.length ? checked.join(", ") : undefined
         });
@@ -4044,6 +4190,16 @@ export function collectControlsIn(root: Element): RawControl[] {
     // (Track 111) A multi-select pill list with two or more options is read as a multi-select question; with 0–1 it stays unread.
     if (Array.from(row.querySelectorAll(ORACLE_MULTI_PILLS)).some((list) => list.querySelectorAll("button").length >= 2)) continue;
     controls.push({ tag: "input", type: "unread-question", id: `${UNREAD_QUESTION}${refOf(row)}`, label: unstar(textOf(label)) || undefined, required: true });
+  }
+  // (Track 235) A required Pinpoint question mount that is drawn but holds no control read here (a Boolean drawn with
+  // buttons only) becomes one `unread-question` control, so planAutofill pauses on it instead of Pinpoint refusing the
+  // submit. An undrawn mount (a conditional question not shown) is left out.
+  for (const block of Array.from(root.querySelectorAll(PINPOINT_QUESTION))) {
+    const question = pinpointQuestionOf(block);
+    if (!question?.required || !question.title) continue;
+    if (block.getBoundingClientRect().height === 0 || getComputedStyle(block).visibility === "hidden" || !textOf(block)) continue;
+    if (block.querySelector('input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radiogroup"], [role="radio"]')) continue;
+    controls.push({ tag: "input", type: "unread-question", id: `${UNREAD_QUESTION}${refOf(block)}`, label: question.title, required: true });
   }
   return controls;
 }

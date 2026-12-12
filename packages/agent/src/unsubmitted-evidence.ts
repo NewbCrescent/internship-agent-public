@@ -41,7 +41,12 @@ import type { StoredSubmitEvidence } from "./submit-evidence";
  *   that need to be fixed before you can submit your application.") after the
  *   click, on the run's own job's section page with its Submit control still
  *   shown (Track 106): Oracle checks the form before it sends anything
- *   (judgeOracleCapture).
+ *   (judgeOracleCapture);
+ * - Pinpoint's form re-rendered after the click with its own validation summary
+ *   ("Please select at least 1 option to the question '…'.") and its Submit
+ *   Application control still shown, on the run's own posting (Track 235):
+ *   Pinpoint re-renders the form instead of taking an application with
+ *   unanswered required questions (judgePinpointCapture).
  * Every capture must be on the run's own application page and show no
  * confirmation, failure, correction, invalid field, or other challenge, and
  * still show the submit control (on Lever, its form heading). Anything else
@@ -75,7 +80,7 @@ export const DOVER_CAPTCHA_ALERT = /^please complete the captcha verification\.?
 
 export type NeverTakenKind =
   | "ashby-busy-evidence" | "dover-turnstile-evidence" | "intact-form-evidence" | "ashby-captcha-evidence" | "lever-hcaptcha-evidence"
-  | "oracle-validation-evidence" | "lever-solved-unsent-evidence";
+  | "oracle-validation-evidence" | "lever-solved-unsent-evidence" | "pinpoint-validation-evidence";
 
 export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "ashby-busy-evidence": "its post-submit evidence shows Ashby's \"We're updating your application\" notice at the last submit click, with the form still shown",
@@ -84,7 +89,8 @@ export const NEVER_TAKEN_TEXT: Record<NeverTakenKind, string> = {
   "ashby-captcha-evidence": "its post-submit evidence shows a reCAPTCHA image challenge after the submit click, and Ashby's network record shows no submit request was sent",
   "lever-hcaptcha-evidence": "its post-submit evidence shows Lever's hCaptcha challenge after the submit click, still on the application page; Lever sends the form only once hCaptcha returns a token",
   "lever-solved-unsent-evidence": "its post-submit evidence shows Lever's application form unchanged on its /apply page after you solved its hCaptcha in the dashboard, with no confirmation, error, or challenge; a Lever form that is sent leaves that page",
-  "oracle-validation-evidence": "its post-submit evidence shows Oracle's own validation summary (\"You have N issues that need to be fixed before you can submit your application.\") with its Submit control still on the form; Oracle checks the form before it sends anything"
+  "oracle-validation-evidence": "its post-submit evidence shows Oracle's own validation summary (\"You have N issues that need to be fixed before you can submit your application.\") with its Submit control still on the form; Oracle checks the form before it sends anything",
+  "pinpoint-validation-evidence": "its post-submit evidence shows Pinpoint's form again with its own validation summary (\"Please select at least 1 option to the question '…'.\") and its Submit Application control still on the form; Pinpoint re-renders the form instead of taking an application with unanswered required questions"
 };
 
 /** The kinds that are a CAPTCHA shown after the submit click with proof the form was not sent (Track 100; Track 116's solved Lever form). */
@@ -182,8 +188,26 @@ function oracleJobKey(url: string): string | null {
   return parsed && job ? `${parsed.hostname.toLowerCase()}${job[1]}` : null;
 }
 
+/**
+ * (Track 235) Pinpoint's validation summary line after a submit it refused (captured 2026-12-12, IDT runs <run id>,
+ * <run id>, <run id>); its quote may be clipped with "…". Copy kept in handshake-executor.ts readInvalidFieldsIn.
+ */
+export const PINPOINT_VALIDATION_LINE = /^Please select at least (?:1|one) options? to the question\s+['‘’"“](.+)['’"”]\s*\.?$/i;
+
+const PINPOINT_POSTING_PATH = /^(?:\/[a-z]{2}(?:-[a-z]{2,4})?)?\/postings\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/applications(?:\/new)?\/?$/i;
+
+/** (Track 235) A Pinpoint application page's key: `<host>/postings/<uuid>` for its /applications/new form and the /applications re-render. Null otherwise. */
+function pinpointPostingKey(url: string): string | null {
+  const parsed = URL.parse(url);
+  if (!parsed) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!host.endsWith(".pinpointhq.com")) return null;
+  const posting = PINPOINT_POSTING_PATH.exec(parsed.pathname);
+  return posting ? `${host}/postings/${posting[1]!.toLowerCase()}` : null;
+}
+
 /** The site whose never-taken rules apply, by both URLs; null for any other site. */
-export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | "lever" | "oracle" | null {
+export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dover" | "lever" | "oracle" | "pinpoint" | null {
   if (isAshbyApplicationUrl(runUrl) && isAshbyApplicationUrl(evidenceUrl)) return "ashby";
   const run = applicationPageKey(runUrl);
   const evidence = applicationPageKey(evidenceUrl);
@@ -191,6 +215,8 @@ export function captureSite(runUrl: string, evidenceUrl: string): "ashby" | "dov
   if (isLeverApplicationPage(runUrl) && isLeverApplicationPage(evidenceUrl)) return "lever";
   // (Track 106) The same job is checked in judgeOracleCapture.
   if (oracleJobKey(runUrl) !== null && oracleJobKey(evidenceUrl) !== null) return "oracle";
+  // (Track 235) The same posting is checked in judgePinpointCapture.
+  if (pinpointPostingKey(runUrl) !== null && pinpointPostingKey(evidenceUrl) !== null) return "pinpoint";
   return null;
 }
 
@@ -225,12 +251,13 @@ export function judgeSubmitCapture(
   run: Pick<BrowserRun, "applicationUrl">, capture: Capture, context: { solvedInDashboard?: boolean } = {}
 ): CaptureVerdict {
   const site = captureSite(run.applicationUrl, capture.url);
-  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, on Lever's with its hCaptcha challenge, or on Oracle's with its validation summary" };
+  if (site === null) return { refusal: "is read as never taken only on an Ashby or Dover application page, on Lever's with its hCaptcha challenge, or on Oracle's or Pinpoint's with its validation summary" };
   if (site === "oracle") return judgeOracleCapture(run, capture);
+  if (site === "pinpoint") return judgePinpointCapture(run, capture);
 
   // Ashby's network record (Track 22): what its server answered outranks what the page showed.
   const network = capture.ashbyNetwork ?? null;
-  // Only an Ashby page's record counts; site is "ashby", "dover", or "lever" here (Oracle is judged above).
+  // Only an Ashby page's record counts; site is "ashby", "dover", or "lever" here (Oracle and Pinpoint are judged above).
   const noSubmitSent = site === "ashby" && network !== null && network.submits.length === 0;
   if (network !== null) {
     const submits = network.submits;
@@ -350,6 +377,32 @@ function judgeOracleCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Ca
     return { refusal: "does not show the submit control (\"Submit\") still on the form" };
   }
   return { kind: "oracle-validation-evidence", text: NEVER_TAKEN_TEXT["oracle-validation-evidence"] };
+}
+
+/**
+ * (Track 235) A Pinpoint capture reads as never taken only when it shows Pinpoint's own validation summary after the
+ * click (a PINPOINT_VALIDATION_LINE line; outcome "unknown" with no detail, as the reader recorded it before Track 235,
+ * or "field-errors"): Pinpoint re-renders the form at /applications instead of taking an application with unanswered
+ * required questions. It must be on the run's own posting, show no challenge and no confirmation, and still show its
+ * Submit Application control. The questions the summary names are its own, so invalid fields and alert text do not refuse it.
+ */
+function judgePinpointCapture(run: Pick<BrowserRun, "applicationUrl">, capture: Capture): CaptureVerdict {
+  if (!(capture.outcome === "unknown" && capture.detail === null) && capture.outcome !== "field-errors") {
+    return { refusal: `records the outcome "${capture.outcome}"${capture.outcome === "unknown" ? " with a detail" : ""}; on Pinpoint only its validation summary after the click shows the submit was not taken` };
+  }
+  const runPosting = pinpointPostingKey(run.applicationUrl);
+  if (runPosting === null || runPosting !== pinpointPostingKey(capture.url)) return { refusal: "was captured at another address than the run's application page" };
+  if (capture.challenge !== null) return { refusal: "shows a challenge" };
+  const confirmation = readConfirmationFromText(capture.text);
+  if (confirmation !== null) return { refusal: `shows confirmation text ("${clip(confirmation, 60)}")` };
+  const lines = capture.text.split("\n").map((line) => line.trim());
+  if (!lines.some((line) => PINPOINT_VALIDATION_LINE.test(line))) {
+    return { refusal: "does not show Pinpoint's validation summary (\"Please select at least 1 option to the question '…'.\")" };
+  }
+  if (!lines.some((line) => /^submit application$/i.test(line))) {
+    return { refusal: "does not show the submit control (\"Submit Application\") still on the form" };
+  }
+  return { kind: "pinpoint-validation-evidence", text: NEVER_TAKEN_TEXT["pinpoint-validation-evidence"] };
 }
 
 type TimedCapture = Capture & Pick<StoredSubmitEvidence, "capturedAt">;

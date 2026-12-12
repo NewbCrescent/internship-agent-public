@@ -83,7 +83,19 @@
  * options although its react-select menu draws them without role="option",
  * the relocation question reads its question, and State and the one relocation
  * statement a saved relocation Yes picks are chosen and kept after a click on
- * the covered input falls back to the react-select control. No followed
+ * the covered input falls back to the react-select control. (xiii) (Track
+ * 235) Pinpoint's custom questions (section fieldset, question mounts and their
+ * props captured 2026-12-12; the Boolean radios, the summary box, and the POST
+ * re-render modelled) read each Yes/No question's own title, never the
+ * "3.Questions" section legend, and required from the title's required class
+ * or the props; an undrawn conditional mount gives nothing and a drawn required
+ * mount with no control pauses as an unread question; the one-option accuracy
+ * certification is signed under the attestation setting with its whole text;
+ * and after the click Pinpoint's "Please select at least 1 option to the
+ * question '…'" summary (whole or clipped quote) and a "<question> can't be
+ * blank" line naming an empty question are field errors naming those
+ * questions, one naming a question the page does not show a site-error
+ * safeguard, while no summary stays an unknown outcome. No followed
  * page reaches another site.
  *
  * Usage: pnpm test:browser:site-navigation
@@ -106,12 +118,16 @@ import {
   ClosedJobRedirect,
   gotoNoticingClosedJobRedirect,
   hasApplicationFields,
+  invalidFieldPauses,
   multiStepStopReason,
   planAutofill,
   readClosedPostingNotice,
   recognizeCurrentForm,
   ripplingClosedPostingNotice,
   siteWallReason,
+  submitAndConfirm,
+  SubmissionNeedsInput,
+  SubmissionUnconfirmed,
   textMessageConsentDecision
 } from "@internship-agent/browser";
 
@@ -128,6 +144,8 @@ const PAYLOCITY_TYPE_AHEADS = "https://recruiting.paylocity.com/Recruiting/Jobs/
 const PAYLOCITY_LISTS = "https://recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004";
 /** (Track 211) Pinpoint's application form: react-select lists drawn twice (a nameless hidden `<select>` copy), the placeholder covering the input. */
 const PINPOINT_APPLY = "https://fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d1/applications/new";
+/** (Track 235) Pinpoint's custom questions (React-on-Rails question mounts) and, after the POST, its validation summary at /applications. */
+const PINPOINT_QUESTIONS_APPLY = "https://fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d2/applications/new";
 const SMARTRECRUITERS_POSTING = "https://jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern";
 const ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001";
 const LATE_ORACLE_POSTING = "https://fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10002";
@@ -190,6 +208,8 @@ async function main(): Promise<void> {
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000003": fixture("paylocity-address-type-aheads.html"),
       "recruiting.paylocity.com/Recruiting/Jobs/Apply/1000004": fixture("paylocity-application-lists.html"),
       "fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d1/applications/new": fixture("pinpoint-application.html"),
+      "fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d2/applications/new": fixture("pinpoint-questions.html"),
+      "fixturedefense.pinpointhq.com/en/postings/00000000-0000-4000-8000-0000000002d2/applications": fixture("pinpoint-questions.html"),
       "jobs.smartrecruiters.com/FixtureRobotics/744000000000002-robotics-software-intern": fixture("smartrecruiters-share-posting.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001": fixture("oracle-candidate-experience.html"),
       "fixture.fa.ocs.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/10001/apply/email": fixture("oracle-apply-email.html"),
@@ -702,6 +722,115 @@ async function main(): Promise<void> {
       const values = await tab.evaluate(() => (window as unknown as { fixture: PinpointState }).fixture.values);
       check(values.town === "California" && values.relocate === "I am willing to relocate.", `Pinpoint kept values: ${JSON.stringify(values)}`);
       await tab.close();
+    }
+
+    // (xiii) (Track 235) Pinpoint's custom questions: each Yes/No question reads its own title (never the "3.Questions"
+    // section legend) and required from the title's required class or the mount's props; the certification is signed under
+    // the attestation setting with its whole text; and Pinpoint's validation summary after the click names the questions
+    // it refused, so the run pauses on them instead of staying an unknown (possible) submission.
+    {
+      const CITIZEN_ID = "application_form[application][answers_attributes][5][boolean_answer]";
+      const MILITARY_ID = "application_form[application][answers_attributes][10][boolean_answer]";
+      const FORMER_ID = "application_form[application][answers_attributes][3][boolean_answer]";
+      const DISCLOSURE_ID = "application_form_application_answers_attributes_6_text_answer";
+      const CERTIFY_ID = "application_form_application_answers_attributes_22_text_answer";
+      const START_ID = "application_form_application_answers_attributes_20_text_answer";
+      const DISCLOSURE = "Mandatory Disclosure of Prior or Current Federal Government Employment";
+      const FORMER = "Are you a former Fixture Defense employee? (You were on Fixture Defense payroll in the past)";
+      const INCIDENT = "Is there currently a security incident report open involving you?";
+      const CERTIFICATION = "I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release.";
+      const PINPOINT_LINE = /^Please select at least 1 option to the question/;
+      const tab = await open(PINPOINT_QUESTIONS_APPLY);
+      const page = createApplicationPage(tab);
+      const form = await recognizeCurrentForm(page);
+      const field = (id: string) => form.fields.find((candidate) => candidate.id === id);
+      const legendLabelled = form.fields.filter((candidate) => /questions$/i.test(candidate.label));
+      check(legendLabelled.length === 0, `Pinpoint fields labelled by the section legend: ${JSON.stringify(legendLabelled)}`);
+      const citizen = field(CITIZEN_ID);
+      check(citizen?.label === "Are you a U.S. Citizen?" && citizen.kind === "radio" && citizen.required
+        && JSON.stringify(citizen.options) === JSON.stringify(["Yes", "No"]), `Pinpoint citizenship read: ${JSON.stringify(citizen)}`);
+      const military = field(MILITARY_ID);
+      check(military?.label === "Military Service" && military.required, `Pinpoint Military Service read: ${JSON.stringify(military)}`);
+      const former = field(FORMER_ID);
+      check(former?.label === FORMER && former.required, `Pinpoint former-employee read (props): ${JSON.stringify(former)}`);
+      const disclosure = field(DISCLOSURE_ID);
+      check(disclosure?.label === DISCLOSURE && disclosure.required && JSON.stringify(disclosure.options) === JSON.stringify([
+        "Yes, I have been employed by the federal government.", "No, I have not been employed by the federal government."
+      ]), `Pinpoint disclosure read: ${JSON.stringify(disclosure)}`);
+      const certify = field(CERTIFY_ID);
+      check(certify !== undefined && certify.required && certify.label.endsWith("…") && certify.fullLabel === CERTIFICATION
+        && JSON.stringify(certify.options) === JSON.stringify(["I certify"]), `Pinpoint certification read: ${JSON.stringify(certify)}`);
+      check(!form.fields.some((candidate) => /referral name/i.test(candidate.label)), `Pinpoint undrawn conditional mount read: ${JSON.stringify(form.fields.map((candidate) => candidate.label))}`);
+      const unread = form.fields.filter((candidate) => candidate.id.startsWith("unread-question-"));
+      check(unread.length === 1 && unread[0]!.label === INCIDENT && unread[0]!.required, `Pinpoint unread questions: ${JSON.stringify(unread)}`);
+      const start = field(START_ID);
+      check(start?.label === "Preferred start date" && start.required, `Pinpoint Preferred start date read: ${JSON.stringify(start)}`);
+
+      const plan = planAutofill(form, {
+        profile: PROFILE,
+        resolutions: new Map([[CITIZEN_ID, { status: "RESOLVED" as const, key: "us_citizen", scope: "global", display: "Yes", value: true }]]),
+        packageAnswers: [],
+        variantId: VARIANT_ID,
+        standing: { acceptDataConsent: true, signAttestations: true, signatureName: "Jordan Rivera", today: "2026-12-12" }
+      });
+      const decision = (id: string) => plan.decisions.find((candidate) => candidate.fieldId === id);
+      const certifyDecision = decision(CERTIFY_ID);
+      check(certifyDecision?.action === "choose" && certifyDecision.value === "I certify" && JSON.stringify(certifyDecision.basis) === JSON.stringify({
+        kind: "standing_consent", setting: "sign_attestations", group: "accuracy-certification", statement: `${CERTIFICATION} — I certify`
+      }), `Pinpoint certification decision: ${JSON.stringify(certifyDecision)}`);
+      const citizenDecision = decision(CITIZEN_ID);
+      check(citizenDecision?.action === "choose" && citizenDecision.value === "Yes", `Pinpoint citizenship decision: ${JSON.stringify(citizenDecision)}`);
+      for (const id of [DISCLOSURE_ID, FORMER_ID, MILITARY_ID, unread[0]?.id ?? "unread-question-missing", START_ID]) {
+        check(decision(id)?.action === "pause" && plan.pauses.some((pause) => pause.fieldId === id), `Pinpoint ${id} not paused: ${JSON.stringify(decision(id))}`);
+      }
+
+      // After the click: Pinpoint re-renders the form at /applications with its summary naming the refused questions.
+      const chosen = [certifyDecision, citizenDecision].filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== undefined);
+      const applied = await applyDecisions(page, form, chosen, () => null);
+      check(applied.unfilled.length === 0, `Pinpoint questions unfilled: ${JSON.stringify(applied.unfilled)}`);
+      const outcome = await submitAndConfirm(page, { timeoutMs: 1_500, pollMs: 100 }).then(() => null, (error: unknown) => error);
+      const refused = outcome instanceof SubmissionNeedsInput ? outcome : null;
+      check(refused !== null && refused.evidence.outcome === "field-errors"
+        && JSON.stringify(refused.invalidFields.map((entry) => entry.ref)) === JSON.stringify([DISCLOSURE_ID, CERTIFY_ID])
+        && refused.invalidFields.every((entry) => PINPOINT_LINE.test(entry.error)), `Pinpoint summary outcome: ${String(outcome)} ${JSON.stringify(refused?.invalidFields ?? (outcome as { evidence?: unknown })?.evidence)}`);
+      if (refused) {
+        const paused = invalidFieldPauses(form, plan.decisions, plan.pauses, refused.invalidFields);
+        const ids = paused.pauses.filter((pause) => pause.question.includes("Please select at least 1 option to the question")).map((pause) => pause.fieldId);
+        check(JSON.stringify(ids) === JSON.stringify([DISCLOSURE_ID, CERTIFY_ID]) && !paused.pauses.some((pause) => pause.fieldId.startsWith("site-error-")),
+          `Pinpoint summary pauses: ${JSON.stringify(paused.pauses.map((pause) => pause.fieldId))}`);
+      }
+      await tab.close();
+
+      // The other summaries, each on a fresh form whose action names it; nothing is filled.
+      const submitWith = async (summary: string): Promise<unknown> => {
+        const summaryTab = await open(PINPOINT_QUESTIONS_APPLY);
+        await summaryTab.evaluate((mode) => {
+          const element = document.getElementById("application-form") as HTMLFormElement;
+          element.action = `${element.getAttribute("action")}?summary=${mode}`;
+        }, summary);
+        const result = await submitAndConfirm(createPlaywrightPage(summaryTab), { timeoutMs: 1_500, pollMs: 100 }).then(() => null, (error: unknown) => error);
+        await summaryTab.close();
+        return result;
+      };
+      // The certification quoted with a "…" cut is still the one question whose title starts with the quote.
+      const clipped = await submitWith("clipped");
+      check(clipped instanceof SubmissionNeedsInput
+        && JSON.stringify(clipped.invalidFields.map((entry) => entry.ref)) === JSON.stringify([DISCLOSURE_ID, CERTIFY_ID]), `Pinpoint clipped summary outcome: ${String(clipped)} ${JSON.stringify((clipped as SubmissionNeedsInput)?.invalidFields)}`);
+      // A "<question> can't be blank" line names an empty question on the page; "Yes / no answers to questions can't be blank." names none.
+      const generic = await submitWith("generic");
+      check(generic instanceof SubmissionNeedsInput
+        && JSON.stringify(generic.invalidFields.map((entry) => entry.ref)) === JSON.stringify([START_ID]), `Pinpoint generic summary outcome: ${String(generic)} ${JSON.stringify((generic as SubmissionNeedsInput)?.invalidFields)}`);
+      // A summary naming a question the page does not show is a site-error safeguard.
+      const missing = await submitWith("missing");
+      check(missing instanceof SubmissionNeedsInput && missing.invalidFields.length === 1 && missing.invalidFields[0]!.ref === null,
+        `Pinpoint missing-question summary outcome: ${String(missing)} ${JSON.stringify((missing as SubmissionNeedsInput)?.invalidFields)}`);
+      if (missing instanceof SubmissionNeedsInput) {
+        const paused = invalidFieldPauses(form, plan.decisions, plan.pauses, missing.invalidFields);
+        check(paused.pauses.some((pause) => pause.fieldId === "site-error-1" && pause.safeguard), `Pinpoint missing-question pauses: ${JSON.stringify(paused.pauses.map((pause) => pause.fieldId))}`);
+      }
+      // No summary: the outcome stays unknown, held as a possible submission as before.
+      const none = await submitWith("none");
+      check(none instanceof SubmissionUnconfirmed && none.evidence.outcome === "unknown", `Pinpoint no-summary outcome: ${String(none)}`);
     }
 
     const thirdParty = documentRequests.filter((href) => {

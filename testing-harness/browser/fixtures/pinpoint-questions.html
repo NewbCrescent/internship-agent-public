@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New Application | Software Intern | Fixture Defense Careers</title>
+<style>
+  .react-select { position: relative; }
+  .react-select__control { position: relative; display: flex; border: 1px solid #888; min-height: 34px; width: 320px; }
+  .react-select__value-container { position: relative; flex: 1; display: grid; }
+  .react-select__placeholder { position: absolute; inset: 0; z-index: 1; background: #fff; padding: 6px; }
+  .react-select__single-value { padding: 6px; }
+  .react-select__input { width: 4px; min-width: 2px; border: 0; }
+  .react-select__menu { position: absolute; top: 100%; left: 0; width: 320px; background: #fff; border: 1px solid #888; z-index: 9999; max-height: 240px; overflow-y: auto; }
+  .react-select__option { padding: 4px 8px; cursor: pointer; }
+  .hide-at-sm-block { display: none; }
+  .col-md-1-1 { margin: 24px 0 12px; }
+  .external-form__label--required::after { content: " *"; color: #c00; }
+  .external-form__errors { border: 1px solid #c00; padding: 8px; color: #c00; }
+</style>
+</head>
+<body>
+  <!--
+    (Track 235) Pinpoint's custom questions, reduced from IDT's public application form. Captured: the section fieldset and
+    its "3.Questions" legend, the question mount ids `Shared::Form::Questions::<Type>-react-component-<uuid>`, and the
+    React-on-Rails props script after each mount with its questionDetails (index, questionType, title,
+    additionalInformation, required), from one read-only GET of the public form on 2026-12-12; the Singleselect's label,
+    react-select, hidden selectBox, mobile `<select>` copy, and hidden title input, from run <run id>'s stop-evidence region
+    of 2026-12-08; the validation summary's sentences, from the three runs' submit evidence of 2026-12-12. Modelled: the
+    Boolean component's rendered radios (client-rendered; no capture holds it), a required Boolean drawn with buttons only,
+    the summary box's markup, and the POST re-render at /applications (`?summary=` picks its lines). Pinpoint marks a
+    required question only with the title span's `external-form__label--required` class (a CSS asterisk), never with a
+    `required` or `aria-required` attribute. Every name, host, id, and value is fictional ("Fixture Defense").
+  -->
+  <h1>Software Intern</h1>
+  <p>Apply</p>
+  <form method="post" action="/en/postings/00000000-0000-4000-8000-0000000002d2/applications" id="application-form">
+    <div id="summary-slot"></div>
+    <fieldset class="external-form__fieldset" id="application-fieldset-questions">
+      <legend class="external-form__legend"><span class="external-form__legend-index">3.</span>Questions</legend>
+      <div class="frow">
+
+        <!-- 1. Boolean (modelled render): title span with the required class. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0005">
+            <div class="pad-v-3">
+              <label class="external-form__label"><span class="external-form__label--title external-form__label--required">Are you a U.S. Citizen?</span></label>
+              <div class="external-form__radios">
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][5][boolean_answer]" id="application_form_application_answers_attributes_5_boolean_answer_true" value="true"> Yes</label>
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][5][boolean_answer]" id="application_form_application_answers_attributes_5_boolean_answer_false" value="false"> No</label>
+              </div>
+              <input type="hidden" name="application_form[application][answers_attributes][5][title]" value="Are you a U.S. Citizen?">
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Boolean" data-dom-id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0005">{"questionDetails":{"index":5,"questionId":9000005,"questionType":"boolean","title":"Are you a U.S. Citizen?","additionalInformation":"","required":true}}</script>
+        </div>
+
+        <!-- 2. Boolean (modelled render) with additional information under the title. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0010">
+            <div class="pad-v-3">
+              <label class="external-form__label"><span class="external-form__label--title external-form__label--required">Military Service</span></label>
+              <div class="external-form__additional-information"><p>Please indicate whether you have prior or current service in the United States Armed Forces.</p></div>
+              <div class="external-form__radios">
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][10][boolean_answer]" id="application_form_application_answers_attributes_10_boolean_answer_true" value="true"> Yes</label>
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][10][boolean_answer]" id="application_form_application_answers_attributes_10_boolean_answer_false" value="false"> No</label>
+              </div>
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Boolean" data-dom-id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0010">{"questionDetails":{"index":10,"questionId":9000010,"questionType":"boolean","title":"Military Service","additionalInformation":"Please indicate whether you have prior or current service in the United States Armed Forces.","required":true}}</script>
+        </div>
+
+        <!-- 3. Boolean (modelled render) whose label has neither the title nor the required class: title and required come from the props. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0003">
+            <div class="pad-v-3">
+              <label class="external-form__label">Are you a former Fixture Defense employee? (You were on Fixture Defense payroll in the past)</label>
+              <div class="external-form__radios">
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][3][boolean_answer]" id="application_form_application_answers_attributes_3_boolean_answer_true" value="true"> Yes</label>
+                <label class="external-form__radio"><input type="radio" name="application_form[application][answers_attributes][3][boolean_answer]" id="application_form_application_answers_attributes_3_boolean_answer_false" value="false"> No</label>
+              </div>
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Boolean" data-dom-id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0003">{"questionDetails":{"index":3,"questionId":9000003,"questionType":"boolean","title":"Are you a former Fixture Defense employee? (You were on Fixture Defense payroll in the past)","additionalInformation":"","required":true}}</script>
+        </div>
+
+        <!-- 4. Singleselect (captured shape): the federal-employment disclosure. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Singleselect-react-component-00000000-0000-4000-8000-0000000c0006">
+            <div class="pad-v-3">
+              <label class="external-form__label" for="application_form_application_answers_attributes_6_text_answer"><span class="external-form__label--title external-form__label--required">Mandatory Disclosure of Prior or Current Federal Government Employment</span><div></div></label>
+              <div class="external-form__additional-information"><p>Why am I required to provide this information?</p><p>Fixture Defense works on government contracts, so it asks about prior or current federal service.</p></div>
+              <div class="react-select hide-sm-block css-fx-container" data-key="disclosure" data-instance="16">
+                <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-16-placeholder">Select...</div><div class="react-select__input-container"><input class="react-select__input" id="application_form_application_answers_attributes_6_text_answer" role="combobox" type="text" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-label="Mandatory Disclosure of Prior or Current Federal Government Employment" aria-describedby="react-select-16-placeholder" value=""></div></div><div class="react-select__indicators"><span>▾</span></div></div>
+              </div>
+              <input type="hidden" name="selectBox" value="">
+              <select class="hide-at-sm-block" id="application_form_application_answers_attributes_6_mobile_select" aria-label="Mandatory Disclosure of Prior or Current Federal Government Employment"><option value="">Select...</option><option>Yes, I have been employed by the federal government.</option><option>No, I have not been employed by the federal government.</option></select>
+              <input type="hidden" name="application_form[application][answers_attributes][6][title]" value="Mandatory Disclosure of Prior or Current Federal Government Employment">
+              <input type="hidden" name="application_form[application][answers_attributes][6][question_type]" value="multiple_choice">
+              <input type="hidden" name="application_form[application][answers_attributes][6][question_id]" value="9000006">
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Singleselect" data-dom-id="Shared::Form::Questions::Singleselect-react-component-00000000-0000-4000-8000-0000000c0006">{"options":["Yes, I have been employed by the federal government.","No, I have not been employed by the federal government."],"questionDetails":{"index":6,"questionId":9000006,"questionType":"multiple_choice","title":"Mandatory Disclosure of Prior or Current Federal Government Employment","additionalInformation":"Why am I required to provide this information?","required":true}}</script>
+        </div>
+
+        <!-- 5. A conditional Shorttext mount, not drawn: no field, no unread question. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Shorttext-react-component-00000000-0000-4000-8000-0000000d0001"></div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Shorttext" data-dom-id="Shared::Form::Questions::Shorttext-react-component-00000000-0000-4000-8000-0000000d0001">{"questionDetails":{"index":1,"questionId":9000001,"questionType":"text","title":"Referral name","additionalInformation":"","required":true}}</script>
+        </div>
+
+        <!-- 6. A required Boolean drawn with buttons only (modelled): the unread-question safety net. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0018">
+            <div class="pad-v-3">
+              <label class="external-form__label"><span class="external-form__label--title external-form__label--required">Is there currently a security incident report open involving you?</span></label>
+              <div class="external-form__buttons"><button type="button">Yes</button> <button type="button">No</button></div>
+              <input type="hidden" name="application_form[application][answers_attributes][18][title]" value="Is there currently a security incident report open involving you?">
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Boolean" data-dom-id="Shared::Form::Questions::Boolean-react-component-00000000-0000-4000-8000-0000000b0018">{"questionDetails":{"index":18,"questionId":9000018,"questionType":"boolean","title":"Is there currently a security incident report open involving you?","additionalInformation":null,"required":true}}</script>
+        </div>
+
+        <!-- 7. A required Shorttext with no required attribute. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Shorttext-react-component-00000000-0000-4000-8000-0000000d0020">
+            <div class="pad-v-3">
+              <label class="external-form__label" for="application_form_application_answers_attributes_20_text_answer"><span class="external-form__label--title external-form__label--required">Preferred start date</span></label>
+              <input id="application_form_application_answers_attributes_20_text_answer" name="application_form[application][answers_attributes][20][text_answer]" type="text">
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Shorttext" data-dom-id="Shared::Form::Questions::Shorttext-react-component-00000000-0000-4000-8000-0000000d0020">{"questionDetails":{"index":20,"questionId":9000020,"questionType":"text","title":"Preferred start date","additionalInformation":"","required":true}}</script>
+        </div>
+
+        <!-- 8. Singleselect (captured shape): the accuracy certification (383 characters), one option. -->
+        <div class="col-md-1-1">
+          <div id="Shared::Form::Questions::Singleselect-react-component-00000000-0000-4000-8000-0000000c0022">
+            <div class="pad-v-3">
+              <label class="external-form__label" for="application_form_application_answers_attributes_22_text_answer"><span class="external-form__label--title external-form__label--required">I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release.</span><div></div></label>
+              <div class="react-select hide-sm-block css-fx-container" data-key="certify" data-instance="22">
+                <div class="react-select__control"><div class="react-select__value-container"><div class="react-select__placeholder" id="react-select-22-placeholder">Select...</div><div class="react-select__input-container"><input class="react-select__input" id="application_form_application_answers_attributes_22_text_answer" role="combobox" type="text" autocomplete="off" aria-autocomplete="list" aria-expanded="false" aria-label="I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release." aria-describedby="react-select-22-placeholder" value=""></div></div><div class="react-select__indicators"><span>▾</span></div></div>
+              </div>
+              <input type="hidden" name="selectBox" value="">
+              <select class="hide-at-sm-block" id="application_form_application_answers_attributes_22_mobile_select" aria-label="I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release."><option value="">Select...</option><option>I certify</option></select>
+              <input type="hidden" name="application_form[application][answers_attributes][22][question_type]" value="multiple_choice">
+            </div>
+          </div>
+          <script type="application/json" class="js-react-on-rails-component" data-component-name="Shared::Form::Questions::Singleselect" data-dom-id="Shared::Form::Questions::Singleselect-react-component-00000000-0000-4000-8000-0000000c0022">{"options":["I certify"],"questionDetails":{"index":22,"questionId":9000022,"questionType":"multiple_choice","title":"I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release.","additionalInformation":null,"required":true}}</script>
+        </div>
+
+      </div>
+    </fieldset>
+    <fieldset class="external-form__fieldset" id="application-fieldset-submit">
+      <button name="button" type="submit" class="external-button external-button--theme-highlight">Submit Application</button>
+    </fieldset>
+  </form>
+  <script>
+    (() => {
+      window.fixture = { values: { disclosure: null, certify: null } };
+      const CERTIFICATION = "I certify that my answers on this application are true and complete to the best of my knowledge. I also certify that the information on the resume and other documents I have submitted is true and accurate. If the application process leads to employment, I understand that providing false or misleading information on application documents or in an interview may result in my release.";
+      const DISCLOSURE = "Mandatory Disclosure of Prior or Current Federal Government Employment";
+      const OPTIONS = {
+        disclosure: ["Yes, I have been employed by the federal government.", "No, I have not been employed by the federal government."],
+        certify: ["I certify"]
+      };
+      // (Modelled) Pinpoint's POST re-render at /applications: a summary box at the top of the form. `?summary=` picks its lines:
+      // default, the captured sentences; clipped, the certification quoted with a "…" cut; generic, a "can't be blank" line
+      // naming a question; missing, a question this page does not show; none, no box.
+      if (location.pathname.endsWith("/applications")) {
+        const mode = new URLSearchParams(location.search).get("summary") || "default";
+        const ask = (question) => `Please select at least 1 option to the question '${question}'.`;
+        const LINES = {
+          default: [ask(DISCLOSURE), ask(CERTIFICATION), "Yes / no answers to questions can't be blank.", "Multiple choice answers to questions can't be blank."],
+          clipped: [ask(DISCLOSURE), ask(`${CERTIFICATION.slice(0, 92)}…`), "Yes / no answers to questions can't be blank.", "Multiple choice answers to questions can't be blank."],
+          generic: ["Preferred start date can't be blank.", "Yes / no answers to questions can't be blank."],
+          missing: [ask("A question this page does not show")],
+          none: []
+        };
+        const lines = LINES[mode] || [];
+        if (lines.length > 0) {
+          const box = document.createElement("div");
+          box.className = "external-form__errors";
+          const list = document.createElement("ul");
+          for (const line of lines) {
+            const item = document.createElement("li");
+            item.textContent = line;
+            list.appendChild(item);
+          }
+          box.appendChild(list);
+          document.getElementById("summary-slot").appendChild(box);
+        }
+      }
+      const closeMenus = () => document.querySelectorAll(".react-select__menu").forEach((menu) => menu.remove());
+      document.addEventListener("mousedown", (event) => {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target || target.closest(".react-select__option")) return;
+        const control = target.closest(".react-select__control");
+        if (!control) {
+          if (!target.closest(".react-select")) closeMenus();
+          return;
+        }
+        const container = control.closest(".react-select");
+        const open = container.querySelector(".react-select__menu");
+        closeMenus();
+        if (open) return;
+        event.preventDefault();
+        const instance = container.getAttribute("data-instance");
+        const menu = document.createElement("div");
+        menu.className = "react-select__menu";
+        const list = document.createElement("div");
+        list.className = "react-select__menu-list";
+        OPTIONS[container.getAttribute("data-key")].forEach((text, index) => {
+          const option = document.createElement("div");
+          option.className = "react-select__option";
+          option.id = `react-select-${instance}-option-${index}`;
+          option.textContent = text;
+          list.appendChild(option);
+        });
+        menu.appendChild(list);
+        container.appendChild(menu);
+      });
+      document.addEventListener("click", (event) => {
+        const option = event.target instanceof Element ? event.target.closest(".react-select__option") : null;
+        if (!option) return;
+        const container = option.closest(".react-select");
+        const values = container.querySelector(".react-select__value-container");
+        container.querySelector(".react-select__placeholder")?.remove();
+        const input = container.querySelector('[role="combobox"]');
+        input?.removeAttribute("aria-describedby");
+        values.querySelector(".react-select__single-value")?.remove();
+        const shown = document.createElement("div");
+        shown.className = "react-select__single-value";
+        shown.textContent = option.textContent;
+        values.insertBefore(shown, values.firstChild);
+        const hidden = container.parentElement.querySelector('input[name="selectBox"]');
+        if (hidden) hidden.value = option.textContent;
+        window.fixture.values[container.getAttribute("data-key")] = option.textContent;
+        closeMenus();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeMenus();
+      });
+    })();
+  </script>
+</body>
+</html>

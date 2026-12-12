@@ -2,6 +2,7 @@ import type { BrowserField, FillDecision, RecognizedForm } from "@internship-age
 import {
   affirmativeOption,
   booleanOption,
+  BROWSER_FIELD_FULL_LABEL_MAX,
   classifyStandingStatement,
   isNamedSignatureDateLabel,
   isPrivacyReadQuestion,
@@ -151,8 +152,12 @@ export function standingFieldDecision(field: BrowserField, form: RecognizedForm,
   // A list or radio set with one option (Track 67: an Ashby "Arbitration Acknowledgment:" radio whose only option is
   // "I Acknowledge/Accept this Statement", a Greenhouse privacy-notice list whose only option is "Yes") is decided on
   // its label and that option together, so the option's own words count, and logged with that combined text.
+  // (Track 235) A question longer than the 300-character label (Pinpoint's 383-character accuracy certification, option
+  // "I certify") is decided on its whole text (fullLabel), so the logged statement is the whole text and the option; a
+  // whole text recognition itself cut ("…") is still refused.
   if ((field.kind === "select" || field.kind === "radio") && field.options?.length === 1) {
-    const single = singleOptionStatement(field.label, field.options);
+    const question = field.fullLabel ?? field.label;
+    const single = singleOptionStatement(question, field.options, field.fullLabel ? BROWSER_FIELD_FULL_LABEL_MAX : 300);
     const decision = single ? standingStatementDecision(single.statement, standing) : null;
     if (!single || decision?.verdict !== "accept" || optionalTerms(decision, field)) return null;
     return {

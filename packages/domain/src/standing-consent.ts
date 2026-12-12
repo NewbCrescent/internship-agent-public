@@ -577,9 +577,11 @@ const READ_OPTION = /^i have read\b/i;
  * option together, "<label>: <option>" (a trailing colon dropped) or "<label> — <option>" after a label
  * ending in ".", "?", or "!", decided like any statement, so a fact the option asserts still vetoes it.
  * Null for zero or several options, an option that is not affirmative ("Yes", "I agree", "I acknowledge…",
- * "I have read…"), a clipped label or option ("…"), or a statement over 300 characters (the basis limit).
+ * "I have read…"), a clipped label or option ("…"), or a statement over `max` characters: 300 unless the caller passes
+ * the whole question text's limit (Track 235: a question read whole as fullLabel, up to BROWSER_FIELD_FULL_LABEL_MAX,
+ * which the basis statement also allows).
  */
-export function singleOptionStatement(label: string, options: readonly string[]): { option: string; statement: string } | null {
+export function singleOptionStatement(label: string, options: readonly string[], max = 300): { option: string; statement: string } | null {
   if (options.length !== 1) return null;
   const question = normalize(label).replace(/\s*:\s*$/, "");
   const only = options[0]!;
@@ -588,7 +590,7 @@ export function singleOptionStatement(label: string, options: readonly string[])
   const affirmative = affirmativeOption([only]) ?? (READ_OPTION.test(text) && !NEGATIVE.test(text) ? only : null);
   if (!affirmative) return null;
   const statement = /[.?!]$/.test(question) ? `${question} — ${text}` : `${question}: ${text}`;
-  return statement.length <= 300 ? { option: affirmative, statement } : null;
+  return statement.length <= max ? { option: affirmative, statement } : null;
 }
 
 /**
